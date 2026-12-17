@@ -8,8 +8,8 @@ import (
 	"fmt"
 
 	"github.com/mod-bee/modbee-fabric/plc"
-	"github.com/mod-bee/modbee-fabric/protocols/iec60870server"
 	"github.com/mod-bee/modbee-fabric/protocols/iec104server"
+	"github.com/mod-bee/modbee-fabric/protocols/iec60870server"
 )
 
 // The controller as an IEC 60870-5-104 controlled station (protocol iec104-server): the program's variables as
