@@ -10,8 +10,8 @@ github.com/MatthewReed303/go-knx v0.14.1-0.20261209013951-4e16da3999c0 h1:XfiGR1
 github.com/MatthewReed303/go-knx v0.14.1-0.20261209013951-4e16da3999c0/go.mod h1:5cLIR/GUVAdKEhBkYuDEvREkrsiVEJ+lMpZkjZzkQuo=
 github.com/MatthewReed303/go-modbus v1.17.1-0.20261209200405-46d14f469858 h1:32MiljifGLIkNDnNVG5SRp1Hxm7qztj980bogEQraog=
 github.com/MatthewReed303/go-modbus v1.17.1-0.20261209200405-46d14f469858/go.mod h1:30SC8MlwB4mmQzKCozLZFWT8Q6gulh0k6DlK2GKVUQ4=
-github.com/MatthewReed303/go-opcua v1.55.1-0.20261208203941-15e63c02170c h1:trGuoVMAi6dif4RbiQ7g8QwObE5pp5TYV/qqnugT3MQ=
-github.com/MatthewReed303/go-opcua v1.55.1-0.20261208203941-15e63c02170c/go.mod h1:QX51vs5EAkSx45UiAXpuZi0J02OEQ3C+aBPJ7PJSN94=
+github.com/MatthewReed303/go-opcua v1.55.1-0.20261217175725-51940dec6fa9 h1:zL27qmOvu19XZoxlFFGeWTRU5Un/X1TNfoiJNMamCWM=
+github.com/MatthewReed303/go-opcua v1.55.1-0.20261217175725-51940dec6fa9/go.mod h1:QX51vs5EAkSx45UiAXpuZi0J02OEQ3C+aBPJ7PJSN94=
 github.com/MatthewReed303/go-openadr v0.14.1-0.20261209010132-7d1ad489dfa5 h1:mSM748d12BACO35KdszUMceD6WqfwWy/kijrSWvlTZU=
 github.com/MatthewReed303/go-openadr v0.14.1-0.20261209010132-7d1ad489dfa5/go.mod h1:h2Vqnzd3AolfYVzdhIwT+yKdUROxAshgfnlv0cd9S8U=
 github.com/MatthewReed303/go-profinet v0.33.2-0.20261209101758-77c121eef0fc h1:I2z4IVFkqa4gEHfMwY582imYGUxj/cw4oI4teW3b2n8=

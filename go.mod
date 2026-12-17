@@ -45,7 +45,7 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800 // indirect
 )
 
-replace github.com/otfabric/go-opcua => github.com/MatthewReed303/go-opcua v1.55.1-0.20261208203941-15e63c02170c
+replace github.com/otfabric/go-opcua => github.com/MatthewReed303/go-opcua v1.55.1-0.20261217175725-51940dec6fa9
 
 replace github.com/otfabric/go-sunspec => github.com/MatthewReed303/go-sunspec v0.18.1-0.20261208202124-656678259e8a
 
