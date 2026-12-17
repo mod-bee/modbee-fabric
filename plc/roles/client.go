@@ -19,7 +19,8 @@ import (
 )
 
 // The client roles: the PLC reads and writes other devices (an OPC UA server, a Logix PLC, PROFINET IO devices, BACnet
-// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs) through the gateway's drivers. One role per
+// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs, KNX group addresses) and
+// reads the GOOSE messages and Sampled Values streams of IEC 61850 devices, through the gateway's drivers. One role per
 // protocol node; each device under it is one connection, its points rows of the list "points": a program variable, the
 // device's address in the driver's own grammar, read, write or both, and how often it is read. Values read go into the
 // program before the next run of the node's task; a variable a write row names goes to the device when the program
@@ -36,6 +37,7 @@ func init() {
 		"dnp3-master":         "dnp3",
 		"iec104-client":       "iec-104",
 		"iec61850-client":     "iec-61850",
+		"iec61850-goose":      "iec-61850-goose",
 	} {
 		plc.Register(id, func(env plc.Env) plc.Role { return newClient(env, typ) })
 	}
@@ -846,11 +848,19 @@ func qualityText(q uint32) string {
 
 // own words a driver's text for the controller: the drivers are the ModBee gateway's too, and name it ("this gateway
 // has no CAN interface vcan0").
-var ownWords = strings.NewReplacer("this gateway", "this controller", "This gateway", "This controller",
+var ownWords = strings.NewReplacer(
+	// raw Ethernet (GOOSE): on the controller the runtime holds CAP_NET_RAW and its fabric program inherits it
+	"raw Ethernet needs CAP_NET_RAW, which the gateway gives its IEC 61850 driver: on Linux its service holds it, in Docker add cap_add NET_RAW",
+	rawEthernet,
+	"this gateway", "this controller", "This gateway", "This controller",
 	"the gateway's", "the controller's", "The gateway's", "The controller's", "the gateway", "the controller",
 	"The gateway", "The controller", "a Linux gateway", "a Linux controller", "a gateway", "a controller")
 
 func own(s string) string { return ownWords.Replace(s) }
+
+// rawEthernet: where the controller's permission for raw Ethernet comes from (runtime/linux/README.md of modbee-plc).
+const rawEthernet = "raw Ethernet needs CAP_NET_RAW: the modbee-plc service gives it to the runtime, whose fabric program inherits it; " +
+	"in Docker run the controller with --user 0 --cap-add NET_RAW"
 
 // shapes turn what the IDE has as settings and lists into a driver's own config where they differ: a structure the
 // gateway's forms edit with a widget of their own is tables in the IDE.
