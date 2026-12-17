@@ -18,6 +18,7 @@ import (
 	"github.com/mod-bee/modbee-fabric/protocols/dnp3"
 	"github.com/mod-bee/modbee-fabric/protocols/iec104"
 	"github.com/mod-bee/modbee-fabric/protocols/iec61850"
+	"github.com/mod-bee/modbee-fabric/protocols/knx"
 	"github.com/mod-bee/modbee-fabric/protocols/logix"
 	opcuadrv "github.com/mod-bee/modbee-fabric/protocols/opcua"
 	"github.com/mod-bee/modbee-fabric/protocols/profinet"
@@ -51,6 +52,7 @@ func builtIn(dir string) []driver.Protocol {
 		logix.New(), profinet.New(), bacnet.New(), canopen.New(), s7.New(), dnp3.New(), iec104.New(), iec61850.New(), iec61850.NewGOOSE(),
 		logix.New(), profinet.New(), bacnet.New(), canopen.New(), s7.New(), dnp3.New(), iec104.New(),
 		iec61850.NewSV(),
+		logix.New(), profinet.New(), bacnet.New(), canopen.New(), s7.New(), dnp3.New(), iec104.New(), knx.New(),
 	}
 }
 
