@@ -60,6 +60,9 @@ var canopenTypes = map[plc.Type]string{
 type canopenWriter struct{ t *tags }
 
 func (w canopenWriter) Write(_ context.Context, tagID string, v any, client string) (bool, error) {
+	if strings.Contains(client, "PDO") {
+		client = "" // a PDO's data: every change, not logged one by one
+	}
 	return false, w.t.write(tagID, v, client)
 }
 

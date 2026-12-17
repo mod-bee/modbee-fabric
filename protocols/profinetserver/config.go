@@ -26,6 +26,8 @@ type Config struct {
 	VendorID    uint16  `json:"vendorId"`
 	DeviceID    uint16  `json:"deviceId"`
 	Points      []Point `json:"points"`
+	// Product is what the device is (nil: the ModBee gateway).
+	Product *Product `json:"product,omitempty"`
 }
 
 // Point is one mapped tag: its submodule (slot.subslot), whether the controller reads it (input) or writes it
@@ -64,7 +66,7 @@ func (c Config) check() error {
 		}
 		n, ok := pnSizes[p.PNType]
 		if !ok {
-			return fmt.Errorf("%s: %q is not a PROFINET data type the gateway carries", p.Path, p.PNType)
+			return fmt.Errorf("%s: %q is not a PROFINET data type the server carries", p.Path, p.PNType)
 		}
 		if p.Direction != "input" && p.Direction != "output" {
 			return fmt.Errorf("%s: direction %q is not input or output", p.Path, p.Direction)
@@ -100,6 +102,34 @@ func ident(parts ...string) uint32 {
 	return h.Sum32() | 0x10000000
 }
 
+// Product is what the device is, as its identity and its GSDML file name it.
+type Product struct {
+	Name       string `json:"name"`       // ModBee Gateway: the type of station, the DAP's name
+	Family     string `json:"family"`     // Gateways
+	OrderID    string `json:"orderId"`    // MODBEE-GATEWAY
+	MainFamily string `json:"mainFamily"` // the GSDML's main family: Gateway
+}
+
+// product is the config's product, the gateway's when it names none.
+func (c Config) product() Product {
+	p := Product{Name: "ModBee Gateway", Family: "Gateways", OrderID: "MODBEE-GATEWAY", MainFamily: "Gateway"}
+	if c.Product != nil {
+		if c.Product.Name != "" {
+			p.Name = c.Product.Name
+		}
+		if c.Product.Family != "" {
+			p.Family = c.Product.Family
+		}
+		if c.Product.OrderID != "" {
+			p.OrderID = c.Product.OrderID
+		}
+		if c.Product.MainFamily != "" {
+			p.MainFamily = c.Product.MainFamily
+		}
+	}
+	return p
+}
+
 // modelOf is the IO device the map describes: the DAP, and in each slot a module whose submodules are the slot's
 // points. Ident numbers follow the shape (direction and types), so a controller notices a changed map.
 func modelOf(c Config, software pnio.SoftwareRevision, serial string) *model.Device {
@@ -113,10 +143,10 @@ func modelOf(c Config, software pnio.SoftwareRevision, serial string) *model.Dev
 	}
 	sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
 	m := &model.Device{
-		Identity: model.Identity{VendorID: c.VendorID, DeviceID: c.DeviceID, VendorName: "ModBee", TypeOfStation: "ModBee Gateway",
-			Family: "Gateways", OrderID: "MODBEE-GATEWAY", SerialNumber: serial, HardwareRevision: 1, SoftwareRevision: software},
+		Identity: model.Identity{VendorID: c.VendorID, DeviceID: c.DeviceID, VendorName: "ModBee", TypeOfStation: c.product().Name,
+			Family: c.product().Family, OrderID: c.product().OrderID, SerialNumber: serial, HardwareRevision: 1, SoftwareRevision: software},
 		Capabilities: model.Capabilities{MaxARs: 2, MinDeviceInterval: 32, ConformanceClass: "A", Ports: 1, LLDP: true},
-		DAP:          model.StandardDAP("ModBee Gateway", 0x00000001, 1),
+		DAP:          model.StandardDAP(c.product().Name, 0x00000001, 1),
 	}
 	for _, s := range slots {
 		ps := bySlot[s]

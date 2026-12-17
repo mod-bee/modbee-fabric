@@ -100,7 +100,7 @@ func (s *Server) SetConfig(c Config) error {
 	dev, err := device.New(device.Config{
 		Model: m, Mux: s.port.Mux, ListenPacket: s.rpcPort().ListenPacket, StationName: c.StationName, IP: s.port.IP,
 		ApplyIP: func(dcp.IPSuite, bool) error {
-			return errors.New("the gateway's address is set by its operating system, not by DCP")
+			return errors.New("the device's address is set by its operating system, not by DCP")
 		},
 		Handler: &handler{s: s},
 	})
@@ -121,7 +121,7 @@ func (s *Server) rpcPort() *profinetrpc.Endpoint {
 
 // writeGSDML writes the device's GSDML file: the library's, with each submodule's data typed and named as its tag.
 func (s *Server) writeGSDML(m *model.Device, station string) (string, error) {
-	doc, err := gsdml.FromModel(m, gsdml.GenerateOptions{MainFamily: "Gateway", DNSCompatibleName: station})
+	doc, err := gsdml.FromModel(m, gsdml.GenerateOptions{MainFamily: s.cfg.product().MainFamily, DNSCompatibleName: station})
 	if err != nil {
 		return "", fmt.Errorf("the GSDML file: %w", err)
 	}

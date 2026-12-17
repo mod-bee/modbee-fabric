@@ -14,6 +14,9 @@ import (
 	"syscall"
 )
 
+// Version is the program's version, as Main was given it (a device's software revision: a PROFINET device's).
+var Version = "dev"
+
 // Main is modbee-plc-fabric: the program the PLC's Linux runtime starts with one end of a socket pair as fd 3
 // (MODBEE_FABRIC_FD) and a folder of its own (MODBEE_FABRIC_DIR). It ends when the runtime closes the socket.
 // `--protocols` lists the protocols registered (the roles imported into the program), `--version` its version.
@@ -21,6 +24,7 @@ import (
 // A program with more protocols (a package's drivers) is a main package that imports them beside
 // github.com/mod-bee/modbee-fabric/plc/roles and calls Main.
 func Main(version string) {
+	Version = version
 	log.SetFlags(0)
 	log.SetPrefix("modbee-plc-fabric: ")
 	// the driver host's own log: its warnings (a connection's comings and goings the roles log themselves)

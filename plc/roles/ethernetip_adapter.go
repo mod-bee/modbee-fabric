@@ -73,6 +73,9 @@ type eipObjectRow struct {
 type eipWriter struct{ t *tags }
 
 func (w eipWriter) Write(_ context.Context, tagID string, v any, client string) (*northbound.Value, cip.GeneralStatus, error) {
+	if strings.HasPrefix(client, "assembly ") {
+		client = "" // an assembly's data: every change of a cyclic connection, not logged one by one
+	}
 	if err := w.t.write(tagID, v, client); err != nil {
 		return nil, ethernetipserver.StatusPrivilege, err
 	}
