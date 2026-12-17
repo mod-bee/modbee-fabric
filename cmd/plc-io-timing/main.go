@@ -62,6 +62,7 @@ var (
 	timeout = flag.Duration("timeout", 5*time.Second, "a round trip longer than this is lost")
 	poll    = flag.Duration("poll", 50*time.Microsecond, "PROFINET: how often the data sent back is looked at")
 	ready   = flag.Duration("ready", 90*time.Second, "how long to wait for the exchange to start")
+	hold    = flag.Duration("hold", 0, "after the samples, the exchange held this long with no change (its cost alone)")
 )
 
 // end is one far end: set sends a value to the PLC (in the next frames), back is the newest value the PLC sent and
@@ -216,7 +217,14 @@ func run(e end) error {
 		out[k] = v
 	}
 	out["us"] = us
-	return json.NewEncoder(os.Stdout).Encode(out)
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+		return err
+	}
+	if *hold > 0 {
+		fmt.Fprintln(os.Stderr, "holding")
+		time.Sleep(*hold)
+	}
+	return nil
 }
 
 // figures: min, median, p99, max and mean of the samples (microseconds).
