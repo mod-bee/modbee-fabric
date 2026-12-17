@@ -268,8 +268,14 @@ func TestClassOneIO(t *testing.T) {
 	if len(in) != 16 || math.Float32frombits(binary.LittleEndian.Uint32(in)) != 12.5 || in[8] != 1<<2 {
 		t.Fatalf("input %x", in)
 	}
-	// The status counts the connection's datagrams.
-	if cs := s.Status().Connections; len(cs) != 1 || !cs[0].IO || cs[0].Sent == 0 || cs[0].Received == 0 {
+	// The status counts the connection's datagrams (the scanner's first may come after the adapter's first reached it).
+	cs := s.Status().Connections
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if cs = s.Status().Connections; len(cs) == 1 && cs[0].Received > 0 {
+			break
+		}
+	}
+	if len(cs) != 1 || !cs[0].IO || cs[0].Sent == 0 || cs[0].Received == 0 {
 		t.Fatalf("connections %+v", cs)
 	}
 	got := waitWrites(t, core, 3)
