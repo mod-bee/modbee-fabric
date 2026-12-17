@@ -183,18 +183,25 @@ func (c *conn) writeStation(ctx context.Context, a address, v any) error {
 	return errors.New("the MAC address is read only")
 }
 
-// Subscribe reports the points as they change: the cyclic data each period, each alarm as it comes (drv.Subscriber).
+// Subscribe reports the points as they change (drv.Subscriber): the cyclic IO data with the cycle that changes it
+// (cyclic.go), each alarm as it comes, the rest (records, I&M, diagnosis, the state, statistics, DCP) every period.
 func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (func(), error) {
-	var alarmItems []*pb.Item
-	var polled []*pb.Item
+	var alarmItems, cyclicItems, polled []*pb.Item
 	for _, it := range items {
-		if a, err := parse(it.GetAddress()); err == nil && a.kind == kindAlarms {
+		a, err := parse(it.GetAddress())
+		switch {
+		case err == nil && a.kind == kindAlarms:
 			alarmItems = append(alarmItems, it)
-		} else {
+		case err == nil && a.cyclic():
+			cyclicItems = append(cyclicItems, it)
+		default:
 			polled = append(polled, it)
 		}
 	}
 	sctx, cancel := context.WithCancel(ctx)
+	if len(cyclicItems) > 0 {
+		go c.follow(sctx, cyclicItems, report)
+	}
 	if len(alarmItems) > 0 {
 		c.mu.Lock()
 		key := c.nextSub

@@ -207,6 +207,53 @@ func TestCyclicData(t *testing.T) {
 	}
 }
 
+// The cyclic IO data is reported with the cycle that changes it, whatever the subscription's period: each new input
+// comes within a few update times (4 ms), not at the period (10 s), at which a record is read.
+func TestCyclicDataIsReportedWithTheCycle(t *testing.T) {
+	r := newRig(t)
+	c := r.dial(t)
+	if !c.Cyclic() {
+		t.Fatal("not drv.Cyclic: the host would gather its reports")
+	}
+	got := make(chan *pb.Value, 64)
+	stop, err := c.Subscribe(context.Background(), []*pb.Item{item(1, "1.1/in/0", pb.WireType_UINT8), item(2, "3.1/record/123", pb.WireType_UINT32)}, 10000,
+		func(vals []*pb.Value) {
+			for _, v := range vals {
+				got <- v
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	records := 0
+	for k := byte(1); k <= 5; k++ {
+		if err := r.dev.SetInput(1, 1, []byte{k}, pnio.IOxSGood); err != nil {
+			t.Fatal(err)
+		}
+		set := time.Now()
+		for done := false; !done; {
+			select {
+			case v := <-got:
+				switch {
+				case v.GetItemId() == 2:
+					records++
+				case v.GetU() == uint64(k) && v.GetQuality() == drv.QualityGood:
+					done = true
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("input %d not reported within 1 s of being set (the period is 10 s)", k)
+			}
+		}
+		if took := time.Since(set); took > 500*time.Millisecond {
+			t.Fatalf("input %d reported %v after it was set", k, took)
+		}
+	}
+	if records != 1 {
+		t.Fatalf("the record was reported %d times, want once (its period is 10 s)", records)
+	}
+}
+
 func TestRecordsAndIM(t *testing.T) {
 	r := newRig(t)
 	c := r.dial(t)
