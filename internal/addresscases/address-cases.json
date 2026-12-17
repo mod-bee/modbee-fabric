@@ -1,0 +1,122 @@
+{
+  "_comment": "What each field protocol's address check must accept and refuse. The catalog's first check (field-catalog.ts tagAddress.pattern, edge-contract.spec.ts) and each Go driver's own Validate (address_cases_test.go in each driver package) both run these, so the two can never drift apart again (audit 2026-10-27). Add a case here before changing either side.",
+  "modbus-tcp": {
+    "accept": ["holding-register:1", "holding-register:65536", "input-register:10", "coil:5", "discrete-input:3", "40001", "30010", "00005", "10003", "49999", "400001", "465536", "5.holding-register:1", "0.40001", "255.coil:5", "fifo-queue:100", "fifo-queue:65536", "file-record:1:0", "file-record:65535:9999", "7.file-record:4:10", "device-id:vendor-name", "device-id:application-name", "device-id:0", "device-id:128", "device-id:255", "exception-status", "server-id", "2.server-id", "server-id:0", "server-id:18", "server-id:250", "3.server-id:6", "diagnostic:bus-messages", "diagnostic:loopback", "diagnostic:clear-counters", "diagnostic:ascii-delimiter", "comm-event:count", "comm-event:log", "sunspec:103:W", "sunspec:1", "sunspec:65534", "5.sunspec:160/2:module[1].DCW", "sunspec:160:module", "sunspec:160:module[65535]", "sunspec:705:Crv[1].Pt[2].V", "sunspec:704:PFWInj.PF", "sunspec:803:lithium-ion-module[1].V", "sunspec:103/999:W", "sunspec:64900"],
+    "refuse": ["holding-register:0", "holding-register:65537", "holding-register:99999", "40000", "400000", "465537", "50001", "coil", "4001", "holding register 1", "256.holding-register:1", "05.holding-register:1", "1.2.40001", "fifo-queue:0", "file-record:0:0", "file-record:65536:0", "file-record:1:10000", "file-record:1:01", "device-id:256", "device-id:vendor", "device-id:01", "exception-status:1", "server-id:251", "server-id:01", "server-id:", "diagnostic:nothing", "diagnostic", "comm-event:everything", "5.", "holding-register:1.5", "sunspec:0:W", "sunspec:65535", "sunspec:103:", "sunspec:103:W[0]", "sunspec:103/0:W", "sunspec:103/1000:W", "sunspec:103:W.", "sunspec:103:.W", "sunspec:160:module[65536].DCW", "sunspec", "sunspec:", "sunspec:103:1W", "256.sunspec:103:W", "sunspec:0103:W", "sunspec:103:W[01]", "sunspec:103:W W"]
+  },
+  "modbus-rtu": {
+    "accept": ["holding-register:1", "holding-register:65536", "coil:5", "40001", "465536", "5.holding-register:1", "0.40001", "255.coil:5", "fifo-queue:100", "fifo-queue:65536", "file-record:1:0", "file-record:65535:9999", "7.file-record:4:10", "device-id:vendor-name", "device-id:application-name", "device-id:0", "device-id:128", "device-id:255", "exception-status", "server-id", "2.server-id", "server-id:0", "server-id:18", "server-id:250", "3.server-id:6", "diagnostic:bus-messages", "diagnostic:loopback", "diagnostic:clear-counters", "diagnostic:ascii-delimiter", "comm-event:count", "comm-event:log", "sunspec:103:W", "sunspec:1", "sunspec:65534", "5.sunspec:160/2:module[1].DCW", "sunspec:160:module", "sunspec:160:module[65535]", "sunspec:705:Crv[1].Pt[2].V", "sunspec:704:PFWInj.PF", "sunspec:803:lithium-ion-module[1].V", "sunspec:103/999:W", "sunspec:64900"],
+    "refuse": ["holding-register:0", "holding-register:99999", "40000", "465537", "256.holding-register:1", "05.holding-register:1", "1.2.40001", "fifo-queue:0", "file-record:0:0", "file-record:65536:0", "file-record:1:10000", "file-record:1:01", "device-id:256", "device-id:vendor", "device-id:01", "exception-status:1", "server-id:251", "server-id:01", "server-id:", "diagnostic:nothing", "diagnostic", "comm-event:everything", "5.", "holding-register:1.5", "sunspec:0:W", "sunspec:65535", "sunspec:103:", "sunspec:103:W[0]", "sunspec:103/0:W", "sunspec:103/1000:W", "sunspec:103:W.", "sunspec:103:.W", "sunspec:160:module[65536].DCW", "sunspec", "sunspec:", "sunspec:103:1W", "256.sunspec:103:W", "sunspec:0103:W", "sunspec:103:W[01]", "sunspec:103:W W"]
+  },
+  "s7": {
+    "accept": ["%DB1.DBW20", "%DB1.DBX0.3", "%db1.dbw20", "%DB10.DBD4", "%DB1.DBB0", "%DB00001.DBW0", "%MW10", "%MX0.1", "%M0.1", "%M10", "%I0.0", "%E0.0", "%Q1.2", "%A1.2", "%IB0", "%QW2", "%MD100", "%Z1", "%C3", "%T5", "%PIW256", "%PQW256", "%PEW2", "%PAD4", "%VW10", "%V10.3", "%VB0", "CPU:STATE", "cpu:protection", "CPU:IDENTITY", "CPU:DIAGNOSTICS", "CPU:BLOCKS", "BLOCK:DB1", "BLOCK:OB1:BODY", "BLOCK:SDB0"],
+    "refuse": ["%DB1.DBW20.3", "%DB1.DBX0", "%DB0.DBW0", "%MW10.3", "DB1.DBW0", "%DB1.DBX0.8", "%DB1", "%PIW0.1", "%PX0", "%T70000", "%VW1.2", "CPU:CLOCK", "BLOCK:DB0", "BLOCK:XX1"]
+  },
+  "opc-ua": {
+    "accept": ["ns=3;s=Pump1.Speed", "ns=2;i=1042", "i=2258", "nsu=http://example.com/plant/;s=Line2", "ns=1;g=09087e75-8e5e-499b-954f-f2a9603db28a", "ns=1;b=M/RbKBsRVkePCePcx24oRA==", "path=/3:Demo/3:Pump/3:Speed", "path=/0:Server"],
+    "refuse": ["Pump1.Speed", "ns=2;i=abc", "ns=x;s=a", "ns=2;s=", "ns=1;g=not-a-guid", "path=", "path=/Demo", "path=Demo/3:Pump", "path=/3:"]
+  },
+  "opc-ua-pubsub": {
+    "accept": ["100/1/3/Temperature", "*/*/3/#0", "plc-7/1/1/Line 2.Speed", "urn:plc:7/*/12/#14", "action:responder-1/200/1", "action:2234/100/65535"],
+    "refuse": ["100/1/3", "a/b/c/d", "100/70000/3/x", "100/1/3/#x", "/1/3/x", "action:2234/100", "action:2234/100/70000", "action:/1/1", "action:2234/100/1/x"]
+  },
+  "ethernet-ip": {
+    "accept": ["Motor_Speed", "Line1.Pump.Speed", "Recipe.Step", "Counts[3]", "Counts[255]", "Counts[256]", "Counts[70000]", "_hidden", "Program:MainProgram.Level", "program:Line2.Recipe.Steps[3]", "Line.Pumps[2].Speed", "Grid[2,3]", "Cube[1,2,3]", "Flags.3", "Counts[7].31", "Local:1:I.Data", "Local:2:O.Data[0].5", "Rack1:I", "@1/1/7", "@0x0F/0x10/1", "@4/100", "I:0", "O:4.2", "O:65535", "i:run", "O:RUN", "@Param3", "@param12", "@reset", "@RESET"],
+    "refuse": ["Program:.X", "Program:Main", "Counts[1000000000]", "1abc", "Counts[3][2]", "Motor Speed", "Flags.64", "Flags.3.Bad", "Program:Main.Local:1:I", "Program:1:I", "@1", "@1/1/1/1", "I:65536", "O:1.64", "Line .Speed", "@Param0", "@Param", "@resets", "@Param123456"]
+  },
+  "bacnet": {
+    "accept": ["analog-value,1/present-value", "analog-output,3", "ANALOG_VALUE,1/PRESENT_VALUE", "2,5/85", "analog-value,1/priority-array[8]", "binary-input,4", "trend-log,1/log-buffer", "schedule,1/weekly-schedule", "device,1001/@reinitialize", "life-safety-point,2/@operation", "DEVICE,1001/@COMMUNICATION_CONTROL"],
+    "refuse": ["analog-value", "analog-value,1/", ",1/present-value", "analog value,1", "device,1001/@", "device,1001/@time-sync[2]", "device,1001/@9"]
+  },
+  "iec-104": {
+    "accept": ["47/11", "47/1.0.11", "65534/16777215", "1/255.255.255", "1/0.0.1", "47/interrogation", "47/counter-interrogation",
+      "47/clock-sync", "47/test", "47/reset-process", "65535/interrogation", "65535/clock-sync", "47/file/1000/3", "1/file/16777215/65535", "47/switchover"],
+    "refuse": ["65536/1", "47/16777216", "47/256.0.0", "47", "47/1.2", "0/11", "65535/11", "47/0", "47/0.0.0", "0/clock-sync", "65535/test",
+      "65536/interrogation", "47/Clock-Sync", "47/clock", "47/file/0/3", "47/file/1000/0", "47/file/1000/65536", "47/file/16777216/1",
+      "65535/file/1/1", "47/file/1.0.0/1", "47/file/1000", "65535/switchover"]
+  },
+  "iec-101": {
+    "accept": ["1/100", "1/0.0.100", "65534/16777215", "1/interrogation", "1/counter-interrogation", "1/clock-sync", "1/test", "1/reset-process", "1/delay", "65535/interrogation", "65535/clock-sync", "65535/reset-process", "65535/counter-interrogation"],
+    "refuse": ["65536/1", "1/16777216", "0/1", "65535/1", "1/0", "1/0.0.0", "65535/test", "65535/delay", "1/file/1000/3", "1/switchover", "1/Delay", "1", "0/delay"]
+  },
+  "iec-102": {
+    "accept": ["11/1", "255/255", "1/1", "52/sp/3", "52/sp/0", "time", "product", "tariff/134", "tariff/134/stored"],
+    "refuse": ["contracted-powers", "0/1", "11/0", "256/1", "11/256", "52/sp/256", "0/sp/1", "Time", "tariff/0", "tariff/134/current", "11", "11/1/2", "sp/3"]
+  },
+  "iec-103": {
+    "accept": ["160/16", "0/0", "255/255", "160/148/2", "160/148/127", "generic/1/2", "generic/0/0", "160/disturbances", "160/disturbance/7", "160/disturbance/65535", "interrogation", "generic-interrogation", "clock-sync", "identification"],
+    "refuse": ["256/1", "160/256", "160/148/0", "160/148/128", "generic/1", "generic/256/1", "160/disturbance/65536", "disturbances", "160/disturbance", "Interrogation", "160", "160/16/1/1"]
+  },
+  "dnp3": {
+    "accept": ["analog-input:0", "AI:12", "bo:3", "double-bit:65535", "counter:1", "frozen-counter:7", "analog-output:2", "fai:3", "frozen-analog-input:0", "analog-deadband:2", "db:2", "octet-string:1", "vt:0", "bcd:4", "ui:1", "time-interval:0", "bce:0", "ace:1", "security-statistic:5", "ms:0", "attribute:252", "attribute:1.5", "Attribute:0.253", "file:/logs/today.txt", "FILE:/a b/C.txt", "directory:/", "delete-file:/tmp/x", "integrity-poll", "Cold-Restart", "time-sync", "activate-config", "freeze:counter", "freeze-clear:ctr:3", "freeze-at-time:analog-input", "assign-class:ai:0", "assign-class:bi", "iin:15", "internal-indication:0", "IIN:7"],
+    "refuse": ["analog-input", "ai:65536", "relay:1", "ai-0", "ai:x", "attribute:0", "attribute:254", "attribute:65536.1", "attribute:01", "file:", "file: x", "freeze:binary-input", "freeze:counter:65536", "assign-class:bce", "assign-class:ai:", "integrity", "freeze", "attribute:00.5", "iin:16", "iin:01", "internal-indication:100"]
+  },
+  "snmp": {
+    "accept": ["1.3.6.1.2.1.1.3.0", ".1.3.6.1.2.1.1.3.0", "1.3", "0.0", "2.999.4294967295", "1.3.6.1.4.1.318.1.1.1.2.2.1.0"],
+    "refuse": ["sysUpTime.0", "3.6.1", "1", "1.3.", "1..3", "1.03.6", "1.3.6.12345678901", "1.3.6 .1", "iso.3.6.1"]
+  },
+  "serial": {
+    "accept": ["line", "field:3", "slice:1:2", "regex:T=([-0-9.]+)C", "regex:a|b", "ask:W\\r|line", "ask:W\\r|field:3", "when:^ST,|field:3", "ask:W\\r|when:^ST|slice:5:9", "ask:SP?\\r|regex:SP=(.+)", "send:SP {value}\\r", "send:SP {value}\\r|expect:^OK", "send:SP {value}\\r|init:0|expect:^OK SP=", "send:X\\x02{value}\\x03|init:", "when:a\\x7Cb|line", "line ", " line", "modem:dtr", "modem:rts", "modem:cts", "modem:dsr", "modem:ri", "modem:dcd", "scan", "when:^]C1|scan", " scan"],
+    "refuse": ["", "garbage", "field:0", "field:01", "field:", "slice:0:3", "slice:1:0", "slice:1", "regex:", "ask:|line", "ask:W\\r", "ask:W\\r|", "when:|line", "when:x", "send:", "send:|expect:x", "send:a|expect:", "send:a|bogus", "send:a|init:x|", "send:a|", "ask:a|ask:b|line", "when:x|ask:a|line", "Line", "modem:", "modem:tx", "modem:DTR", "modem:dtr|line", "ask:a|modem:cts", "ask:W\\r|scan", "ask:W\\r|when:x|scan", "when:|scan", "Scan", "scan:1", "scan|line", "when:x|ask:a|scan"]
+  },
+  "canopen": {
+    "accept": ["SDO:5:0x1018/1:UNSIGNED32", "SDO:5:4120/1:UNSIGNED32", "SDO:127/1:0xFFFF/0xff:REAL64", "SDO:1:65535/255:BOOLEAN", "SDO:5:0x2000/0:INTEGER16[4]", "SDO:5:0x1008/0:VISIBLE_STRING", "SDO:5:0x2002/0:RECORD", "TRANSMIT_PDO_1:5:UNSIGNED16", "RECEIVE_PDO_4:127:INTEGER24[2]", "HEARTBEAT", "HEARTBEAT:5", "NMT", "NMT:0", "NMT:12", " SDO:5:0x1018/1:UNSIGNED32 ", "TRANSMIT_PDO_1:5:0:UNSIGNED8", "TRANSMIT_PDO_1:5:2:INTEGER16", "TRANSMIT_PDO_1:5:6:UNSIGNED16", "TRANSMIT_PDO_1:5:4:REAL32", "TRANSMIT_PDO_1:5:5:INTEGER24", "TRANSMIT_PDO_1:5:0:UNSIGNED64", "TRANSMIT_PDO_1:5:4.3:BOOLEAN", "TRANSMIT_PDO_1:5:7.7:BOOLEAN", "RECEIVE_PDO_2:5:7:VISIBLE_STRING", "RECEIVE_PDO_1:5:4:INTEGER16[2]", "TRANSMIT_PDO_5:5:UNSIGNED8", "TRANSMIT_PDO_1:5:8:UNSIGNED8", "TRANSMIT_PDO_1:5:7:UNSIGNED16", "TRANSMIT_PDO_1:5:5:REAL32", "TRANSMIT_PDO_1:5:1:UNSIGNED64", "TRANSMIT_PDO_1:5:6:INTEGER24", "SDO:5:0x1018/1:TIME_OF_DAY", "TRANSMIT_PDO_512:5:63:UNSIGNED8", "TRANSMIT_PDO_1:5:62:UNSIGNED16", "TRANSMIT_PDO_1:5:56:REAL64", "TRANSMIT_PDO_1:5:63.7:BOOLEAN", "TRANSMIT_PDO_2:5:0x6000/1:UNSIGNED8", "RECEIVE_PDO_7:5:24576/0:INTEGER16[2]", "TRANSMIT_PDO_1:5:CONFIG", "RECEIVE_PDO_512:127:CONFIG", "EMCY", "EMCY:0", "EMCY:5", "GUARD:5", "NODE:127", "PROGRAM:5", "PROGRAM:5:2", "DRIVE:5:STATE", "DRIVE:5:POSITION", "DRIVE:1:HALT", "SYNC", "TIME", "LSS:0x4D2.0x501.0x10002.0x12345678:NODE_ID", "LSS:0x0.0x0.0x0.0x0:BIT_TIMING", "LSS:UNCONFIGURED", "LSS:ASSIGN", "LSS:BIT_TIMING", "SDO:5:0x2010/0:TIME_OF_DAY", "SDO:5:0x2011/0:TIME_DIFFERENCE", "SDO:0:0x1018/1:UNSIGNED32", "SDO:128:0x1018/1:UNSIGNED32", "SDO:255:0x2000/0:INTEGER16"],
+    "refuse": ["SDO:5/0:0x1018/1:UNSIGNED32", "SDO:5:0x10000/1:UNSIGNED32", "SDO:5:65536/1:UNSIGNED32", "SDO:5:0x1018/256:UNSIGNED8", "SDO:5:0x1018/0x100:UNSIGNED8", "SDO:5:0x1018/1:unsigned32", "SDO:5:0x1018:UNSIGNED32", "SDO:5:0x1018/1:UNSIGNED32[0]", "SDO:5:0x1018/1:UNSIGNED32[10]", "PDO:5:UNSIGNED8", "TRANSMIT_PDO_1:0:UNSIGNED8", "NMT:128", "NMT:", "HEARTBEAT:05", "0x185:0", "sdo:5:0x1018/1:UNSIGNED32", "TRANSMIT_PDO_1:5:2.3:UNSIGNED8", "TRANSMIT_PDO_1:5:2.8:BOOLEAN", "TRANSMIT_PDO_1:5::UNSIGNED8", "TRANSMIT_PDO_1:5:2:3:UNSIGNED8", "TRANSMIT_PDO_1:5:-1:UNSIGNED8", "SDO:5:2:0x1018/1:UNSIGNED32", "TRANSMIT_PDO_513:5:UNSIGNED8", "TRANSMIT_PDO_0:5:UNSIGNED8", "TRANSMIT_PDO_1:5:64:UNSIGNED8", "TRANSMIT_PDO_1:5:63:UNSIGNED16", "TRANSMIT_PDO_1:5:57:REAL64", "TRANSMIT_PDO_1:5:59:TIME_OF_DAY", "TRANSMIT_PDO_1:5:4.8:BOOLEAN", "TRANSMIT_PDO_1:5:CONFIG:UNSIGNED8", "TRANSMIT_PDO_1:5:0x6000:UNSIGNED8", "EMCY:128", "GUARD", "GUARD:0", "NODE:0", "PROGRAM:5:0", "PROGRAM:5:255", "DRIVE:5", "DRIVE:5:SPEED", "SYNC:5", "TIME:1", "LSS:4D2.501.1.2:NODE_ID", "LSS:0x4D2.0x501.0x1:NODE_ID", "LSS:0x4D2.0x501.0x1.0x123456789:NODE_ID", "LSS:0x1.0x1.0x1.0x1:ASSIGN", "LSS:NODE_ID", "LSS", "SDO:256:0x1018/1:UNSIGNED32", "SDO:0/5:0x1018/1:UNSIGNED32", "SDO:128/5:0x1018/1:UNSIGNED32"]
+  },
+  "can": {
+    "accept": ["0x123:2", "0x18FEF100:3", "0x123", "0x0", "0X7FF:7", "0x1FFFFFFF:0", "0x00000123:4", "0xabc:1", "0x123:8", "0x123:63", "xl:0x123", "xl:0x7FF:2047", "xl:0x0@255:0", "xl:0x12@5", "isotp:0x7E0/0x7E8", "isotp:0x7E0/0x7E8:4094", "isotp:0x18DA10F1/0x18DAF110:2", "isotp-ext:0x6F1.12/0x612.F1", "isotp-mix:0x18CEF1A0.33/0x18CEA0F1.33:0", "EngineData.EngineSpeed", "Status.Counter", "_m1.s_2", "bus:state", "bus:rxErrors", "bus:dropped"],
+    "refuse": ["123:2", "0x123:64", "0x20000000", "0x123:", "0x123:2:16", "0x:1", "0x123/2", "0x123456789", "0x12G", "can0:0x123", "0x123:-1", "0x123:08", "xl:0x800", "xl:0x1@256", "xl:0x1:2048", "XL:0x1", "isotp:0x7E0", "isotp:0x7E0/0x18DAF110", "isotp:0x7E0/0x7E8:4095", "isotp-ext:0x6F1/0x612", "isotp:0x6F1.12/0x612.F1", "isotp-ext:0x6F1.1/0x612.F1", "Engine", "Engine.Speed.Raw", "1Engine.Speed", "Engine Data.Speed", "bus:temperature", "bus:"]
+  },
+  "knx": {
+    "accept": ["1/2/3:DPT_Value_Temp", "0/0/1:DPT_Switch", "31/7/255:DPT_Value_2_Count", "1/515:DPT_Switch", "31/2047:DPT_String_8859_1", "3/50:DPT_Value_2_Ucount", " 1/2/3:DPT_Switch ", "0/7/1:DPT_DateTime", "3/1/4:DPT_Colour_RGB", "2/1/10:DPT_Scaling", "1.1.5:DESCRIPTOR", "15.15.255:DESCRIPTOR", "1.1.5:PROPERTY/0/11", "0.0.0:PROPERTY/255/255/4095/15", "1.1.5:PROPERTY/3/76/1/15", "INTERFACE:FEATURE/BusConnectionStatus", "INTERFACE:FEATURE/IndividualAddress", "INTERFACE:PROPERTY/11/1/76", "INTERFACE:PROPERTY/65535/255/52/2", "INTERFACE:PROPERTY/0/1/11/1/1", "1.1.5:PROPERTY/0/11/0", "INTERFACE:PROPERTY/11/1/76/0"],
+    "refuse": ["1/2/3", "32/0/1:DPT_Switch", "1/8/3:DPT_Switch", "1/2/256:DPT_Switch", "1/2048:DPT_Switch", "01/2/3:DPT_Switch", "1.2.3:DPT_Switch", "1/2/3:", "1/2/3:9.001", "1234:DPT_Switch", "1/*/3:DPT_Switch", "1/2/3/4:DPT_Switch", "1/2/3:DPT Switch", "16.1.5:DESCRIPTOR", "1.16.5:DESCRIPTOR", "1.1.256:DESCRIPTOR", "1.1:DESCRIPTOR", "1.1.5:descriptor", "1.1.5:PROPERTY/0/0", "1.1.5:PROPERTY/256/11", "1.1.5:PROPERTY/0/11/00", "1.1.5:PROPERTY/0/11/4096", "1.1.5:PROPERTY/0/11/1/16", "1.1.5:PROPERTY/0/11/1/0", "1.1.5:PROPERTY/0", "1.1.05:DESCRIPTOR", "INTERFACE:FEATURE/NoSuch", "INTERFACE:PROPERTY/65536/1/52", "INTERFACE:PROPERTY/11/0/52", "INTERFACE:PROPERTY/11/1", "INTERFACE:DESCRIPTOR", "1/2/3:PROPERTY/0/11"]
+  },
+  "mqtt": {
+    "accept": ["site/pump1", "site/pump1#/pump/psi", "a", "/leading/slash", "a//b", "$SYS/broker/uptime", "site/motors#/motors/0/a", "s#/a~1b/c~0d", "s#/", "s#/a//b", "plant 1/line 2", " site/pump1 ", "site/pump1#/a#/b", "spBv1.0/Plant1/Line2/Filler#Motor/Speed", "spBv1.0/Plant1/Line2#Node Control/Rebirth", "spBv1.0/G/N/D#a#b", "spBv1.0/G/N/D#Motor#/speed", "spBv1.0/G/N#Signed/Table#/0/i16", "spBv1.0"],
+    "refuse": ["", "#/pump/psi", "site/+/psi", "site/#", "site/pump1#", "site/pump1#pump", "s#/a~2", "s#/a~", "spBv1.0/G/N/D", "spBv1.0/G#m", "spBv1.0/G/N/D/E#m", "spBv1.0/G/N#/psi", "spBv1.0/G//D#m", "spBv1.0/G/N#"]
+  },
+  "iec-61850": {
+    "accept": ["IEDLD1/MMXU1.TotW.mag.f[MX]", "IEDLD1/XCBR1.Pos.stVal[ST]", "IEDLD1/CSWI1.Pos[CO]", "IEDLD1/MMXU1.PhV.phsA.cVal.mag.f[MX]", "IEDLD1/PTOC1.StrVal.setMag.f[SE]", "IEDLD1/LLN0.urcb01.RptEna[RP]", "IEDLD1/GGIO1.SPCSO1[ST]", "dataset:IEDLD1/LLN0.dsAll", "journal:IEDLD1/LLN0$EventLog", "file:COMTRADE/rec 01.cfg", "directory:", "directory:COMTRADE", "delete-file:old.cfg", "rename-file:a.cfg", "setting-group:IEDLD1", "setting-group:IEDLD1/active", "setting-group:IEDLD1/confirm", "server:identity", "server:status"],
+    "refuse": ["IEDLD1/MMXU1.TotW.mag.f", "IEDLD1/MMXU1[MX]", "IEDLD1/MMXU1.TotW.mag.f[XX]", "IEDLD1/MMXU1.TotW.mag.f[mx]", "MMXU1.TotW[MX]", "IED-LD1/MMXU1.TotW[MX]", "dataset:IEDLD1/dsAll", "journal:IEDLD1/", "file:", "file: x", "setting-group:IEDLD1/other", "server:time", "IEDLD1/MMXU1..f[MX]"]
+  },
+  "iec-61850-goose": {
+    "accept": ["IEDLD1/LLN0$GO$gcb01#0", "IEDLD1/LLN0$GO$gcb01#7.1", "IEDLD1/LLN0$GO$gcb01#stNum", "IEDLD1/LLN0$GO$gcb01#status", "IEDLD1/LLN0$GO$gcb01#t", "IEDLD1/LLN0$GO$gcb01#datSet"],
+    "refuse": ["IEDLD1/LLN0$GO$gcb01", "IEDLD1/LLN0$GO$gcb01#", "IEDLD1/LLN0$GO$gcb01#x", "IEDLD1/LLN0$GO$gcb01#1.", "gcb01#0", "IEDLD1/LLN0$GO$gcb01#12345"]
+  },
+  "iec-61850-sv": {
+    "accept": ["MU01#IA", "MU01#VN", "MU01#3", "MU01#status", "MU01#lost", "IEDMU/LLN0$MS$MSVCB01#smpCnt"],
+    "refuse": ["MU01", "MU01#", "MU01#ia", "MU01#X", "MU 01#IA", "MU01#12345", "#IA"]
+  },
+  "profinet": {
+    "accept": ["1.1/in", "1.1/in/0", "4.1/in@2", "2.1/out", "2.1/out/3", "2.1/out@0", "0.0x8001/iops", "1.1/iops", "2.1/iocs", "3.1/record/123",
+      "3.1/record/0x7b", "0.1/record/0xAFF0", "im0", "im0/orderId", "im1/tagFunction", "im2/date", "im3/descriptor", "im4/signature", "1.1/im0/serialNumber",
+      "diagnosis", "4.1/diagnosis", "alarms", "1.1/alarms", "state", "statistics", "module-diff", "station/name", "station/ip", "station/mac", "station/signal"],
+    "refuse": ["in", "1/in", "1.1/in/", "1.1/in/12345", "1.1/inputs", "1.1/out@", "1.1/record", "1.1/record/0x12345", "im5", "im1/orderId", "im0/OrderId",
+      "1.1/state", "station", "station/reset", "1.1.1/in", "1.x1/in", "Diagnosis"]
+    },
+  "ocpp": {
+    "accept": ["CP001/connected", "CP001/version", "CP001/heartbeat", "CP001/boot", "CP001/boot/vendor", "CP001/boot/reason", "CP001/firmwareStatus",
+      "CP001/diagnosticsStatus", "CP001/logStatus", "CP001/securityEvent", "CP001/config/HeartbeatInterval", "CP001/variable/OCPPCommCtrlr/HeartbeatInterval",
+      "CP001/variable/EVSE@1/Power:MaxSet", "CP001/variable/Connector.main@1.2/Available", "CP001/variable/SampledDataCtrlr/TxEndedMeasurands.1:Target",
+      "CP001/last/BootNotification", "CP001/call/GetLocalListVersion", "CP001/call/SetDisplayMessage", "CP001/reset", "CP001/trigger", "CP001/clearCache",
+      "CP001/firmware", "CP001/diagnostics", "CP001/localList", "CP001/dataTransfer/com.acme", "CP001/dataTransfer/com.acme/ping",
+      "CP001/0/status", "CP001/1/status", "CP001/1.2/status", "CP001/1/errorCode", "CP001/1/info", "CP001/1/vendorErrorCode",
+      "CP001/1/meter/Energy.Active.Import.Register", "CP001/1/meter/Current.Import/L1", "CP001/1/meter/Voltage/L1-N", "CP001/1/meter/Temperature@Body",
+      "CP001/1/meter/Voltage/L2@Inlet", "CP001/2/meter/SoC@EV", "CP001/1/transaction/id", "CP001/1/transaction/active", "CP001/1/transaction/meterStop",
+      "CP001/1/start", "CP001/1/stop", "CP001/1/unlock", "CP001/1.2/unlock", "CP001/1/availability", "CP001/0/limit/A", "CP001/1/limit/W", "CP001/1/clearLimit",
+      "CP001/1/reserve", "CP001/1/cancelReservation", "CP001/1/trigger", "RDAM|123/1/status", "OT-FABRIC-TEST-001/heartbeat", " CP001/1/status ", "CP001/9999/status"],
+    "refuse": ["", "CP001", "CP001/", "/1/status", "CP001/1", "CP001/bogus", "CP001/1/bogus", "CP001/01/status", "CP001/1.0/status", "CP001/10000/status",
+      "CP001/1/meter/Energy", "CP001/1/meter/Current.Import/L4", "CP001/1/meter/Voltage@Roof", "CP001/1/limit/kW", "CP001/1/transaction/bogus",
+      "CP001/config/", "CP001/config/a/b", "CP001/variable/OCPPCommCtrlr", "CP001/variable/EVSE@0/Power", "CP001/variable/EVSE/Power:Actualx",
+      "CP001/last/bootNotification", "CP001/call/", "CP001/boot/colour", "CP 001/heartbeat", "CP001/dataTransfer", "CP001/1/heartbeat",
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ/heartbeat"]
+  },
+  "openadr": {
+    "accept": ["event/tariff/PRICE", "event/tariff/PRICE/next", "event/site~1flex/EXPORT_CAPACITY_LIMIT", "event/a~0b/X", "program/tariff/active", "program/tariff/event", "program/tariff/schedule", "report/tariff/USAGE", "report/tariff/STORAGE_CHARGE_LEVEL/battery", "report/day ahead/USAGE/meter 1", " event/tariff/PRICE "],
+    "refuse": ["", "event/tariff", "event/tariff/PRICE/later", "event//PRICE", "event/a~2/PRICE", "event/a~/PRICE", "program/tariff/price", "program/tariff", "program/a/b/active", "report/tariff", "report/a/b/c/d", "price/tariff/PRICE", "Event/tariff/PRICE", "event/tariff/PRICE/"]
+  },
+  "ieee20305": {
+    "accept": ["der/opModExpLimW", "der/default/opModMaxLimW", "der/active", "der/event", "drlc/active", "drlc/dutyCycle", "pricing/price", "pricing/touTier", "pricing/event", "message/text", "message/active", "device/lfdi", "device/sfdi", "device/registered", "device/polls", "der/status/genConnectStatus", "der/settings/setMaxW", "der/capability/rtgMaxW", "der/availability/statWAvail", "mirror/power", "mirror/energy-export"],
+    "refuse": ["", "der", "der/", "der/a/b/c", "Der/active", "message/x", "device/name", "mirror/x", "mirror/", "pricing", "drlc/", "der/status/", "der/default/", "x/active", "der/opModExpLimW/"]
+  }
+}

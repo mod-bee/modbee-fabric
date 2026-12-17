@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: Apache-2.0
+
+package driver
+
+import (
+	"context"
+
+	"github.com/mod-bee/modbee-fabric/sdk/pb"
+)
+
+// Protocol is one connection type a driver host serves ("modbus-tcp", "s7", "opc-ua", a plugin's).
+type Protocol interface {
+	Info() *pb.ProtocolInfo
+	// Validate checks an item's address (with its wire type and count) and returns it normalised.
+	Validate(it *pb.Item) (string, error)
+	// Dial opens a connection from its config bag (JSON).
+	Dial(ctx context.Context, configJSON string) (Conn, error)
+}
+
+// Conn is one open connection to a device.
+type Conn interface {
+	// Identity: what the device says it is, for Test (may be "" when the protocol cannot say).
+	Identity(ctx context.Context) (string, error)
+	// Read reads items, one value per item (a failed item carries a bad quality). A non-nil error means the
+	// connection itself failed: the host reconnects.
+	Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error)
+	Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error)
+	Close() error
+}
+
+// Planner is a Conn that prepares the read of a fixed set of items once (their addresses parsed, their requests
+// packed) and reads by that plan at every scan. The host plans a scan class's items when the class starts and again
+// whenever the connection is dialled anew; a Conn that is not a Planner is asked to Read the items each scan.
+type Planner interface {
+	Plan(items []*pb.Item) ReadPlan
+}
+
+// ReadPlan reads the items it was made for: one value per item, in their order, as Conn.Read does.
+type ReadPlan interface {
+	Read(ctx context.Context) ([]*pb.Value, error)
+}
+
+// PartsReader is a ReadPlan that reads in parts (many requests to the device): each part's values are handed to
+// `part` as its request answers, so a value waits for its own request, not for the whole scan. `part` gets a slice of
+// its own, which it may change. The values returned are every value, as Read returns them.
+type PartsReader interface {
+	ReadParts(ctx context.Context, part func(vals []*pb.Value)) ([]*pb.Value, error)
+}
+
+// Discoverer is a Protocol that can find its devices on the network: each found device as connection settings to
+// start from. `req.ConfigJson` holds the protocol's own discovery settings (a port, a BBMD).
+type Discoverer interface {
+	Discover(ctx context.Context, req *pb.DiscoverRequest, send func(*pb.DiscoveredDevice) error) error
+}
+
+// ModelBrowser is a Protocol that can walk a device's address space from its connection settings alone (an IEC 61850
+// connection's SCL file), with no connection to the device. handled is false when the settings hold no such model: the
+// host then connects and browses the device.
+type ModelBrowser interface {
+	BrowseModel(ctx context.Context, configJSON string, req *pb.BrowseRequest, send func(*pb.BrowseNode) error) (handled bool, err error)
+}
+
+// Browser is a Conn that can walk the device's address space.
+type Browser interface {
+	Browse(ctx context.Context, req *pb.BrowseRequest, send func(*pb.BrowseNode) error) error
+}
+
+// Subscriber is a Conn with native subscriptions (OPC UA monitored items): the host asks it to report changes of
+// these items at about this period instead of polling them. `report` is called with changed values; the returned
+// stop ends the subscription.
+type Subscriber interface {
+	Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (stop func(), err error)
+}
+
+// Watcher is a Conn that can tell on its own that it has failed (a station silent past its idle time, a client that
+// lost its session): the host closes it and redials, as it does after a failed read. Without it a connection read only
+// through native subscriptions would never be found dead.
+type Watcher interface {
+	// Failed yields once, with why, when the connection has failed.
+	Failed() <-chan error
+}

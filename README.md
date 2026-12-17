@@ -1,0 +1,64 @@
+# ModBee fabric
+
+The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com/otfabric) stacks: one module that the
+**ModBee edge gateway** and the **ModBee PLC** (its Linux runtime) both build on, so a fix lands once for both.
+
+| Folder | What it is |
+|---|---|
+| `sdk/` | The Go driver SDK (Apache-2.0, `sdk/LICENSE`): a protocol is a dialer of connections that read and write items (`driver`), the gRPC contract `driver.proto` v1 (`proto/`, generated into `pb`), and the local sockets a driver host listens on (`ipc`). Driver plugins of the gateway are written against it |
+| `protocols/<name>` | Each protocol's client (a `driver.Protocol`: connect, read, write, browse, subscribe) and its server role (`<name>server`: the controller as the device or server a master reads) |
+| `internal/addresscases` | The address cases every protocol's `Validate` must agree with (`address-cases.json`, the same file as the gateway's catalog, which the platform checks) |
+| `internal/rig` | Finds the platform's test rig for the tests that need its simulators or third-party files |
+
+## Protocols
+
+| Protocol | Client role | Server / device role | Stack |
+|---|---|---|---|
+| OPC UA, OPC UA PubSub | `opcua` | `opcuaserver` | go-opcua |
+| EtherNet/IP (Logix tags, CIP objects, Class 1 I/O) | `logix`, `ethernetipio` | `ethernetipserver` | go-ethernetip |
+| PROFINET IO | `profinet` (IO controller) | `profinetserver` (IO device) | go-profinet |
+| BACnet/IP, BACnet/SC | `bacnet` | `bacnetserver` | go-bacnet |
+| CANopen | `canopen` (master) | `canopenserver` (node) | go-canopen, go-canbus |
+| CAN (raw frames, DBC/KCD/ARXML) | `can` | `canserver` | go-canbus |
+| S7 | `s7` | `s7server` | go-s7comm |
+| DNP3 | `dnp3` (master) | `dnp3server` (outstation) | go-dnp3 |
+| IEC 60870-5-101/102/103/104 | `iec101` … `iec104` | `iec101server` … `iec104server` | go-iec60870-5 |
+| IEC 61850 (MMS, GOOSE, SV) | `iec61850` | `iec61850server` | go-iec61850 |
+| KNXnet/IP | `knx` | `knxserver` | go-knx |
+| Modbus TCP/RTU | `modbus` | `modbusserver` | go-modbus |
+| IEEE 2030.5, OpenADR, OCPP | `ieee20305`, `openadr`, `ocpp` | `…server`, `ocppstation` | go-ieee20305, go-openadr, go-ocpp |
+| SNMP, serial text | `snmp`, `serialtext` | | gosnmp, go-serial |
+
+A server role takes its map (`SetConfig`), the values it serves (`SetValues`) and a `Writer` for what a master writes;
+`Run` in each server package is how the gateway's process feeds it from gateway-core. `northbound` holds what the
+server roles share.
+
+## Build and test
+
+Go 1.27.4.
+
+```bash
+go vet ./... && GOOS=windows go vet ./...
+go test ./...
+go test -tags rig ./...     # against the platform's rig: docker compose -f modbee-iot-platform/edge/rig/docker-compose.yml up -d
+```
+
+Tests that need the rig's files or simulators look for it in `MODBEE_RIG` or in a checkout of `modbee-iot-platform`
+beside this one, and skip, saying so, without it (p-net's sample GSDML, RT-Labs, GPL-3.0 or commercial, is one: it
+is not carried here).
+
+`go.mod` pins each ot-fabric stack; a stack with a fix not yet released upstream is replaced by its fork. A replace
+holds only for this module's own builds and tests: a module that builds on this one (the gateway, the PLC's fabric
+program) carries the same replace lines.
+
+Regenerate `sdk/pb` after changing `sdk/proto/driver.proto` (protoc, protoc-gen-go v1.36.12, protoc-gen-go-grpc
+v1.6.1), from `sdk/`:
+
+```bash
+protoc -I proto --go_out=pb --go_opt=paths=source_relative,Mdriver.proto=github.com/mod-bee/modbee-fabric/sdk/pb \
+  --go-grpc_out=pb --go-grpc_opt=paths=source_relative,Mdriver.proto=github.com/mod-bee/modbee-fabric/sdk/pb driver.proto
+```
+
+## Licence
+
+AGPL-3.0-only (`LICENSE`), except `sdk/` (Apache-2.0, `sdk/LICENSE`). The ot-fabric stacks are MIT.

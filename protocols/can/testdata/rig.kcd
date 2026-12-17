@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The rig's CAN device (edge/rig/can/can_sim.py) as a KCD network definition: the same messages as the DBC in the
+     CAN driver's tests and conformance configs. -->
+<NetworkDefinition xmlns="http://kayak.2codeornot2code.org/1.0">
+  <Document name="ModBee CAN rig" version="1" author="ModBee"/>
+  <Node id="1" name="Device"/>
+  <Node id="2" name="Gateway"/>
+  <Bus name="Rig">
+    <Message id="0x100" name="Status" length="8" interval="100">
+      <Producer><NodeRef id="1"/></Producer>
+      <Signal name="Counter" offset="0" length="16"/>
+      <Signal name="Offset" offset="16" length="16">
+        <Value type="signed" slope="0.1" unit="bar" min="-3276.8" max="3276.7"/>
+      </Signal>
+      <Signal name="Level" offset="32" length="32">
+        <Value type="single" unit="m"/>
+      </Signal>
+    </Message>
+    <Message id="0x18FEF100" name="Engine" length="8" format="extended" interval="100">
+      <Producer><NodeRef id="1"/></Producer>
+      <Signal name="Running" offset="0" length="1"/>
+      <Signal name="Speed" offset="8" length="16">
+        <Value slope="0.125" unit="rpm" min="0" max="8031.875"/>
+      </Signal>
+      <Signal name="Code" offset="24" length="32" endianess="big"/>
+      <Signal name="Gear" offset="56" length="8">
+        <Value type="signed" min="-125" max="125"/>
+      </Signal>
+    </Message>
+    <Message id="0x300" name="Command" length="8">
+      <Producer><NodeRef id="2"/></Producer>
+      <Signal name="Setpoint" offset="0" length="16">
+        <Notes>The pump's speed setpoint</Notes>
+        <Value slope="0.5" unit="%" min="0" max="1000"/>
+      </Signal>
+      <Signal name="Mode" offset="16" length="8">
+        <Value min="0" max="3"/>
+        <LabelSet>
+          <Label name="Off" value="0"/>
+          <Label name="Manual" value="1"/>
+          <Label name="Auto" value="2"/>
+          <Label name="Service" value="3"/>
+        </LabelSet>
+      </Signal>
+      <Signal name="Enable" offset="24" length="1"/>
+    </Message>
+    <Message id="0x400" name="Mux" length="3" interval="100">
+      <Producer><NodeRef id="1"/></Producer>
+      <Multiplex name="Sel" offset="0" length="8">
+        <MuxGroup count="0"><Signal name="A" offset="8" length="16"/></MuxGroup>
+        <MuxGroup count="1"><Signal name="B" offset="8" length="16"><Value slope="2"/></Signal></MuxGroup>
+      </Multiplex>
+    </Message>
+  </Bus>
+</NetworkDefinition>

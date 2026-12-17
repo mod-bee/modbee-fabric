@@ -1,0 +1,28 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # the platform's rig: the tests that need its files (p-net's GSDML) and its simulator scripts
+      - uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          repository: mod-bee/modbee-iot-platform
+          path: platform
+          sparse-checkout: edge/rig
+          token: ${{ secrets.PLATFORM_READ_TOKEN }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.4
+      - run: gofmt -l . | tee /dev/stderr | (! read)
+      - run: go vet ./...
+      - run: GOOS=windows go vet ./...
+      - run: GOARCH=arm GOARM=7 go vet ./...
+      - run: if [ -d platform/edge/rig ]; then export MODBEE_RIG=$PWD/platform/edge/rig; fi; go test ./...

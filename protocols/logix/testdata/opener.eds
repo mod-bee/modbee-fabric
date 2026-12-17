@@ -1,0 +1,129 @@
+$ EDS of OpENer's sample application (OpENer PC), as the edge rig runs it: identity, the assemblies of its
+$ I/O connections, and parameters on its Identity, TCP/IP Interface and QoS objects. Written for ModBee's rig.
+
+[File]
+        DescText = "OpENer PC sample application";
+        CreateDate = 11-19-2026;
+        CreateTime = 12:00:00;
+        ModDate = 11-19-2026;
+        ModTime = 12:00:00;
+        Revision = 1.0;
+
+[Device]
+        VendCode = 1;
+        VendName = "OpENer";
+        ProdType = 12;
+        ProdTypeStr = "Communications Adapter";
+        ProdCode = 65001;
+        MajRev = 2;
+        MinRev = 3;
+        ProdName = "OpENer PC";
+        Catalog = "OpENer-PC";
+
+[Device Classification]
+        Class1 = EtherNetIP;
+
+[Params]
+        Param1 =
+                0,                      $ reserved
+                ,,                      $ link path size, link path
+                0x0000,                 $ descriptor
+                0xC8,                   $ UDINT
+                4,                      $ data size
+                "RPI",                  $ name
+                "us",                   $ units
+                "Requested packet interval",
+                2000, 3600000000, 20000, $ min, max, default
+                ,,,,                    $ scaling
+                ,,,,                    $ links
+                ;                       $ decimal places
+        Param2 =
+                0, 6, "20 01 24 01 30 01", 0x0010, 0xC7, 2,
+                "Vendor ID", "", "The Identity object's vendor",
+                0, 65535, 1,
+                ,,,, ,,,, ;
+        Param3 =
+                0, 6, "20 01 24 01 30 03", 0x0010, 0xC7, 2,
+                "Product code", "", "",
+                0, 65535, 65001,
+                ,,,, ,,,, ;
+        Param4 =
+                0, 6, "20 01 24 01 30 06", 0x0010, 0xC8, 4,
+                "Serial number", "", "",
+                0, 0xFFFFFFFF, 0,
+                ,,,, ,,,, ;
+        Param5 =
+                0, ,, 0x0000, 0xC7, 2,
+                "Speed setpoint", "rpm", "Configuration: the speed the device starts at",
+                0, 3000, 1500,
+                ,,,, ,,,, ;
+        Param6 =
+                0, ,, 0x0000, 0xC6, 1,
+                "Mode", "", "Configuration: the mode the device starts in",
+                0, 2, 1,
+                ,,,, ,,,, ;
+        Enum6 = 0, "Stopped", 1, "Running", 2, "Faulted";
+        Param7 =
+                0, ,, 0x0000, 0xC4, 4,
+                "Temperature offset", "degC", "Configuration",
+                -40, 40, -5,
+                ,,,, ,,,, ;
+        Param8 =
+                0, 6, "20 F5 24 01 30 0D", 0x0000, 0xC7, 2,
+                "Inactivity timeout", "s", "The TCP/IP interface closes a session silent this long (0: never)",
+                0, 3600, 120,
+                ,,,, ,,,, ;
+        Param9 =
+                0, 6, "20 48 24 01 30 04", 0x0000, 0xC6, 1,
+                "DSCP urgent", "", "The QoS object's DSCP of urgent I/O messages",
+                0, 63, 55,
+                ,,,, ,,,, ;
+        Param10 =
+                0, 6, "20 48 24 01 30 05", 0x0000, 0xC6, 1,
+                "DSCP scheduled", "", "The QoS object's DSCP of scheduled I/O messages",
+                0, 63, 47,
+                ,,,, ,,,, ;
+
+[Assembly]
+        Revision = 2;
+        Assem100 = "Input", "20 04 24 64", 32, 0x0000, ,,
+                256, ;
+        Assem150 = "Output", "20 04 24 96", 32, 0x0000, ,,
+                256, ;
+        Assem151 = "Configuration", "20 04 24 97", 10, 0x0000, ,,
+                16, Param5,
+                8, Param6,
+                8, ,
+                32, Param7,
+                16, ;
+        Assem152 = "Input only heartbeat", "20 04 24 98", 0, 0x0000, ,;
+        Assem153 = "Listen only heartbeat", "20 04 24 99", 0, 0x0000, ,;
+
+[Connection Manager]
+        Connection1 =
+                0x04010002,             $ class 1, cyclic, exclusive owner
+                0x44640405,             $ connection parameters
+                Param1, 32, Assem150,   $ O->T RPI, size, format
+                Param1, 32, Assem100,   $ T->O RPI, size, format
+                ,,                      $ proxy config
+                10, Assem151,           $ target config
+                "Exclusive owner",
+                "",
+                "20 04 24 97 2C 96 2C 64";
+        Connection2 =
+                0x02010002, 0x44640305,
+                Param1, 0, Assem152,
+                Param1, 32, Assem100,
+                ,, 10, Assem151,
+                "Input only", "",
+                "20 04 24 97 2C 98 2C 64";
+        Connection3 =
+                0x01010002, 0x44240305,
+                Param1, 0, Assem153,
+                Param1, 32, Assem100,
+                ,, 10, Assem151,
+                "Listen only", "",
+                "20 04 24 97 2C 99 2C 64";
+
+[Port]
+        Port1 = TCP, "Ethernet", "20 F5 24 01", 2;

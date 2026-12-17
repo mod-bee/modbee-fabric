@@ -1,0 +1,229 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// driver.proto v1 — the contract between gateway-core (Node) and a driver host (ours, in Go; or any driver
+// plugin, in any language with gRPC), over gRPC on a Unix socket / Windows named pipe.
+// The core owns names, paths, scan classes and the pipeline; a driver host sees only item ids, addresses and when to
+// read them.
+//
+// FROZEN. Within v1 a change is only ever additive: a new field with a new number, a new enum value,
+// a new rpc — never a renumbered, retyped or removed one, and an old driver that ignores the new field still works.
+// Anything else is v2: a new package (`modbee.driver.v2`) beside this one; the gateway speaks both while drivers move.
+// A driver says which contract it speaks in DriverCatalog.contract and in its manifest (`driver.contracts`).
+syntax = "proto3";
+package modbee.driver.v1;
+
+service DriverHost {
+  // Protocols, operations and each protocol's address grammar and config schema.
+  rpc Capabilities(Empty) returns (DriverCatalog);
+  // Reachability, identity and latency of one connection.
+  rpc Test(ConnectionSpec) returns (TestResult);
+  // Walk a device's address space (OPC UA, S7, UMAS, KNX), streamed.
+  rpc Browse(BrowseRequest) returns (stream BrowseNode);
+  // Parse an address before it is saved.
+  rpc ValidateAddress(AddressCheck) returns (AddressResult);
+  // Hold a connection open; its link state streams (up / reconnecting / down / off, with a reason).
+  rpc Open(ConnectionSpec) returns (stream LinkEvent);
+  rpc Close(ConnectionRef) returns (Empty);
+  // One-shot reads and writes, per-item status.
+  rpc Read(ReadBatch) returns (ReadResult);
+  rpc Write(WriteBatch) returns (WriteResult);
+  // Native subscriptions and polled scan classes; the core changes what is read on the control stream.
+  rpc Subscribe(stream SubscriptionCtl) returns (stream ValueBatch);
+  // Frame traces, under a lease only.
+  rpc Diagnostics(DiagRequest) returns (stream DiagEvent);
+  // The host's own health: version, uptime, open connections, memory, and how its links are dialling.
+  rpc Health(Empty) returns (HostHealth);
+  // Find a protocol's devices on the network (BACnet Who-Is / I-Am, through a BBMD across subnets), streamed: each one
+  // as the connection settings to start a connection from.
+  rpc Discover(DiscoverRequest) returns (stream DiscoveredDevice);
+}
+
+// `config_json`: the settings discovery starts from (a port, a BBMD); the protocol's own keys.
+message DiscoverRequest { string type = 1; string config_json = 2; uint32 timeout_ms = 3; }
+message DiscoveredDevice {
+  string name = 1;
+  // The connection settings that reach it (host, port, device instance, the route behind a router).
+  string config_json = 2;
+  string description = 3;
+  // How it was found ("broadcast", "BBMD 10.0.0.1:47808").
+  string via = 4;
+  // The description and the way it was found as English messages with {name} placeholders, the key the gateway words
+  // them by in the reader's language, and their values; `description` and `via` stay the filled English.
+  string description_key = 5;
+  map<string, string> description_values = 6;
+  string via_key = 7;
+  map<string, string> via_values = 8;
+  // The name as a message and its values when the driver words it ("S7 CPU at {address}"); empty when the name is
+  // the device's own. `name` stays the filled English.
+  string name_key = 9;
+  map<string, string> name_values = 10;
+}
+
+message Empty {}
+
+enum WireType {
+  WIRE_UNSPECIFIED = 0;
+  BOOL = 1; INT8 = 2; UINT8 = 3; INT16 = 4; UINT16 = 5; INT32 = 6; UINT32 = 7; INT64 = 8; UINT64 = 9;
+  FLOAT32 = 10; FLOAT64 = 11; STRING = 12; BYTES = 13; DATETIME = 14;
+  JSON = 15;                       // a structure (an object of named fields), carried in Value.json
+}
+
+enum ByteOrder { ORDER_DEFAULT = 0; BIG = 1; LITTLE = 2; }
+
+message ProtocolInfo {
+  string type = 1;                 // the connection type id, e.g. "modbus-tcp" or "plugin:acme.dnp3/dnp3"
+  string label = 2;
+  repeated string operations = 3;  // "read", "write", "subscribe", "browse", "test"
+  string config_schema_json = 4;   // ConnectionConfigField[] (edge-contract), as JSON
+  string tag_address_json = 5;     // TagAddressSpec (edge-contract), as JSON
+}
+message DriverCatalog {
+  string host_version = 1;
+  string contract = 2;             // "driver.proto/v1"
+  repeated ProtocolInfo protocols = 3;
+}
+
+message ConnectionRef { string connection_id = 1; }
+message ConnectionSpec {
+  string connection_id = 1;
+  string type = 2;
+  string config_json = 3;          // the connection's config bag, secrets unsealed for this call only
+}
+message TestResult {
+  bool ok = 1;
+  string error = 2;
+  string identity = 3;             // what the device says it is (vendor, model, firmware) when it can say
+  uint32 latency_ms = 4;
+  // What went wrong as a message key the gateway words in the reader's language (refused, unreachable, timeout,
+  // no-such-host, certificate, tls, closed, permission, no-such-device, address-in-use), with its values (address,
+  // host, path); `error` stays the detail. Empty: the gateway shows `error` as it is.
+  string error_key = 5;
+  map<string, string> error_values = 6;
+  // What the device is, as messages the gateway words in the reader's language (the drivers' own texts, with {name}
+  // placeholders, and their values), joined by "; "; `identity` stays the English. Empty: the gateway shows `identity`
+  // as it is.
+  repeated Said identity_words = 7;
+}
+
+// A text for people: one of the drivers' own English messages, with {name} placeholders, and their values.
+message Said {
+  string message = 1;
+  map<string, string> values = 2;
+}
+
+message BrowseRequest { ConnectionSpec connection = 1; string from = 2; uint32 depth = 3; uint32 limit = 4; }
+message BrowseNode {
+  string address = 1;
+  string name = 2;
+  string parent = 3;
+  bool has_children = 4;
+  bool readable = 5;
+  bool writable = 6;
+  WireType wire_type = 7;
+  uint32 count = 8;
+  string description = 9;
+  // The point's values in words, as the device declares them (an OPC UA enumeration's EnumStrings / EnumValues or a
+  // two-state variable's TrueState / FalseState, a BACnet multi-state object's state text): its tag's value texts.
+  ValueTexts value_texts = 10;
+  // The point's engineering unit as the device declares it (a SunSpec point's units, "W", "Hz"): its tag's unit.
+  string unit = 11;
+  // The description as an English message with {name} placeholders, the key the gateway words it by in the reader's
+  // language, and its values; `description` stays the filled English. Empty: the description is the device's own.
+  string description_key = 12;
+  map<string, string> description_values = 13;
+}
+
+// A point's values in words: each value with its text, and the text in other languages (BCP-47 tag → text).
+message ValueText {
+  string value = 1;                // as text: "3", "true"
+  string text = 2;
+  map<string, string> texts = 3;
+}
+message ValueTexts {
+  string mode = 1;                 // "value" (each entry names a value) or "bits" (each names a bit, 0 = the lowest)
+  repeated ValueText entries = 2;
+}
+
+// A point as it will be read: everything an Item says of it but its id.
+message AddressCheck {
+  string type = 1;
+  string address = 2;
+  WireType wire_type = 3;
+  uint32 count = 4;
+  int32 bit_index = 5;             // -1 = none
+  uint32 string_length = 6;
+  string options_json = 7;         // the tag's own options (the manifest's `tag.options` fields), as a JSON object
+}
+message AddressResult { bool ok = 1; string error = 2; string normalized = 3; }
+
+enum LinkState { LINK_UNSPECIFIED = 0; UP = 1; RECONNECTING = 2; DOWN = 3; OFF = 4; }
+message LinkEvent {
+  string connection_id = 1; LinkState state = 2; string reason = 3; int64 at_ms = 4;
+  // The reason as a message key and its values, as TestResult's error_key; `reason` stays the detail.
+  string reason_key = 5;
+  map<string, string> reason_values = 6;
+}
+
+message Item {
+  uint32 item_id = 1;              // the core's id for the point; the host never sees tag names
+  string address = 2;
+  WireType wire_type = 3;
+  ByteOrder byte_order = 4;
+  ByteOrder word_order = 5;
+  int32 bit_index = 6;             // -1 = none
+  uint32 string_length = 7;
+  uint32 count = 8;                // elements, 1 = scalar
+  string options_json = 9;         // the tag's own options (the manifest's `tag.options` fields), as a JSON object
+}
+
+message Value {
+  uint32 item_id = 1;
+  oneof v {
+    bool b = 2;
+    int64 i = 3;
+    uint64 u = 4;
+    double d = 5;
+    string s = 6;
+    bytes raw = 7;
+    string json = 8;               // an array or a structure, as JSON
+  }
+  uint32 quality = 9;              // the platform's OPC quality: 192 good, 257 last known, 512 bad, 516 stale, 522 not connected
+  int64 source_ts_ms = 10;
+}
+
+message ReadBatch { string connection_id = 1; repeated Item items = 2; uint32 timeout_ms = 3; }
+message ReadResult { repeated Value values = 1; }
+
+message WriteItem { Item item = 1; Value value = 2; }
+message WriteBatch { string connection_id = 1; repeated WriteItem items = 2; uint32 timeout_ms = 3; bool read_back = 4; }
+message WriteStatus { uint32 item_id = 1; bool ok = 2; string error = 3; Value read_back = 4; }
+message WriteResult { repeated WriteStatus items = 1; }
+
+message ScanClass { string name = 1; uint32 period_ms = 2; }
+message SubscriptionCtl {
+  string connection_id = 1;
+  repeated ScanClass scan_classes = 2;      // replaces the set
+  message Assign { Item item = 1; string scan_class = 2; }
+  repeated Assign add = 3;
+  repeated uint32 remove = 4;               // item ids
+}
+// Values cross in batches (G0: ~1,000 values or ~50 ms per batch costs ~1 % of a core at 20k values/s).
+message ValueBatch { string connection_id = 1; repeated Value values = 2; }
+
+message DiagRequest { string connection_id = 1; uint32 lease_s = 2; }
+message DiagEvent { int64 at_ms = 1; string direction = 2; bytes frame = 3; string note = 4; }
+
+// The host's load: what it holds and how its links are dialling. A host that does not measure one says 0.
+message HostHealth {
+  string version = 1;
+  uint64 uptime_s = 2;
+  uint32 open_connections = 3;     // links up
+  uint64 rss_bytes = 4;
+  uint32 goroutines = 5;           // the host's threads of work (goroutines in a Go host)
+  uint32 dials_in_flight = 6;      // links dialling their device
+  uint32 dials_waiting = 7;        // links waiting for one of the host's dial slots (their state is RECONNECTING)
+  uint32 links_in_backoff = 8;     // links waiting out their backoff before they dial again
+  uint32 dial_slots = 9;           // how many dials the host makes at once
+  uint64 cpu_ms = 10;              // CPU time the process has used, user and system
+}
