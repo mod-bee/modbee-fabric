@@ -49,6 +49,17 @@ type Config struct {
 	// TLS is MMS over TLS (IEC 62351-4 on IEC 62351-3): the gateway's certificate, and each client's, refused until an
 	// administrator trusts it (<dir>/pki).
 	TLS bool `json:"tls"`
+	// Product is what the IED is named as after the maker ModBee: its SCL type and tool, its LPHD's and its server
+	// identity's model ("PLC" from the PLC's fabric program; blank: "Edge Gateway").
+	Product string `json:"-"`
+}
+
+// product is the name the IED is given after the maker ModBee.
+func (c Config) product() string {
+	if c.Product == "" {
+		return "Edge Gateway"
+	}
+	return c.Product
 }
 
 // LD is a logical device of a model made from the map: its instance name and its setting groups (0: none).

@@ -13,6 +13,7 @@ package knx
 //     names them, in lowerCamel ({"r":255,"g":128,"b":1}); an enumeration inside one is its code.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -332,12 +333,17 @@ func valueOf(p point, data []byte, w pb.WireType) (any, error) {
 	case uint8:
 		v = uint64(x)
 	}
+	// A value that does not fit the point is refused, never cut or wrapped: a fraction into an integer, a negative into
+	// an unsigned, a count above 2^63 into a signed one.
 	switch x := v.(type) {
 	case uint64:
 		switch w {
 		case pb.WireType_FLOAT32, pb.WireType_FLOAT64:
 			return float64(x), nil
 		case pb.WireType_INT8, pb.WireType_INT16, pb.WireType_INT32, pb.WireType_INT64:
+			if x > math.MaxInt64 {
+				return nil, fmt.Errorf("%s value %d does not fit a signed integer", p.t, x)
+			}
 			return int64(x), nil
 		}
 		return x, nil
@@ -346,6 +352,9 @@ func valueOf(p point, data []byte, w pb.WireType) (any, error) {
 		case pb.WireType_FLOAT32, pb.WireType_FLOAT64:
 			return float64(x), nil
 		case pb.WireType_UINT8, pb.WireType_UINT16, pb.WireType_UINT32, pb.WireType_UINT64:
+			if x < 0 {
+				return nil, fmt.Errorf("%s value %d does not fit an unsigned integer", p.t, x)
+			}
 			return uint64(x), nil
 		}
 		return x, nil
@@ -354,11 +363,35 @@ func valueOf(p point, data []byte, w pb.WireType) (any, error) {
 		case pb.WireType_FLOAT32, pb.WireType_FLOAT64:
 			return x, nil
 		case pb.WireType_UINT8, pb.WireType_UINT16, pb.WireType_UINT32, pb.WireType_UINT64:
-			return uint64(x), nil
+			n, ok := sentWhole(p, data, x)
+			if !ok || n < 0 || n >= 1<<64 {
+				return nil, fmt.Errorf("%s value %v does not fit an unsigned integer", p.t, x)
+			}
+			return uint64(n), nil
+		case pb.WireType_INT8, pb.WireType_INT16, pb.WireType_INT32, pb.WireType_INT64:
+			n, ok := sentWhole(p, data, x)
+			if !ok || n < -(1<<63) || n >= 1<<63 {
+				return nil, fmt.Errorf("%s value %v does not fit an integer", p.t, x)
+			}
+			return int64(n), nil
 		}
 		return int64(x), nil
 	}
 	return nil, fmt.Errorf("%s decodes as %T", p.t, v)
+}
+
+// sentWhole is a scaled value read into an integer: the nearest whole number when it is what was sent, its bytes the same
+// as the group's (5.001's 90 % goes out as 230/255 and reads 90.196: it is 90), else not (9.001's 21.7 °C).
+func sentWhole(p point, data []byte, x float64) (float64, bool) {
+	if x == math.Trunc(x) {
+		return x, true
+	}
+	n := math.Round(x)
+	if math.IsInf(n, 0) || math.IsNaN(n) {
+		return 0, false
+	}
+	g, err := encode(p, n)
+	return n, err == nil && bytes.Equal(g.Data, data)
 }
 
 // number is a written value as a float, or why it is not a number.

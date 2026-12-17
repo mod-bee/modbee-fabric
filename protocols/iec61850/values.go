@@ -120,6 +120,9 @@ func goValue(v *mms.Value, ts *mms.TypeSpec, name string) any {
 				return qualityText(q)
 			}
 		}
+		if n == 2 { // a double point (Dbpos): 0 intermediate, 1 off, 2 on, 3 bad
+			return position(bitsValue(b, n))
+		}
 		if n <= 64 {
 			return bitsValue(b, n)
 		}
@@ -211,12 +214,29 @@ func jsonable(v any) any {
 	return v
 }
 
+// position: a double point's code (Dbpos, a bit string of 2 bits): 0 intermediate, 1 off, 2 on, 3 bad. Read as a
+// number it is the code; read as a bool, on is true and off false, and intermediate or bad is no value.
+type position uint64
+
+// errPosition: a double point between positions or bad, read as a bool.
+var errPosition = errors.New("the position is intermediate or bad")
+
 // asWire: a Go value as the point's wire type reads it, or an error.
 func asWire(v any, w pb.WireType) (any, error) {
 	if w == pb.WireType_JSON {
 		return jsonable(v), nil
 	}
 	switch x := v.(type) {
+	case position:
+		if w == pb.WireType_BOOL {
+			switch x {
+			case 2:
+				return true, nil
+			case 1:
+				return false, nil
+			}
+			return nil, errPosition
+		}
 	case time.Time:
 		if w == pb.WireType_DATETIME || w == pb.WireType_STRING {
 			return x.Format(time.RFC3339Nano), nil
@@ -277,6 +297,8 @@ func number(v any) (f float64, i int64, u uint64, isBool bool, err error) {
 		return float64(x), x, uint64(max(x, 0)), false, nil
 	case uint64:
 		return float64(x), int64(min(x, math.MaxInt64)), x, false, nil
+	case position:
+		return float64(x), int64(x), uint64(x), false, nil
 	case float64:
 		return x, int64(math.Round(x)), uint64(math.Max(0, math.Round(x))), false, nil
 	}
@@ -410,6 +432,12 @@ func mmsValue(v any, ts *mms.TypeSpec) (*mms.Value, error) {
 		}
 		if n == 0 || n > 64 {
 			return nil, errors.New("this bit string is written as a text of 0s and 1s")
+		}
+		if isBool && n == 2 { // a double point (Dbpos): true is on (10), false off (01)
+			u = 1 + u
+		}
+		if f < 0 || f != math.Trunc(f) || (n < 64 && u >= 1<<n) {
+			return nil, fmt.Errorf("%v does not fit a bit string of %d bits", v, n)
 		}
 		return mms.NewBitStringWithLength(bitsOf(u, n), n), nil
 	case mms.ValueTypeBCD:

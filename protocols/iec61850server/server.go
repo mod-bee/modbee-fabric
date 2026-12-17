@@ -158,7 +158,7 @@ func (s *Server) start(ctx context.Context, c Config, r *running) error {
 	r.journal = iec.NewMemoryJournalProvider(iec.WithMaxEntries(orDefault(c.JournalEntries, 1000)))
 	maxConns := orDefault(c.MaxConnections, 16)
 	opts := iec.ServerOptions{
-		Identity:       &iec.ServerIdentity{Vendor: "ModBee", Model: "Edge Gateway", Revision: s.version},
+		Identity:       &iec.ServerIdentity{Vendor: "ModBee", Model: c.product(), Revision: s.version},
 		FileProvider:   files{cid: []byte(r.model.text)},
 		Metrics:        metrics{s},
 		MaxConnections: maxConns,
@@ -421,8 +421,10 @@ func (s *Server) controlHandler(b *binding) iec.ControlHandler {
 			if b.ReadOnly {
 				return &iec.ControlError{AddCause: iec.AddCauseNotSupported}
 			}
-			v, err := decode(req.CtlVal, b.DataType)
-			if err != nil {
+			v, err := any(nil), error(nil)
+			if p, ok := position(req.CtlVal, b.value.bType, b.DataType); ok {
+				v = p
+			} else if v, err = decode(req.CtlVal, b.DataType); err != nil {
 				return &iec.ControlError{AddCause: iec.AddCauseInconsistentParameters, Wrapped: err}
 			}
 			if req.Test {

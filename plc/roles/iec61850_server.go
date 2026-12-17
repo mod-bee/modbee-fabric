@@ -81,7 +81,7 @@ func iec61850Config(n *plc.Node) (iec61850Settings, iec61850server.Config, []plc
 	if err != nil {
 		return set, iec61850server.Config{}, nil, nil, err
 	}
-	cfg := iec61850server.Config{Version: 1, Source: "map", IEDName: set.IEDName,
+	cfg := iec61850server.Config{Version: 1, Source: "map", IEDName: set.IEDName, Product: "PLC",
 		LDs:            []iec61850server.LD{{Inst: set.LDName}},
 		MaxConnections: set.MaxConnections, AllowedClients: strings.Join(set.Allow, ","), Password: set.Password}
 	var members []string

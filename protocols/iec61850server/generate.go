@@ -162,7 +162,7 @@ func generate(c Config, swRev string) (string, error) {
 	ied := attr(c.IEDName)
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<SCL xmlns="http://www.iec.ch/61850/2003/SCL" version="2007" revision="B" release="4">` + "\n")
-	fmt.Fprintf(&b, `  <Header id="%s" version="%d" revision="0" toolID="ModBee Edge Gateway %s" nameStructure="IEDName"/>`+"\n", ied, c.Version, attr(swRev))
+	fmt.Fprintf(&b, `  <Header id="%s" version="%d" revision="0" toolID="ModBee %s %s" nameStructure="IEDName"/>`+"\n", ied, c.Version, attr(c.product()), attr(swRev))
 	// The GOOSE and SV addresses.
 	var comm strings.Builder
 	for i, ds := range c.DataSets {
@@ -178,7 +178,7 @@ func generate(c Config, swRev string) (string, error) {
 		}
 	}
 	fmt.Fprintf(&b, "  <Communication>\n    <SubNetwork name=\"StationBus\" type=\"8-MMS\">\n      <ConnectedAP iedName=\"%s\" apName=\"S1\">\n%s      </ConnectedAP>\n    </SubNetwork>\n  </Communication>\n", ied, comm.String())
-	fmt.Fprintf(&b, `  <IED name="%s" manufacturer="ModBee" type="Edge Gateway" configVersion="%d">`+"\n", ied, c.Version)
+	fmt.Fprintf(&b, `  <IED name="%s" manufacturer="ModBee" type="%s" configVersion="%d">`+"\n", ied, attr(c.product()), c.Version)
 	b.WriteString(`    <Services><DynAssociation/><GetDirectory/><GetDataObjectDefinition/><DataObjectDirectory/><GetDataSetValue/><SetDataSetValue/><DataSetDirectory/><ReadWrite/><GetCBValues/><ConfLNs fixPrefix="true" fixLnInst="true"/><GOOSE max="64"/><GSSE max="0"/><FileHandling/></Services>` + "\n")
 	b.WriteString("    <AccessPoint name=\"S1\">\n      <Server>\n        <Authentication none=\"true\"/>\n")
 	var types strings.Builder
@@ -245,7 +245,7 @@ func generate(c Config, swRev string) (string, error) {
 		}
 		b.WriteString("            <Log name=\"GeneralLog\"/>\n          </LN0>\n")
 		b.WriteString(`          <LN lnClass="LPHD" inst="1" lnType="MB_LPHD"><DOI name="PhyNam"><DAI name="vendor"><Val>ModBee</Val></DAI><DAI name="swRev"><Val>` + attr(swRev) +
-			`</Val></DAI><DAI name="model"><Val>Edge Gateway</Val></DAI></DOI><DOI name="PhyHealth"><DAI name="stVal"><Val>1</Val></DAI></DOI><DOI name="Proxy"><DAI name="stVal"><Val>true</Val></DAI></DOI></LN>` + "\n")
+			`</Val></DAI><DAI name="model"><Val>` + attr(c.product()) + `</Val></DAI></DOI><DOI name="PhyHealth"><DAI name="stVal"><Val>1</Val></DAI></DOI><DOI name="Proxy"><DAI name="stVal"><Val>true</Val></DAI></DOI></LN>` + "\n")
 		names := make([]string, 0, len(lns[ld.Inst]))
 		for ln := range lns[ld.Inst] {
 			names = append(names, ln)

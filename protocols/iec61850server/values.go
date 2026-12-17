@@ -28,6 +28,20 @@ func number(v any) (float64, bool) {
 		return float64(x), true
 	case int:
 		return float64(x), true
+	case int32:
+		return float64(x), true
+	case int16:
+		return float64(x), true
+	case int8:
+		return float64(x), true
+	case uint64:
+		return float64(x), true
+	case uint32:
+		return float64(x), true
+	case uint16:
+		return float64(x), true
+	case uint8:
+		return float64(x), true
 	case json.Number:
 		f, err := x.Float64()
 		return f, err == nil
@@ -76,13 +90,20 @@ func encode(bType string, v any) (*mms.Value, error) {
 			return nil, fmt.Errorf("%v is not a position (0–3)", v)
 		}
 		return mms.NewBitStringWithLength([]byte{byte(code) << 6}, 2), nil
-	case "INT8", "INT16", "INT32", "INT64", "Enum", "INT24":
-		return mms.NewInteger(int64(math.Round(n))), nil
-	case "INT8U", "INT16U", "INT24U", "INT32U":
-		if n < 0 {
-			return nil, fmt.Errorf("%v is below 0", v)
+	case "INT8", "INT16", "INT24", "INT32", "INT64", "Enum":
+		lo, hi := intRange(bType)
+		r := math.Round(n)
+		if r < lo || r > hi {
+			return nil, fmt.Errorf("%v does not fit a %s attribute (%.0f to %.0f)", v, bType, lo, hi)
 		}
-		return mms.NewUnsigned(uint64(math.Round(n))), nil
+		return mms.NewInteger(int64(r)), nil
+	case "INT8U", "INT16U", "INT24U", "INT32U":
+		_, hi := intRange(bType)
+		r := math.Round(n)
+		if r < 0 || r > hi {
+			return nil, fmt.Errorf("%v does not fit a %s attribute (0 to %.0f)", v, bType, hi)
+		}
+		return mms.NewUnsigned(uint64(r)), nil
 	case "FLOAT32":
 		return mms.NewFloat32(float32(n)), nil
 	case "FLOAT64":
@@ -94,6 +115,46 @@ func encode(bType string, v any) (*mms.Value, error) {
 		return mms.NewVisibleString(strconv.FormatFloat(n, 'g', -1, 64)), nil
 	}
 	return nil, fmt.Errorf("a %s attribute does not take a tag's value", bType)
+}
+
+// intRange is the range of an integer basic type (an Enum is an INT32 on the wire).
+func intRange(bType string) (lo, hi float64) {
+	switch bType {
+	case "INT8":
+		return math.MinInt8, math.MaxInt8
+	case "INT16":
+		return math.MinInt16, math.MaxInt16
+	case "INT24":
+		return -1 << 23, 1<<23 - 1
+	case "INT32", "Enum":
+		return math.MinInt32, math.MaxInt32
+	case "INT8U":
+		return 0, math.MaxUint8
+	case "INT16U":
+		return 0, math.MaxUint16
+	case "INT24U":
+		return 0, 1<<24 - 1
+	case "INT32U":
+		return 0, math.MaxUint32
+	}
+	return math.MinInt64, math.MaxInt64
+}
+
+// position is a double-point control's ctlVal (BOOLEAN: TRUE on, FALSE off) as the position code a variable that
+// is not a BOOL holds (1 off, 2 on), the code its status (Dbpos) is read back from; anything else is left to decode.
+func position(v *mms.Value, statusBType, dataType string) (any, bool) {
+	if statusBType != "Dbpos" || dataType == "bool" || v == nil || v.Type() != mms.ValueTypeBoolean {
+		return nil, false
+	}
+	b, _ := v.Bool()
+	code := int64(1)
+	if b {
+		code = 2
+	}
+	if dataType == "int" {
+		return code, true
+	}
+	return float64(code), true
 }
 
 // decode is a client's value (a write or a control's ctlVal) as the tag's data type takes it.

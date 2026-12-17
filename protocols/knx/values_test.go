@@ -220,3 +220,50 @@ func TestABitSetsNamedFlags(t *testing.T) {
 		t.Fatalf("a bit set without named flags as an object: %v", err)
 	}
 }
+
+// A group value that does not fit the point is refused, never cut or wrapped (plc/value.go's rule): a fraction into an
+// integer, a negative into an unsigned. A scaled value is the whole number that was sent when its bytes are that
+// number's.
+func TestAValueThatDoesNotFitIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		dpt   string
+		sent  any
+		wire  pb.WireType
+		reads any // nil: refused
+	}{
+		{"DPT_Value_Temp", 21.7, pb.WireType_INT16, nil},
+		{"DPT_Value_Temp", 21.0, pb.WireType_INT16, int64(21)},
+		{"DPT_Value_Temp", -4.0, pb.WireType_UINT16, nil},
+		{"DPT_Scaling", 50.0, pb.WireType_UINT8, uint64(50)}, // goes out as 128/255, reads back 50.196: it is 50
+		{"DPT_Scaling", 90.0, pb.WireType_INT16, int64(90)},
+		{"DPT_Value_Temp", 1000.0, pb.WireType_INT32, int64(1000)}, // 1000.32 in the 2-octet float's steps of 0.64
+		{"DPT_Scaling", 100.0, pb.WireType_UINT8, uint64(100)},
+		{"DPT_Value_2_Count", -5.0, pb.WireType_UINT16, nil},
+		{"DPT_Value_2_Count", -5.0, pb.WireType_INT16, int64(-5)},
+		{"DPT_Value_2_Count", 5.0, pb.WireType_UINT16, uint64(5)},
+		{"DPT_ActiveEnergy_V64", -5.0, pb.WireType_UINT64, nil},
+		{"DPT_ActiveEnergy_V64", -5.0, pb.WireType_INT64, int64(-5)},
+	} {
+		address := "1/1/1:" + c.dpt
+		out, err := pointOf(&pb.Item{Address: address, WireType: pb.WireType_FLOAT64, BitIndex: -1})
+		if err != nil {
+			t.Fatalf("%s: %v", address, err)
+		}
+		g, err := encode(out, c.sent)
+		if err != nil {
+			t.Fatalf("%s ← %v: %v", address, c.sent, err)
+		}
+		p, err := pointOf(&pb.Item{Address: address, WireType: c.wire, BitIndex: -1})
+		if err != nil {
+			t.Fatalf("%s as %s: %v", address, c.wire, err)
+		}
+		got, err := valueOf(p, g.Data, c.wire)
+		if c.reads == nil {
+			if err == nil {
+				t.Errorf("%s %v as %s read %v (%T), want refused", c.dpt, c.sent, c.wire, got, got)
+			}
+		} else if err != nil || got != c.reads {
+			t.Errorf("%s %v as %s read %v (%T) %v, want %v", c.dpt, c.sent, c.wire, got, got, err, c.reads)
+		}
+	}
+}
