@@ -1,0 +1,93 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package plc
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"sync"
+)
+
+// Role is one protocol node of the project running: a server the PLC is (OPC UA server, EtherNet/IP adapter, PROFINET
+// device...) or a client or controller it drives devices with (its devices are the node's Children).
+type Role interface {
+	// Apply takes the node's configuration: once after the role is made, and again whenever a download changed the
+	// node or its devices (the variables' numbers may change with it). An error is the node's status; the role stays and
+	// is given the next configuration.
+	Apply(ctx context.Context, n *Node) error
+	// Changed: variables of the node that changed in the program, with their new values (all of them after a start or
+	// a configuration). Called on the host's one goroutine: return quickly.
+	Changed(vals []Value)
+	// Status: what the IDE shows for the node (JSON).
+	Status() any
+	// Close ends the role: its connections closed, its ports free.
+	Close()
+}
+
+// Actor is a Role with actions the IDE asks for (a GSDML or EDS file to make, a device to find).
+type Actor interface {
+	Act(ctx context.Context, action string) (string, error)
+}
+
+// Value is a variable's value in the program (Decode's Go types). Echo: it is the value this program last wrote to the
+// variable, coming back in the program's copy.
+type Value struct {
+	Var   int
+	Value any
+	Echo  bool
+}
+
+// Env is what the host gives a role.
+type Env interface {
+	// Write sets a variable of the program (before the next run of its task). The value is any of Encode's.
+	Write(v int, value any) error
+	// Value is a variable's newest value in the program (ok: one has come).
+	Value(v int) (any, bool)
+	// Var is the variable numbered v as the configuration names it.
+	Var(v int) (Var, bool)
+	Logf(format string, a ...any)
+	// Dir is a folder of the node's own that stays across starts ("" when the runtime gave none).
+	Dir() string
+	// File writes a file the IDE can read from the controller (MODULE_FILE fabric/<name>).
+	File(name string, data []byte) error
+}
+
+// Factory makes a role for a node of its protocol.
+type Factory func(env Env) Role
+
+var (
+	regMu    sync.Mutex
+	registry = map[string]Factory{}
+)
+
+// Register makes a protocol id of the IDE's packages (opcua-server, ethernetip-adapter...) run as the roles f makes.
+// Registering an id twice panics: two packages may not claim one protocol.
+func Register(protocol string, f Factory) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	if _, dup := registry[protocol]; dup {
+		panic(fmt.Sprintf("plc: protocol %q registered twice", protocol))
+	}
+	registry[protocol] = f
+}
+
+// Protocols are the registered protocol ids.
+func Protocols() []string {
+	regMu.Lock()
+	defer regMu.Unlock()
+	out := make([]string, 0, len(registry))
+	for k := range registry {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func factory(protocol string) (Factory, bool) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	f, ok := registry[protocol]
+	return f, ok
+}

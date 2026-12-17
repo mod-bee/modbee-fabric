@@ -1,0 +1,486 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package plc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// StatusEvery is how often the host reports its status (the runtime takes a silence of 15 s for a hang).
+const StatusEvery = time.Second
+
+// Host runs the roles of the runtime's configuration over its connection (fd 3).
+type Host struct {
+	Version string
+	Dir     string // the runtime's folder for the program ("" for none)
+
+	conn io.ReadWriter
+	wmu  sync.Mutex // the connection's writes
+
+	mu      sync.Mutex // what follows, between the host's goroutine and the roles' writes
+	vars    map[int]Var
+	values  map[int]any
+	written map[int][]byte // what this program last wrote to each variable (for Value.Echo)
+	pending []Raw
+	kick    chan struct{}
+
+	nodes map[string]*running // by node id: the host's goroutine only
+}
+
+type running struct {
+	node *Node
+	env  *env
+	role Role
+	vars map[int]bool
+	err  string
+	ctx  context.Context
+	stop context.CancelFunc
+}
+
+// NewHost makes a host on the runtime's connection.
+func NewHost(conn io.ReadWriter, version, dir string) *Host {
+	return &Host{Version: version, Dir: dir, conn: conn, vars: map[int]Var{}, values: map[int]any{}, written: map[int][]byte{},
+		kick: make(chan struct{}, 1), nodes: map[string]*running{}}
+}
+
+type event struct {
+	kind    byte
+	payload []byte
+	err     error
+}
+
+// Run serves the runtime until its connection ends (the runtime ended or stopped the program) or ctx is done; every
+// role is closed then.
+func (h *Host) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	hello, _ := json.Marshal(map[string]any{"version": h.Version, "protocols": Protocols()})
+	if err := h.send(KindHello, hello); err != nil {
+		return err
+	}
+	events := make(chan event, 64)
+	go func() {
+		for {
+			k, p, err := ReadFrame(h.conn)
+			select {
+			case events <- event{k, p, err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	go h.writer(ctx)
+	tick := time.NewTicker(StatusEvery)
+	defer tick.Stop()
+	defer h.closeAll()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+			h.sendStatus()
+		case e := <-events:
+			if e.err != nil {
+				if errors.Is(e.err, io.EOF) || errors.Is(e.err, io.ErrUnexpectedEOF) {
+					return nil // the runtime closed its end
+				}
+				return e.err
+			}
+			switch e.kind {
+			case KindConfig:
+				h.configure(ctx, e.payload)
+				h.sendStatus()
+			case KindValues:
+				h.took(e.payload)
+			case KindAction:
+				h.action(ctx, e.payload)
+			}
+		}
+	}
+}
+
+// ------------------------------------------------------------------ configuration
+
+func (h *Host) configure(ctx context.Context, payload []byte) {
+	c, err := ParseConfig(payload)
+	if err != nil {
+		h.Logf("%v", err)
+		return
+	}
+	vars := map[int]Var{}
+	collectVars(payload, vars)
+	h.mu.Lock()
+	h.vars = vars
+	h.values = map[int]any{} // the numbers are this configuration's: the full copy that follows fills them
+	h.written = map[int][]byte{}
+	h.pending = nil
+	h.mu.Unlock()
+
+	roots := c.Roots()
+	keep := map[string]bool{}
+	for _, n := range roots {
+		keep[n.ID] = true
+	}
+	// a node that is gone hands its role to a new node of its protocol (the same server under another id keeps its
+	// clients); the others are closed before any role starts, so their ports are free
+	var spare []*running
+	for id, r := range h.nodes {
+		if !keep[id] {
+			delete(h.nodes, id)
+			spare = append(spare, r)
+		}
+	}
+	sort.Slice(spare, func(i, j int) bool { return spare[i].node.ID < spare[j].node.ID })
+	for _, n := range roots {
+		if h.nodes[n.ID] != nil {
+			continue
+		}
+		for i, r := range spare {
+			if r != nil && r.role != nil && r.node.Type == n.Type {
+				h.nodes[n.ID] = r
+				spare[i] = nil
+				break
+			}
+		}
+	}
+	for _, r := range spare {
+		if r != nil {
+			h.close(r)
+		}
+	}
+	for _, n := range roots {
+		r := h.nodes[n.ID]
+		if r != nil && r.node.Type != n.Type {
+			h.close(r)
+			r = nil
+		}
+		if r != nil && Same(r.node, n) {
+			continue
+		}
+		if r == nil {
+			f, ok := factory(n.Type)
+			if !ok {
+				h.nodes[n.ID] = &running{node: n, err: fmt.Sprintf("this fabric program has no protocol %q", n.Type)}
+				h.Logf("%s: no protocol %q in this program", n.Name, n.Type)
+				continue
+			}
+			rctx, stop := context.WithCancel(ctx)
+			r = &running{ctx: rctx, stop: stop}
+			r.env = &env{h: h}
+			r.role = f(r.env)
+			h.nodes[n.ID] = r
+		}
+		r.node = n
+		if r.env != nil {
+			r.env.set(n.ID, n.Name)
+		}
+		r.vars = map[int]bool{}
+		for _, v := range n.Vars() {
+			r.vars[v] = true
+		}
+		r.err = ""
+		if r.role == nil {
+			continue
+		}
+		if err := r.role.Apply(r.ctx, n); err != nil {
+			r.err = err.Error()
+			h.Logf("%s: %v", n.Name, err)
+		}
+	}
+}
+
+func (h *Host) close(r *running) {
+	if r.role != nil {
+		r.role.Close()
+	}
+	if r.stop != nil {
+		r.stop()
+	}
+}
+
+func (h *Host) closeAll() {
+	for id, r := range h.nodes {
+		h.close(r)
+		delete(h.nodes, id)
+	}
+}
+
+// collectVars finds every variable object of the configuration.
+func collectVars(payload []byte, into map[int]Var) {
+	d := json.NewDecoder(bytes.NewReader(payload))
+	d.UseNumber()
+	var doc any
+	if d.Decode(&doc) != nil {
+		return
+	}
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case map[string]any:
+			if _, ok := t["v"]; ok {
+				if name, ok := t["name"].(string); ok {
+					b, _ := json.Marshal(t)
+					var v Var
+					if json.Unmarshal(b, &v) == nil {
+						v.Name = name
+						into[v.V] = v
+						return
+					}
+				}
+			}
+			for _, e := range t {
+				walk(e)
+			}
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(doc)
+}
+
+// ------------------------------------------------------------------ values
+
+func (h *Host) took(payload []byte) {
+	raws, err := DecodeValues(payload)
+	if err != nil {
+		h.Logf("%v", err)
+	}
+	var changed []Value
+	h.mu.Lock()
+	for _, r := range raws {
+		v, ok := h.vars[r.V]
+		if !ok {
+			continue
+		}
+		val, err := Decode(v.Type, r.Data)
+		if err != nil {
+			continue
+		}
+		h.values[r.V] = val
+		w, wrote := h.written[r.V]
+		changed = append(changed, Value{Var: r.V, Value: val, Echo: wrote && bytes.Equal(w, r.Data)})
+	}
+	h.mu.Unlock()
+	if len(changed) == 0 {
+		return
+	}
+	for _, r := range h.nodes {
+		if r.role == nil {
+			continue
+		}
+		var mine []Value
+		for _, c := range changed {
+			if r.vars[c.Var] {
+				mine = append(mine, c)
+			}
+		}
+		if len(mine) > 0 {
+			r.role.Changed(mine)
+		}
+	}
+}
+
+// write queues a value for the program; the writer sends what is queued at once.
+func (h *Host) write(v int, value any) error {
+	h.mu.Lock()
+	x, ok := h.vars[v]
+	if !ok {
+		h.mu.Unlock()
+		return fmt.Errorf("no variable %d in this configuration", v)
+	}
+	b, err := Encode(x.Type, x.Length, value)
+	if err != nil {
+		h.mu.Unlock()
+		return fmt.Errorf("%s: %w", x.Name, err)
+	}
+	h.written[v] = b
+	h.pending = append(h.pending, Raw{V: v, Data: b})
+	h.mu.Unlock()
+	select {
+	case h.kick <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (h *Host) writer(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.kick:
+		}
+		h.mu.Lock()
+		p := h.pending
+		h.pending = nil
+		h.mu.Unlock()
+		if len(p) > 0 {
+			_ = h.send(KindWrites, EncodeValues(p))
+		}
+	}
+}
+
+// ------------------------------------------------------------------ status, actions, log
+
+func (h *Host) sendStatus() {
+	type node struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Type   string `json:"type"`
+		Error  string `json:"error,omitempty"`
+		Status any    `json:"status,omitempty"`
+	}
+	out := struct {
+		Version string `json:"version"`
+		Nodes   []node `json:"nodes"`
+	}{Version: h.Version, Nodes: []node{}}
+	for _, r := range h.nodes {
+		n := node{ID: r.node.ID, Name: r.node.Name, Type: r.node.Type, Error: r.err}
+		if r.role != nil {
+			n.Status = r.role.Status()
+		}
+		out.Nodes = append(out.Nodes, n)
+	}
+	sort.Slice(out.Nodes, func(i, j int) bool { return out.Nodes[i].ID < out.Nodes[j].ID })
+	b, err := json.Marshal(out)
+	if err == nil {
+		_ = h.send(KindStatus, b)
+	}
+}
+
+// action: "<node id>/<action>" for a node's role.
+func (h *Host) action(ctx context.Context, payload []byte) {
+	var a struct {
+		ID     uint32 `json:"id"`
+		Action string `json:"action"`
+	}
+	answer := func(ok bool, why string) {
+		b, _ := json.Marshal(map[string]any{"id": a.ID, "ok": ok, "why": why})
+		_ = h.send(KindActionDone, b)
+	}
+	if err := json.Unmarshal(payload, &a); err != nil {
+		return
+	}
+	id, name, found := strings.Cut(a.Action, "/")
+	r := h.nodes[id]
+	if !found || r == nil || r.role == nil {
+		answer(false, fmt.Sprintf("no protocol node %q running", id))
+		return
+	}
+	act, ok := r.role.(Actor)
+	if !ok {
+		answer(false, r.node.Name+" has no actions")
+		return
+	}
+	// an action runs beside the host's loop (a file made from a large map takes a while)
+	go func() {
+		actx, cancel := context.WithTimeout(r.ctx, 25*time.Second)
+		defer cancel()
+		said, err := act.Act(actx, name)
+		if err != nil {
+			answer(false, err.Error())
+			return
+		}
+		answer(true, said)
+	}()
+}
+
+// Logf writes a line to the runtime's log.
+func (h *Host) Logf(format string, a ...any) {
+	s := fmt.Sprintf(format, a...)
+	if h.send(KindLog, []byte(s)) != nil {
+		log.Print(s) // no runtime to tell: stderr, which the runtime's own log takes
+	}
+}
+
+func (h *Host) send(kind byte, payload []byte) error {
+	b := AppendFrame(nil, kind, payload)
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	_, err := h.conn.Write(b)
+	return err
+}
+
+// ------------------------------------------------------------------ a role's environment
+
+type env struct {
+	h          *Host
+	mu         sync.Mutex
+	node, name string
+}
+
+func (e *env) set(node, name string) {
+	e.mu.Lock()
+	e.node, e.name = node, name
+	e.mu.Unlock()
+}
+
+func (e *env) who() (node, name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.node, e.name
+}
+
+func (e *env) Write(v int, value any) error { return e.h.write(v, value) }
+func (e *env) Value(v int) (any, bool) {
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	x, ok := e.h.values[v]
+	return x, ok
+}
+func (e *env) Var(v int) (Var, bool) {
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	x, ok := e.h.vars[v]
+	return x, ok
+}
+func (e *env) Logf(format string, a ...any) {
+	_, name := e.who()
+	e.h.Logf(name+": "+format, a...)
+}
+func (e *env) Dir() string {
+	if e.h.Dir == "" {
+		return ""
+	}
+	node, _ := e.who()
+	d := filepath.Join(e.h.Dir, "nodes", node)
+	if err := os.MkdirAll(d, 0o750); err != nil {
+		return ""
+	}
+	return d
+}
+func (e *env) File(name string, data []byte) error {
+	if e.h.Dir == "" {
+		return errors.New("the runtime gave no folder for files")
+	}
+	if name == "" || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("file name %q", name)
+	}
+	d := filepath.Join(e.h.Dir, "files")
+	if err := os.MkdirAll(d, 0o750); err != nil {
+		return err
+	}
+	tmp := filepath.Join(d, "."+name+".tmp")
+	if err := os.WriteFile(tmp, data, 0o640); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(d, name))
+}
