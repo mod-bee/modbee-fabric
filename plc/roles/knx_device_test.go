@@ -206,7 +206,7 @@ func TestKNXDeviceRole(t *testing.T) {
 // A row's deadband and minimum interval, through the role: small moves are not sent and a slow drift is, changes
 // inside the interval go out once, with the newest value, when it ends; a deadband on on/off is refused.
 func TestKNXDeviceDeadbandAndInterval(t *testing.T) {
-	env := &knxEnv{t: t, values: map[int]any{1: 20.0, 2: 0.0}, wrote: map[int]any{}}
+	env := &knxEnv{t: t, values: map[int]any{}, wrote: map[int]any{}} // no value yet: none is sent at the start
 	role := &srvRole{env: env, kind: serverKinds["knx-device"], tags: newTags(env)}
 	t.Cleanup(role.Close)
 	if err := role.Apply(t.Context(), knxNode(`{"port":0,"tcp":false,"discovery":false}`,
@@ -231,10 +231,17 @@ func TestKNXDeviceDeadbandAndInterval(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	// The start-up writes go first (paced), and the interval of Level's start-up write ends.
-	role.Changed([]plc.Value{{Var: 1, Value: 20.0}, {Var: 2, Value: 0.0}})
-	time.Sleep(iv + 100*time.Millisecond)
 	sub := c.Subscribe(32, knx.MustParseGroupAddress("1/2/3"), knx.MustParseGroupAddress("1/2/5"))
+	// The first values are sent at once; then Level's interval after it ends.
+	role.Changed([]plc.Value{{Var: 1, Value: 20.0}, {Var: 2, Value: 0.0}})
+	for range 2 {
+		select {
+		case <-sub.C():
+		case <-time.After(3 * time.Second):
+			t.Fatal("the first values were not sent")
+		}
+	}
+	time.Sleep(iv + 50*time.Millisecond)
 	for _, v := range []float64{20.4, 20.8, 21.2, 21.6, 22.0} {
 		role.Changed([]plc.Value{{Var: 1, Value: v}})
 		time.Sleep(30 * time.Millisecond)

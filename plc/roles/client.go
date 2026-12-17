@@ -24,7 +24,7 @@ import (
 // node; each device under it is one connection, its points rows of the list "points": a program variable, the device's
 // address in the driver's own grammar, read, write or both, and how often it is read. Values read go into the program
 // before the next run of the node's task; a variable a write row names goes to the device when the program changes it
-// (and again when the connection comes back).
+// (and again when the connection comes back; on KNX a read-and-write row's too, when its last write was not confirmed).
 func init() {
 	for id, typ := range map[string]string{
 		"opcua-client":              "opc-ua",
@@ -44,6 +44,12 @@ func init() {
 		plc.Register(id, func(env plc.Env) plc.Role { return newClient(env, typ) })
 	}
 }
+
+// resendUnconfirmed: the drivers whose read-and-write points, when their last write was not confirmed, get the
+// program's value again when the connection comes back, as write points always do. KNX: a group write lost when the
+// tunnel drops is not repeated by go-knx (a toggle may not be safe to repeat), and a group address holds a state, so
+// the program's present value is what the bus should have.
+var resendUnconfirmed = map[string]bool{"knx": true}
 
 const (
 	defaultScanMs = 1000
@@ -71,6 +77,9 @@ type point struct {
 	values  uint64
 	bad     uint64
 	quality uint32
+	// unconfirmed: the last write of a read-and-write point was not confirmed by the device (it failed, or the link
+	// ended before its answer); on a driver of resendUnconfirmed it is written again when the connection comes back.
+	unconfirmed bool
 }
 
 func (p *point) reads() bool  { return p.access != "write" }
@@ -590,12 +599,14 @@ func (c *client) setConnected(d *device, up bool) {
 	}
 }
 
-// resend queues the program's values of a device's write points again (the connection came back).
+// resend queues the program's values of a device's write points again (the connection came back), and of its
+// read-and-write points whose last write was not confirmed (resendUnconfirmed).
 func (c *client) resend(d *device) {
 	c.mu.Lock()
 	var ps []*point
 	for _, p := range d.points {
-		if p.access == "write" {
+		if p.access == "write" || p.unconfirmed {
+			p.unconfirmed = false
 			ps = append(ps, p)
 		}
 	}
@@ -644,20 +655,33 @@ func (c *client) writer(ctx context.Context, host *localHost, d *device) {
 		d.pending = map[uint32]*pb.Value{}
 		c.mu.Unlock()
 		sort.Slice(batch.Items, func(i, j int) bool { return batch.Items[i].Item.ItemId < batch.Items[j].Item.ItemId })
+		began := time.Now()
 		wctx, cancel := context.WithTimeout(ctx, writeTimeout+2*time.Second)
 		res, err := host.Write(wctx, batch)
 		cancel()
+		var again []*point
 		c.mu.Lock()
 		if err != nil {
 			d.writeErrors += uint64(len(batch.Items))
 			d.lastError = own(err.Error())
+			for _, it := range batch.Items {
+				if p := c.unconfirmedLocked(d, it.Item.GetItemId(), began); p != nil {
+					again = append(again, p)
+				}
+			}
 		} else {
 			for _, st := range res.GetItems() {
 				if st.GetOk() {
 					d.writesOK++
+					if p := c.byItem[st.GetItemId()]; p != nil {
+						p.unconfirmed = false
+					}
 				} else {
 					d.writeErrors++
 					d.lastError = own(st.GetError())
+					if p := c.unconfirmedLocked(d, st.GetItemId(), began); p != nil {
+						again = append(again, p)
+					}
 				}
 			}
 		}
@@ -665,7 +689,27 @@ func (c *client) writer(ctx context.Context, host *localHost, d *device) {
 		if err != nil {
 			c.env.Logf("%s: write: %v", d.name, err)
 		}
+		for _, p := range again {
+			if v, ok := c.env.Value(p.v.V); ok {
+				c.queue(d, p, v)
+			}
+		}
 	}
+}
+
+// unconfirmedLocked marks a read-and-write point whose write was not confirmed, on a driver of resendUnconfirmed, to be
+// written again when the connection comes back; it is the point when the connection already came back while the write
+// was out (its resend has run): write it again now. c.mu held.
+func (c *client) unconfirmedLocked(d *device, id uint32, began time.Time) *point {
+	p := c.byItem[id]
+	if p == nil || p.access != "readwrite" || !resendUnconfirmed[c.typ] {
+		return nil
+	}
+	if d.state == pb.LinkState_UP && d.upSince.After(began) {
+		return p
+	}
+	p.unconfirmed = true
+	return nil
 }
 
 func (c *client) Changed(vals []plc.Value) {
