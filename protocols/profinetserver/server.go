@@ -39,6 +39,7 @@ type Port struct {
 	Close  func()
 }
 
+// outputEvery: how often the outputs are taken at most apart (a controller's shorter update time: that).
 const outputEvery = 10 * time.Millisecond
 
 // Server is the gateway's PROFINET IO device.
@@ -290,9 +291,12 @@ func (s *Server) takeOutputs(ctx context.Context) {
 	}
 }
 
-// Run takes the outputs until ctx ends, then closes the device.
+// Run takes the outputs until ctx ends, then closes the device: every update time of the fastest controller
+// exchanging data (go-profinet keeps the newest frame and says nothing when one arrives), at most outputEvery apart.
+// An output so reaches core at most one update time after its frame.
 func (s *Server) Run(ctx context.Context) {
-	t := time.NewTicker(outputEvery)
+	period := outputEvery
+	t := time.NewTicker(period)
 	defer t.Stop()
 	for {
 		select {
@@ -306,8 +310,28 @@ func (s *Server) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			s.takeOutputs(ctx)
+			if p := s.outputPeriod(); p != period {
+				period = p
+				t.Reset(p)
+			}
 		}
 	}
+}
+
+// outputPeriod is how often the outputs are taken: the shortest update time of the controllers exchanging data, at
+// most outputEvery.
+func (s *Server) outputPeriod() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := outputEvery
+	if s.dev != nil {
+		for _, a := range s.dev.ARs() {
+			if c := time.Duration(a.CycleNanos); a.State == device.ARStateData && c > 0 && c < p {
+				p = c
+			}
+		}
+	}
+	return p
 }
 
 func (s *Server) fail(format string, a ...any) {

@@ -210,3 +210,66 @@ func eventually(t *testing.T, what string, ok func() bool) {
 		}
 	}
 }
+
+// The outputs are taken at the update time of the controller exchanging data (2 ms here), not every outputEvery: a
+// controller's output reaches core with the next cycles.
+func TestTheOutputsAreTakenAtTheControllersUpdateTime(t *testing.T) {
+	network := vnet.New(1)
+	defer network.Close()
+	dn := newNode(t, network, 10, "192.168.0.10")
+	defer dn.close()
+	core := &fakeCore{}
+	file := filepath.Join(t.TempDir(), "gsdml.xml")
+	suite := dcp.IPSuite{Addr: netip.MustParseAddr("192.168.0.10"), Mask: netip.MustParseAddr("255.255.255.0"), Gateway: netip.MustParseAddr("0.0.0.0")}
+	s := New(core, Port{Mux: dn.mux, Listen: dn.stack.ListenPacket, IP: suite, Close: func() {}}, file, "1.2.3", t.Logf)
+	if err := s.SetConfig(testMap); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Run(ctx)
+	if p := s.outputPeriod(); p != outputEvery {
+		t.Fatalf("no controller: outputs taken every %v, want %v", p, outputEvery)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := gsdml.ParseBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := gsdml.NewConfiguration(doc, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := conf.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cn := newNode(t, network, 1, "192.168.0.1")
+	defer cn.close()
+	ctrl, err := controller.New(controller.Config{Mux: cn.mux, ListenPacket: cn.stack.ListenPacket, StationName: "plc-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Close()
+	d, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "modbee-gw", Model: m, SendClockFactor: 32, ReductionRatio: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+	defer wcancel()
+	if err := d.WaitState(wctx, controller.StateRunning); err != nil {
+		t.Fatalf("the controller did not connect: %v", err)
+	}
+	eventually(t, "outputs taken every 2 ms", func() bool { return s.outputPeriod() == 2*time.Millisecond })
+	for k := int32(1); k <= 5; k++ {
+		b := make([]byte, 4)
+		binary.BigEndian.PutUint32(b, uint32(k))
+		_ = d.SetOutput(2, 2, b, pnio.IOxSGood)
+		eventually(t, fmt.Sprintf("setpoint %d through core", k), func() bool {
+			return strings.Contains(strings.Join(core.got(), "; "), fmt.Sprintf("setpoint=%d by plc-1", k))
+		})
+	}
+}

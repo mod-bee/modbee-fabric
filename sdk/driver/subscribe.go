@@ -198,7 +198,8 @@ func (s *subscription) report(vals []*pb.Value) {
 // runClass reads one scan class at its period. A connection that subscribes natively (OPC UA) reports changes
 // itself; the subscription is made again whenever the connection is (a reconnect makes a new session). The first read
 // is at once, the second at a random part of the period (scanPhase) and the rest a period apart, so the connections
-// of a host do not read in step.
+// of a host do not read in step. A native subscription's reports are gathered for gatherWindow, unless the connection
+// is Cyclic: then each goes at once.
 func (s *subscription) runClass(ctx context.Context, class string, periodMs uint32) {
 	items := s.itemsOf(class)
 	if len(items) == 0 {
@@ -235,7 +236,11 @@ func (s *subscription) runClass(ctx context.Context, class string, periodMs uint
 						stopNative()
 						stopNative = nil
 					}
-					if stop, err := sub.Subscribe(ctx, rs.whole, periodMs, func(v []*pb.Value) { bitValues(rs.byID, v); gathered.add(v) }); err == nil {
+					report := func(v []*pb.Value) { bitValues(rs.byID, v); gathered.add(v) }
+					if cy, ok := conn.(Cyclic); ok && cy.Cyclic() {
+						report = func(v []*pb.Value) { bitValues(rs.byID, v); s.report(v) }
+					}
+					if stop, err := sub.Subscribe(ctx, rs.whole, periodMs, report); err == nil {
 						stopNative, nativeGen = stop, gen
 					} else {
 						l.fail(err)

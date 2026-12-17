@@ -500,11 +500,35 @@ func (c *conn) writeIO(ctx context.Context, p point, v any) error {
 // period), and it says when the I/O connection has ended for good.
 type ioConn struct{ *conn }
 
+// Cyclic: each report goes on at once (drv.Cyclic), so that an input packet's data reaches the core with the packet.
+func (c *ioConn) Cyclic() bool { return true }
+
+// ioImage is what the I/O points read now, as one string (the connection's state, the input image and its run flag,
+// the output image and its run flag): the same string, the same values.
+func (c *conn) ioImage() string {
+	c.ioMu.Lock()
+	l := c.io
+	c.ioMu.Unlock()
+	if l == nil {
+		return ""
+	}
+	in, run, at := l.io.Input()
+	l.mu.Lock()
+	out, outRun := string(l.out), l.run
+	l.mu.Unlock()
+	return fmt.Sprint(l.io.State(), at.IsZero(), run, outRun, len(in), string(in), out)
+}
+
 func (c *ioConn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (func(), error) {
-	var pushed, polled []*pb.Item
+	type ioPoint struct {
+		it *pb.Item
+		p  point
+	}
+	var pushed []ioPoint
+	var polled []*pb.Item
 	for _, it := range items {
 		if p, err := parse(it); err == nil && p.kind == kindIO {
-			pushed = append(pushed, it)
+			pushed = append(pushed, ioPoint{it, p})
 		} else {
 			polled = append(polled, it)
 		}
@@ -513,7 +537,11 @@ func (c *ioConn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint3
 	var ch chan struct{} // nil, never ready, until the I/O connection is open
 	unlisten := func() {}
 	var mu sync.Mutex
-	push := func() {
+	last, sent := "", false
+	// push reports the I/O points: when an input packet arrived only if the images changed (most packets carry the
+	// same data), every period whatever they are (the host sends only what changed; the period also reports the
+	// connection's state).
+	push := func(always bool) {
 		if len(pushed) == 0 {
 			return
 		}
@@ -524,10 +552,14 @@ func (c *ioConn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint3
 			}
 		}
 		mu.Unlock()
+		img := c.ioImage()
+		if !always && sent && img == last {
+			return
+		}
+		last, sent = img, true
 		vals := make([]*pb.Value, len(pushed))
-		for i, it := range pushed {
-			p, _ := parse(it)
-			vals[i] = c.ioValue(ctx, it, p)
+		for i, x := range pushed {
+			vals[i] = c.ioValue(ctx, x.it, x.p)
 		}
 		report(vals)
 	}
@@ -550,25 +582,30 @@ func (c *ioConn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint3
 		report(vals)
 		return true
 	}
+	// the I/O points and the others each on a goroutine of their own: an explicit read does not hold up an input
 	go func() {
 		tick := time.NewTicker(period)
 		defer tick.Stop()
-		push()
-		if !poll() {
-			return
-		}
+		push(true)
 		for {
 			select {
 			case <-stop:
 				return
 			case <-listening():
-				push()
+				push(false)
 			case <-tick.C:
-				// The inputs report only what changed: the period also reports the connection's state.
-				push()
-				if !poll() {
-					return
-				}
+				push(true)
+			}
+		}
+	}()
+	go func() {
+		tick := time.NewTicker(period)
+		defer tick.Stop()
+		for poll() {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
 			}
 		}
 	}()

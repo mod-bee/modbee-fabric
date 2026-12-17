@@ -73,6 +73,14 @@ type Subscriber interface {
 	Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (stop func(), err error)
 }
 
+// Cyclic is a Subscriber of cyclic I/O data (PROFINET IO, EtherNet/IP implicit I/O): each report is a batch of its own
+// (one cycle's changes), which the host sends on at once instead of gathering reports for a while, so that a cycle's
+// inputs reach the core with the cycle and not up to gatherWindow later. Cyclic says whether this connection's are.
+type Cyclic interface {
+	Subscriber
+	Cyclic() bool
+}
+
 // Watcher is a Conn that can tell on its own that it has failed (a station silent past its idle time, a client that
 // lost its session): the host closes it and redials, as it does after a failed read. Without it a connection read only
 // through native subscriptions would never be found dead.

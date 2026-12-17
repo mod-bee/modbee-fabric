@@ -402,6 +402,54 @@ func TestIOConnection(t *testing.T) {
 	}
 }
 
+// The I/O points are reported as the inputs arrive, at once (drv.Cyclic: the host gathers nothing), whatever the
+// period: each new input within a few packet intervals (10 ms), not at the period (10 s), at which a tag is read.
+func TestIOInputsAreReportedAsTheyArrive(t *testing.T) {
+	ioAddress = "127.0.0.1:0"
+	tg := startTarget(t)
+	c := tg.dial(t, map[string]any{"controller": "device", "io": "exclusive-owner", "inputInstance": 100, "inputSize": 8, "outputInstance": 150,
+		"outputSize": 8, "configInstance": 151, "rpiMs": 10})
+	cy, ok := c.(drv.Cyclic)
+	if !ok || !cy.Cyclic() {
+		t.Fatal("an I/O connection is not drv.Cyclic: the host would gather its reports")
+	}
+	got := make(chan *pb.Value, 256)
+	stop, err := cy.Subscribe(context.Background(), []*pb.Item{item(1, "I:0", pb.WireType_INT32, 1), item(2, "Counts[1]", pb.WireType_INT32, 1)}, 10000,
+		func(vals []*pb.Value) {
+			for _, v := range vals {
+				got <- v
+			}
+		})
+	must(t, err)
+	defer stop()
+	tags := 0
+	for k := int64(1); k <= 5; k++ {
+		// the target echoes its output assembly into its input assembly
+		if e := write(t, c, item(3, "O:0", pb.WireType_INT32, 1), k); e != "" {
+			t.Fatal(e)
+		}
+		set := time.Now()
+		for done := false; !done; {
+			select {
+			case v := <-got:
+				if v.GetItemId() == 2 {
+					tags++
+				} else if x, _ := drv.FromValue(v); x == k {
+					done = true
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("input %d not reported within 1 s (the period is 10 s)", k)
+			}
+		}
+		if took := time.Since(set); took > 500*time.Millisecond {
+			t.Fatalf("input %d reported %v after the output was written", k, took)
+		}
+	}
+	if tags != 1 {
+		t.Fatalf("the tag was reported %d times, want once (its period is 10 s)", tags)
+	}
+}
+
 func TestDiscoverFindsTheController(t *testing.T) {
 	tg := startTarget(t)
 	var found []*pb.DiscoveredDevice
