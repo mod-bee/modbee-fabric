@@ -338,7 +338,7 @@ func TestRigNodeLssBrowseAndDiscover(t *testing.T) {
 	if err := (Protocol{}).Discover(context.Background(), &pb.DiscoverRequest{ConfigJson: `{"interface":"vcan0"}`, TimeoutMs: 3000}, func(d *pb.DiscoveredDevice) error {
 		found = append(found, d)
 		return nil
-	}); err != nil || len(found) != 1 || !strings.Contains(found[0].Description, "node 5 (vendor 0x4D2, product 0x501)") {
+	}); err != nil || len(found) != 1 || found[0].DescriptionKey != "Nodes {nodes} (vendor/product)" || found[0].DescriptionValues["nodes"] != "5 (0x4D2/0x501)" {
 		t.Fatalf("discovered %v, %v", found, err)
 	}
 }
