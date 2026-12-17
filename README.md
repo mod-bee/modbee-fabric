@@ -7,6 +7,7 @@ The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com
 |---|---|
 | `sdk/` | The Go driver SDK (Apache-2.0, `sdk/LICENSE`): a protocol is a dialer of connections that read and write items (`driver`), the gRPC contract `driver.proto` v1 (`proto/`, generated into `pb`), and the local sockets a driver host listens on (`ipc`). Driver plugins of the gateway are written against it |
 | `protocols/<name>` | Each protocol's client (a `driver.Protocol`: connect, read, write, browse, subscribe) and its server role (`<name>server`: the controller as the device or server a master reads) |
+| `plc/`, `plc/roles` | The ModBee PLC's fabric program (`plc.Main`, which `modbee-plc-fabric` calls): the wire to the Linux runtime (the PLC's `ide/docs/spec/fabric.md`), and its roles, one per protocol id of the IDE: the clients (`opcua-client`, `opcua-pubsub`, `ethernetip-scanner` …) on the drivers above, the servers (`opcua-server`, `ethernetip-adapter`, `profinet-device`, `bacnet-server`, `canopen-node`, `s7-server`, `dnp3-outstation`, `iec104-server`) and the `opcua-publisher` |
 | `internal/addresscases` | The address cases every protocol's `Validate` must agree with (`address-cases.json`, the same file as the gateway's catalog, which the platform checks) |
 | `internal/rig` | Finds the platform's test rig for the tests that need its simulators or third-party files |
 
