@@ -18,8 +18,9 @@ import (
 // (serialPort, from [serial] of runtime.toml, the IDE's runtime settings or --serial). The line's settings (baud rate,
 // parity, data and stop bits, flow control, RS-485) are the node's own settings, with the drivers' keys.
 //
-// The masters are client roles of the gateway's drivers: one device under the protocol (the drivers talk to one
-// station on a line), its connection's transport and port set here.
+// The masters are client roles of the gateway's drivers: one device under the protocol on a serial port (the drivers
+// talk to one station on a line), its connection's transport and port set here; on the network each device is a
+// station behind a serial device server (TCP, its host and port).
 func init() {
 	for id, typ := range map[string]string{
 		"iec101-master": "iec-101",
@@ -90,10 +91,18 @@ func dnp3Line(cfg map[string]json.RawMessage, d *plc.Node) error {
 	return serialConn(cfg, d)
 }
 
-// iecLine: an IEC 101 or 103 station is on the node's serial port.
+// iecLine: an IEC 101 or 103 station is on the node's serial port, or on the network behind a serial device server
+// (the line's bytes over TCP, at the device's host and port).
 func iecLine(cfg map[string]json.RawMessage, d *plc.Node) error {
 	if !onSerial(d) {
-		return errors.New("IEC 60870-5-101 and -103 run on a serial interface of the controller")
+		var t string
+		_ = json.Unmarshal(cfg["transport"], &t)
+		if t == "serial" {
+			return errors.New("a station on a serial line: put the master on a serial interface of the controller")
+		}
+		cfg["transport"], _ = json.Marshal("tcp")
+		delete(cfg, "serialPort")
+		return nil
 	}
 	return serialConn(cfg, d)
 }

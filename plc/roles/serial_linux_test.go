@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strings"
 	"syscall"
@@ -208,8 +209,84 @@ func TestIEC103OnSerialPorts(t *testing.T) {
 	waitFor(t, "the general command in the equipment's program", 20*time.Second, func() bool { x, _ := out.written(3); return x == true })
 }
 
-// A node on a serial interface the controller has no device for says where to give it one; a DNP3 master on the
-// network refuses a serial line (it belongs on a serial interface).
+// deviceServer is a serial device server on 127.0.0.1: the line's bytes of the serial port at path over the TCP
+// connection it accepts (one at a time). Its port.
+func deviceServer(t *testing.T, path string) int {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(f, c) }()
+			_, _ = io.Copy(c, f)
+			_ = c.Close()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// networkMaster is a client role of the driver on the controller's network with one device, its settings given.
+func networkMaster(t *testing.T, protocol, driver string, env plc.Env, settings string, rows ...string) *client {
+	t.Helper()
+	c := newClient(env, driver)
+	t.Cleanup(c.Close)
+	dev := &plc.Node{ID: "d", Name: "Station", Kind: "device", Type: "generic", Iface: "network", IfaceKind: "network",
+		Settings: json.RawMessage(settings), Lists: map[string][]json.RawMessage{"points": rawRows(rows)}}
+	node := &plc.Node{ID: "m", Name: "Master", Kind: "protocol", Type: protocol, Iface: "network", IfaceKind: "network",
+		Children: []*plc.Node{dev}}
+	if err := c.Apply(t.Context(), node); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// The IEC 101 and 103 masters on the network reach their station through a serial device server (TCP); the slaves
+// on a serial port at its other end.
+func TestIECMastersThroughASerialServer(t *testing.T) {
+	t.Run("iec101", func(t *testing.T) {
+		a, b := nullModem(t)
+		out := &knxEnv{t: t, values: map[int]any{1: 21.5, 2: false}, wrote: map[int]any{}}
+		serialServer(t, "iec101-slave", out, `{"linkAddress":3}`, a,
+			`{"variable":`+varJSON(1, "Level", "REAL")+`,"commonAddress":1,"ioa":100}`,
+			`{"variable":`+varJSON(2, "Pump", "BOOL")+`,"commonAddress":1,"ioa":200,"access":"readwrite"}`)
+		in := &clientEnv{knxEnv{t: t, values: map[int]any{}, wrote: map[int]any{}}}
+		m := networkMaster(t, "iec101-master", "iec-101", in, fmt.Sprintf(`{"host":"127.0.0.1","port":%d,"linkAddress":3,"scanMs":200}`, deviceServer(t, b)),
+			`{"variable":`+varJSON(1, "Level", "LREAL")+`,"address":"1/100","access":"read"}`,
+			`{"variable":`+varJSON(2, "PumpCmd", "BOOL")+`,"address":"1/200","access":"write"}`)
+		waitFor(t, "the station's value through the serial server", 20*time.Second, func() bool { x, _ := in.written(1); return near(x, 21.5) })
+		m.Changed([]plc.Value{{Var: 2, Value: true}})
+		waitFor(t, "the command in the station's program", 20*time.Second, func() bool { x, _ := out.written(2); return x == true })
+	})
+	t.Run("iec103", func(t *testing.T) {
+		a, b := nullModem(t)
+		out := &knxEnv{t: t, values: map[int]any{1: true, 2: false}, wrote: map[int]any{}}
+		serialServer(t, "iec103-slave", out, `{"linkAddress":4}`, a,
+			`{"variable":`+varJSON(1, "Trip", "BOOL")+`,"inf":16}`,
+			`{"variable":`+varJSON(2, "Reset", "BOOL")+`,"inf":19,"access":"readwrite"}`)
+		in := &clientEnv{knxEnv{t: t, values: map[int]any{}, wrote: map[int]any{}}}
+		m := networkMaster(t, "iec103-master", "iec-103", in, fmt.Sprintf(`{"host":"127.0.0.1","port":%d,"linkAddress":4,"scanMs":200}`, deviceServer(t, b)),
+			`{"variable":`+varJSON(1, "Trip", "BOOL")+`,"address":"160/16","access":"read"}`,
+			`{"variable":`+varJSON(2, "ResetCmd", "BOOL")+`,"address":"160/19","access":"write"}`)
+		waitFor(t, "the indication through the serial server", 20*time.Second, func() bool { x, _ := in.written(1); return x == true })
+		m.Changed([]plc.Value{{Var: 2, Value: true}})
+		waitFor(t, "the general command in the equipment's program", 20*time.Second, func() bool { x, _ := out.written(2); return x == true })
+	})
+}
+
+// A node on a serial interface the controller has no device for says where to give it one; a DNP3, IEC 101 or 103
+// master on the network refuses a serial line (it belongs on a serial interface).
 func TestSerialNodeWithoutDevice(t *testing.T) {
 	env := &knxEnv{t: t, values: map[int]any{}, wrote: map[int]any{}}
 	for _, protocol := range []string{"dnp3-outstation", "iec101-slave", "iec103-slave"} {
@@ -221,7 +298,7 @@ func TestSerialNodeWithoutDevice(t *testing.T) {
 	}
 	for _, x := range []struct{ driver, settings, iface, kind, want string }{
 		{"iec-101", `{}`, "serial-3", "serial", "no device for serial-3"},
-		{"iec-103", `{}`, "network", "network", "run on a serial interface"},
+		{"iec-103", `{"transport":"serial","serialPort":"/dev/ttyS0"}`, "network", "network", "put the master on a serial interface"},
 		{"dnp3", `{"transport":"serial","serialPort":"/dev/ttyS0"}`, "network", "network", "put the DNP3 master on a serial interface"},
 	} {
 		c := newClient(env, x.driver)
