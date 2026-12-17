@@ -36,6 +36,8 @@ type Config struct {
 	SerialNumber    uint32 `json:"serialNumber"`
 	DeviceName      string `json:"deviceName"`
 	SoftwareVersion string `json:"softwareVersion"`
+	// Maker names what made the node, in its EDS file's name, description and creator; empty: "ModBee gateway".
+	Maker string `json:"maker,omitempty"`
 	// HeartbeatMs is the heartbeat producer's period (0x1017; 0: none).
 	HeartbeatMs int `json:"heartbeatMs"`
 	// AutoStart: the node goes Operational on its own after boot-up (no NMT master needed).

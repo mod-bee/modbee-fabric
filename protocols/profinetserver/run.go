@@ -80,7 +80,7 @@ func OpenInterface(name string) (Port, error) {
 	}
 	p, err := osport.Open(name, osport.Options{})
 	if err != nil {
-		return Port{}, fmt.Errorf("interface %s: %w (the gateway gives its PROFINET server CAP_NET_RAW for raw Ethernet: on Linux its service holds it, in Docker add cap_add NET_RAW)", name, err)
+		return Port{}, fmt.Errorf("interface %s: %w (raw Ethernet needs CAP_NET_RAW: a Linux service holds it in its unit; in Docker cap_add NET_RAW gives it to a process running as root)", name, err)
 	}
 	mux := l2.NewMux(p)
 	return Port{Mux: mux, IP: suite, Close: func() { _ = mux.Close() }}, nil

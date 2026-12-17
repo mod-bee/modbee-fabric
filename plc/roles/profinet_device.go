@@ -161,7 +161,7 @@ func pnAct(s serving, _ *plc.Node, action string) (string, []byte, error) {
 		return "", nil, fmt.Errorf("no action %q", action)
 	}
 	if s == nil {
-		return "", nil, fmt.Errorf("the device is not running")
+		return "", nil, fmt.Errorf("the device is not running, and its GSDML file is made when it runs")
 	}
 	ps := s.(*pnServing)
 	if ps.gsdml == "" {

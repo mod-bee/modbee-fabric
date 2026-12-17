@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -488,9 +489,13 @@ func (s *Server) edsLocked() {
 	info := eds.DeviceInfo{VendorName: "ModBee", VendorNumber: cfg.VendorID, ProductName: cfg.DeviceName, ProductNumber: cfg.ProductCode,
 		RevisionNumber: cfg.Revision, BaudRate: [8]bool{true, true, true, true, true, true, true, true}, SimpleBootUpSlave: true,
 		Granularity: 8, LSSSupported: cfg.LSS}
+	maker := cfg.Maker
+	if maker == "" {
+		maker = "ModBee gateway"
+	}
 	now := time.Now()
 	f := eds.FromDictionary(s.d, eds.ExportOptions{
-		FileInfo: eds.FileInfo{FileName: "modbee-gateway.eds", FileVersion: 1, Description: "ModBee gateway CANopen node", CreatedBy: "ModBee gateway",
+		FileInfo: eds.FileInfo{FileName: strings.ToLower(strings.ReplaceAll(maker, " ", "-")) + ".eds", FileVersion: 1, Description: maker + " CANopen node", CreatedBy: maker,
 			CreationDate: now.Format("01-02-2006"), CreationTime: now.Format("03:04PM")},
 		DeviceInfo: info,
 	})

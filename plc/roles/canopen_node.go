@@ -136,7 +136,7 @@ func canopenConfig(n *plc.Node) (canopenserver.Config, []plc.Var, map[string]boo
 		name = "ModBee PLC"
 	}
 	cfg := canopenserver.Config{Version: 1, Link: set.Link, NodeID: set.NodeID, LSS: set.LSS, DeviceType: set.DeviceType, VendorID: set.VendorID,
-		ProductCode: set.ProductCode, Revision: set.Revision, SerialNumber: set.SerialNumber, DeviceName: name, SoftwareVersion: "ModBee PLC",
+		ProductCode: set.ProductCode, Revision: set.Revision, SerialNumber: set.SerialNumber, DeviceName: name, SoftwareVersion: "ModBee PLC", Maker: "ModBee PLC",
 		HeartbeatMs: hb, AutoStart: set.AutoStart, Emergency: emcy, TPDOType: tpdo, TPDOInhibitMs: set.TPDOInhibitMs, TPDOEventTimerMs: set.TPDOEventTimerMs}
 	rows, base, err := rowsOf[canopenRow](n, "objects")
 	if err != nil {
@@ -214,7 +214,7 @@ func canopenAct(s serving, _ *plc.Node, action string) (string, []byte, error) {
 		return "", nil, fmt.Errorf("no action %q", action)
 	}
 	if s == nil {
-		return "", nil, fmt.Errorf("the node is not running")
+		return "", nil, fmt.Errorf("the node is not running, and its EDS file is made when it runs")
 	}
 	b := s.(*canopenServing).EDS()
 	if len(b) == 0 {
