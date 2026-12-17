@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -188,6 +189,11 @@ func (c *client) build(ctx context.Context, host pb.DriverHostClient, d *plc.Nod
 			}
 		}
 	}
+	if shape := shapes[c.typ]; shape != nil {
+		if err := shape(cfg, d); err != nil {
+			return nil, fmt.Errorf("%s: %w", d.Name, err)
+		}
+	}
 	cj, _ := json.Marshal(cfg)
 	dev.spec = &pb.ConnectionSpec{ConnectionId: d.ID, Type: c.typ, ConfigJson: string(cj)}
 	var rows []map[string]json.RawMessage
@@ -245,7 +251,7 @@ func (c *client) build(ctx context.Context, host pb.DriverHostClient, d *plc.Nod
 			return nil, err
 		}
 		if !res.GetOk() {
-			*problems = append(*problems, fmt.Sprintf("%s row %d (%s): address %q: %s", d.Name, i+1, v.Name, addr, res.GetError()))
+			*problems = append(*problems, fmt.Sprintf("%s row %d (%s): address %q: %s", d.Name, i+1, v.Name, addr, own(res.GetError())))
 			continue
 		}
 		if n := res.GetNormalized(); n != "" {
@@ -274,7 +280,7 @@ func (c *client) Apply(ctx context.Context, n *plc.Node) error {
 		}
 		dev, err := c.build(ctx, host, d, &problems)
 		if err != nil {
-			problems = append(problems, err.Error())
+			problems = append(problems, own(err.Error()))
 			continue
 		}
 		next[d.ID] = dev
@@ -505,7 +511,7 @@ func (c *client) hold(ctx context.Context, host pb.DriverHostClient, d *device) 
 				}
 				c.mu.Lock()
 				was := d.state
-				d.state, d.reason = ev.GetState(), ev.GetReason()
+				d.state, d.reason = ev.GetState(), own(ev.GetReason())
 				if d.state == pb.LinkState_UP && was != pb.LinkState_UP {
 					d.upSince = time.Now()
 				}
@@ -516,12 +522,12 @@ func (c *client) hold(ctx context.Context, host pb.DriverHostClient, d *device) 
 					c.env.Logf("%s: connected", d.name)
 					c.resend(d)
 				} else if !up && was == pb.LinkState_UP {
-					c.env.Logf("%s: %s (%s)", d.name, strings.ToLower(ev.GetState().String()), ev.GetReason())
+					c.env.Logf("%s: %s (%s)", d.name, strings.ToLower(ev.GetState().String()), own(ev.GetReason()))
 				}
 			}
 		} else {
 			c.mu.Lock()
-			d.state, d.reason = pb.LinkState_DOWN, err.Error()
+			d.state, d.reason = pb.LinkState_DOWN, own(err.Error())
 			c.mu.Unlock()
 		}
 		select {
@@ -576,7 +582,9 @@ func (c *client) setConnected(d *device, up bool) {
 	v := d.connected
 	c.mu.Unlock()
 	if v != nil {
-		_ = c.env.Write(v.V, up)
+		if err := c.env.Write(v.V, up); err != nil {
+			c.env.Logf("%s: %s: %v", d.name, v.Name, err)
+		}
 	}
 }
 
@@ -640,14 +648,14 @@ func (c *client) writer(ctx context.Context, host pb.DriverHostClient, d *device
 		c.mu.Lock()
 		if err != nil {
 			d.writeErrors += uint64(len(batch.Items))
-			d.lastError = err.Error()
+			d.lastError = own(err.Error())
 		} else {
 			for _, st := range res.GetItems() {
 				if st.GetOk() {
 					d.writesOK++
 				} else {
 					d.writeErrors++
-					d.lastError = st.GetError()
+					d.lastError = own(st.GetError())
 				}
 			}
 		}
@@ -833,4 +841,112 @@ func qualityText(q uint32) string {
 		return "not connected"
 	}
 	return fmt.Sprintf("quality %d", q)
+}
+
+// own words a driver's text for the controller: the drivers are the ModBee gateway's too, and name it ("this gateway
+// has no CAN interface vcan0").
+var ownWords = strings.NewReplacer("this gateway", "this controller", "This gateway", "This controller",
+	"the gateway's", "the controller's", "The gateway's", "The controller's", "the gateway", "the controller",
+	"The gateway", "The controller", "a Linux gateway", "a Linux controller", "a gateway", "a controller")
+
+func own(s string) string { return ownWords.Replace(s) }
+
+// shapes turn what the IDE has as settings and lists into a driver's own config where they differ: a structure the
+// gateway's forms edit with a widget of their own is tables in the IDE.
+var shapes = map[string]func(cfg map[string]json.RawMessage, d *plc.Node) error{
+	"profinet": profinetLayout,
+}
+
+// profinetLayout: the device access point (setting dap) and the lists modules and parameters, as the PROFINET
+// driver's layout. None of them: the GSDML file's defaults.
+func profinetLayout(cfg map[string]json.RawMessage, d *plc.Node) error {
+	type sub struct {
+		Subslot   uint16 `json:"subslot"`
+		Submodule string `json:"submodule"`
+	}
+	type mod struct {
+		Slot       uint16 `json:"slot"`
+		Module     string `json:"module"`
+		Submodules []sub  `json:"submodules,omitempty"`
+	}
+	type param struct {
+		Slot    uint16            `json:"slot"`
+		Subslot uint16            `json:"subslot"`
+		Index   uint16            `json:"index"`
+		Values  map[string]string `json:"values"`
+	}
+	var layout struct {
+		DAP        string  `json:"dap,omitempty"`
+		Modules    []mod   `json:"modules,omitempty"`
+		Parameters []param `json:"parameters,omitempty"`
+	}
+	if raw, ok := cfg["dap"]; ok {
+		_ = json.Unmarshal(raw, &layout.DAP)
+		layout.DAP = strings.TrimSpace(layout.DAP)
+		delete(cfg, "dap")
+	}
+	var mods []struct {
+		Slot       *uint16 `json:"slot"`
+		Module     string  `json:"module"`
+		Submodules string  `json:"submodules"`
+	}
+	if err := d.Rows("modules", &mods); err != nil {
+		return err
+	}
+	for i, m := range mods {
+		if m.Slot == nil || strings.TrimSpace(m.Module) == "" {
+			return fmt.Errorf("modules row %d: a slot and a module", i+1)
+		}
+		x := mod{Slot: *m.Slot, Module: strings.TrimSpace(m.Module)}
+		for _, part := range strings.Split(m.Submodules, ",") {
+			if part = strings.TrimSpace(part); part == "" {
+				continue
+			}
+			at, id, ok := strings.Cut(part, "=")
+			n, err := strconv.ParseUint(strings.TrimSpace(at), 10, 16)
+			if !ok || err != nil {
+				return fmt.Errorf("modules row %d: submodules %q: subslot=ID, separated by commas", i+1, part)
+			}
+			x.Submodules = append(x.Submodules, sub{Subslot: uint16(n), Submodule: strings.TrimSpace(id)})
+		}
+		layout.Modules = append(layout.Modules, x)
+	}
+	var params []struct {
+		Slot    *uint16 `json:"slot"`
+		Subslot *uint16 `json:"subslot"`
+		Index   *uint16 `json:"index"`
+		Values  string  `json:"values"`
+	}
+	if err := d.Rows("parameters", &params); err != nil {
+		return err
+	}
+	for i, p := range params {
+		if p.Slot == nil || p.Index == nil {
+			return fmt.Errorf("parameters row %d: a slot and a record index", i+1)
+		}
+		x := param{Slot: *p.Slot, Subslot: 1, Index: *p.Index, Values: map[string]string{}}
+		if p.Subslot != nil {
+			x.Subslot = *p.Subslot
+		}
+		for _, part := range strings.Split(p.Values, ";") {
+			if part = strings.TrimSpace(part); part == "" {
+				continue
+			}
+			k, v, ok := strings.Cut(part, "=")
+			if !ok || strings.TrimSpace(k) == "" {
+				return fmt.Errorf("parameters row %d: values %q: field=value, separated by semicolons", i+1, part)
+			}
+			x.Values[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+		layout.Parameters = append(layout.Parameters, x)
+	}
+	if layout.DAP == "" && len(layout.Modules) == 0 && len(layout.Parameters) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(layout)
+	if err != nil {
+		return err
+	}
+	cfg["layout"] = b
+	return nil
 }

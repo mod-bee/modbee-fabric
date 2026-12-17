@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strconv"
@@ -22,6 +23,8 @@ import (
 func Main(version string) {
 	log.SetFlags(0)
 	log.SetPrefix("modbee-plc-fabric: ")
+	// the driver host's own log: its warnings (a connection's comings and goings the roles log themselves)
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
 		case "--version":
