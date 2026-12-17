@@ -115,9 +115,9 @@ func LineWords(e serial.LineErrors, held serial.FlowControl) string {
 	}
 	switch held {
 	case serial.FlowRTSCTS:
-		says = append(says, "the device holds CTS low: under flow control RTS/CTS the gateway sends nothing until the device raises it")
+		says = append(says, "the device holds CTS low: under flow control RTS/CTS nothing is sent until the device raises it")
 	case serial.FlowDTRDSR:
-		says = append(says, "the device holds DSR low: under flow control DTR/DSR the gateway sends nothing until the device raises it")
+		says = append(says, "the device holds DSR low: under flow control DTR/DSR nothing is sent until the device raises it")
 	}
 	if len(says) == 0 {
 		return ""

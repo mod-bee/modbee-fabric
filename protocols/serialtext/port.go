@@ -109,11 +109,11 @@ func openPort(s *settings) (io.ReadWriteCloser, error) {
 	var se *os.SyscallError
 	switch {
 	case serial.IsUnsupportedBaudRate(err):
-		return nil, fmt.Errorf("the gateway's system cannot set %d baud on %s: %w", s.baud(), s.SerialPort, err)
+		return nil, fmt.Errorf("the system cannot set %d baud on %s: %w", s.baud(), s.SerialPort, err)
 	case s.FlowControl == string(serial.FlowDTRDSR) && (errors.Is(err, syscall.ENOTTY) || errors.Is(err, syscall.EINVAL)):
 		return nil, fmt.Errorf("the serial port %s has no modem lines to read DSR from, which DTR/DSR flow control needs: %w", s.SerialPort, err)
 	case s.RS485 && errors.Is(err, serial.ErrUnsupportedPlatform):
-		return nil, fmt.Errorf("RS-485 mode needs a Linux gateway (%s): %w", s.SerialPort, err)
+		return nil, fmt.Errorf("RS-485 mode needs Linux (%s): %w", s.SerialPort, err)
 	case s.VerifySettings && errors.As(err, &ce):
 		return nil, fmt.Errorf("the serial port %s did not take its settings (%s): %w", s.SerialPort, ce.Field, err)
 	case s.RS485 && errors.As(err, &se) && strings.Contains(se.Syscall, "RS485"):

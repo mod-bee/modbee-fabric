@@ -36,7 +36,7 @@ func (s *settings) listenAddr() string {
 // tested while its connection is not read).
 func portTaken(what string, s *settings, err error) error {
 	if errors.Is(err, syscall.EADDRINUSE) {
-		return fmt.Errorf("port %d on the gateway is already in use (by another connection or program, or by this connection while it is read: test it with Read this connection off)", s.ListenPort)
+		return fmt.Errorf("port %d is already in use here (by another connection or program, or by this connection while it is read: test it with Read this connection off)", s.ListenPort)
 	}
 	return fmt.Errorf("cannot take %s on %s: %w", what, s.listenAddr(), err)
 }
@@ -242,7 +242,7 @@ func (l *tcpListenLine) Write(b []byte) (int, error) {
 	cur := l.cur
 	l.mu.Unlock()
 	if cur == nil {
-		return 0, fmt.Errorf("%w: none is connected to the gateway", errNoDevice)
+		return 0, fmt.Errorf("%w: no device has connected", errNoDevice)
 	}
 	return cur.Write(b)
 }

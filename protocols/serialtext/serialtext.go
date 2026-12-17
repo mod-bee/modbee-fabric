@@ -77,7 +77,7 @@ type settings struct {
 func (c Config) check() (*settings, error) {
 	s := &settings{Config: c, sep: ",", listen: c.Mode != "poll"}
 	if c.Mode != "" && c.Mode != "listen" && c.Mode != "poll" {
-		return nil, fmt.Errorf("mode %q: listen (the device sends on its own) or poll (the gateway asks)", c.Mode)
+		return nil, fmt.Errorf("mode %q: listen (the device sends on its own) or poll (the device is asked)", c.Mode)
 	}
 	var err error
 	if s.enc, err = encodingOf(c.Encoding); err != nil {
@@ -102,7 +102,7 @@ func (c Config) check() (*settings, error) {
 		}
 	case "udp", "tcp-listen":
 		if c.ListenPort < 1 || c.ListenPort > 65535 {
-			return nil, errors.New("the gateway's port the device reaches is not set")
+			return nil, errors.New("the local port the device reaches is not set")
 		}
 	case "", "serial":
 		if err := c.checkPort(); err != nil {
