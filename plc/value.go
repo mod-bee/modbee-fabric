@@ -52,9 +52,11 @@ func (t Type) Size() int {
 }
 
 // Signed, Unsigned and Float: the kind of number a type is.
-func (t Type) Signed() bool   { return t == SINT || t == INT || t == DINT || t == LINT }
-func (t Type) Unsigned() bool { return t == USINT || t == BYTE || t == UINT || t == WORD || t == UDINT || t == DWORD || t == ULINT || t == LWORD }
-func (t Type) Float() bool    { return t == REAL || t == LREAL }
+func (t Type) Signed() bool { return t == SINT || t == INT || t == DINT || t == LINT }
+func (t Type) Unsigned() bool {
+	return t == USINT || t == BYTE || t == UINT || t == WORD || t == UDINT || t == DWORD || t == ULINT || t == LWORD
+}
+func (t Type) Float() bool { return t == REAL || t == LREAL }
 
 // Decode is a variable's value from the bytes the runtime sends: bool, int64 (signed integers), uint64 (unsigned
 // integers and bit strings), float64 (REAL, LREAL), time.Duration (TIME), string (STRING).
