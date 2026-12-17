@@ -25,6 +25,11 @@ import (
 // device's address in the driver's own grammar, read, write or both, and how often it is read. Values read go into the
 // program before the next run of the node's task; a variable a write row names goes to the device when the program
 // changes it (and again when the connection comes back).
+// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations) and reads IEC 61850 merging units' Sampled
+// Values through the gateway's drivers. One role per protocol node; each device under it is one connection, its points
+// rows of the list "points": a program variable, the device's address in the driver's own grammar, read, write or both,
+// and how often it is read. Values read go into the program before the next run of the node's task; a variable a write
+// row names goes to the device when the program changes it (and again when the connection comes back).
 func init() {
 	for id, typ := range map[string]string{
 		"opcua-client":        "opc-ua",
@@ -38,6 +43,7 @@ func init() {
 		"iec104-client":       "iec-104",
 		"iec61850-client":     "iec-61850",
 		"iec61850-goose":      "iec-61850-goose",
+		"iec61850-sv":         "iec-61850-sv",
 	} {
 		plc.Register(id, func(env plc.Env) plc.Role { return newClient(env, typ) })
 	}
