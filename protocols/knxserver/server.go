@@ -16,8 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	knx "github.com/otfabric/go-knx"
 	"github.com/otfabric/go-knx/apdu"
@@ -41,6 +43,13 @@ type served struct {
 	obj *object
 	g   *device.GroupObject
 	ok  bool // its value is good and fits its datapoint type
+
+	// The bus's value as this server knows it, for a row's deadband and minimum interval (limits.go): the bytes of its
+	// last group write (or of a client's write the group object took), when it was handed to the pacer, and the timer
+	// of a change that waits for the interval's end.
+	sent   []byte
+	sentAt time.Time
+	held   *time.Timer
 }
 
 // Server answers KNXnet/IP from the map and the live values it is given.
@@ -288,12 +297,22 @@ func (s *Server) putLocked(sv *served, v northbound.Value, send bool) {
 	if !send || !sv.obj.pt.Transmit || s.ks == nil || (had && string(before) == string(raw)) {
 		return
 	}
+	if sv.obj.pt.limited() {
+		s.offerLocked(sv, raw)
+		return
+	}
+	s.sendLocked(sv, raw)
+}
+
+// sendLocked queues a group write of a transmitting row's value to the pacer. mu is held.
+func (s *Server) sendLocked(sv *served, raw []byte) {
 	tpdu, err := apdu.GroupValueWrite(apdu.GroupValue{Data: raw, Small: sv.obj.srv.Type().Small()})
 	if err != nil {
 		s.Fail("%s: not sent: %v", sv.obj.pt.Path, err)
 		return
 	}
 	s.pace.put(sv.obj.srv.Group(), cemi.NewGroupFrame(cemi.LDataInd, s.cfg.addr, sv.obj.srv.Group(), knx.PriorityLow, tpdu))
+	sv.sent, sv.sentAt = slices.Clone(raw), time.Now()
 }
 
 // transmit sends a paced group write, when its row still transmits (the map may have changed while it waited).
@@ -382,6 +401,7 @@ func (s *Server) authorizeTelegram(ctx context.Context, req server.TelegramReque
 			s.Fail("%s: the write was refused: %v", sv.obj.pt.Path, err)
 			return err
 		}
+		s.took(sv, gv.Data)
 	}
 	return nil
 }

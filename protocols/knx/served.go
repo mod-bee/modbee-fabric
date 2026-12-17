@@ -58,6 +58,36 @@ func (s *Served) Encode(v any) ([]byte, error) {
 	return gv.Data, nil
 }
 
+// Numeric is whether the datapoint type's value is a number: a count, signed or not, or a value with fractions or a
+// scale (DPT 5, 6, 7, 8, 9, 12, 13, 14, 17, 29), as the driver reads it (values.go kindOf). Not on/off, text, an
+// enumeration, a set of flags, a date or time, or a structure.
+func (s *Served) Numeric() bool {
+	return s.p.kind == kindUint || s.p.kind == kindInt || s.p.kind == kindFloat
+}
+
+// Number is a group object's bytes as a number in the datapoint type's own unit (21.5 for 21.5 °C, 50 for 50 %);
+// false when the type is not a number or the bytes are not one of its values.
+func (s *Served) Number(raw []byte) (float64, bool) {
+	if !s.Numeric() {
+		return 0, false
+	}
+	v, err := s.p.t.Decode(raw)
+	if err != nil {
+		return 0, false
+	}
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case uint64:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case uint8:
+		return float64(x), true
+	}
+	return 0, false
+}
+
 // Decode is a group object's bytes as the tag's value.
 func (s *Served) Decode(raw []byte) (any, error) { return valueOf(s.p, raw, s.wire) }
 

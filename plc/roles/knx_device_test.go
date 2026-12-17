@@ -89,6 +89,12 @@ func TestKNXDeviceConfig(t *testing.T) {
 	if len(vars) != 3 || w["Temp"] || !w["Light"] || !w["Setpoint"] {
 		t.Fatalf("vars %+v writable %v", vars, w)
 	}
+	// The deadband and minimum interval go to the server's row; blank: none.
+	_, cfg, _, _, err = knxConfig(knxNode(`{}`, knxRowJSON(1, "Temp", "REAL", "1/2/3", "9.001", `,"deadband":0.5,"minIntervalMs":2000`),
+		knxRowJSON(2, "Light", "BOOL", "1/2/4", "1.001", `,"deadband":null,"minIntervalMs":null`)))
+	if err != nil || cfg.Points[0].Deadband != 0.5 || cfg.Points[0].MinIntervalMs != 2000 || cfg.Points[1].Deadband != 0 || cfg.Points[1].MinIntervalMs != 0 {
+		t.Fatalf("limits: %v %+v", err, cfg.Points)
+	}
 	_, cfg, _, _, err = knxConfig(knxNode(`{"mode":"routing","multicastGroup":"224.0.23.12"}`))
 	if err != nil || !cfg.Routing || cfg.MulticastGroup != "224.0.23.12" {
 		t.Fatalf("routing: %v %+v", err, cfg)
@@ -194,5 +200,60 @@ func TestKNXDeviceRole(t *testing.T) {
 	st := role.Status().(map[string]any)
 	if st["running"] != true || st["writes"] != uint64(2) || st["variables"] != 1 {
 		t.Fatalf("status %+v", st)
+	}
+}
+
+// A row's deadband and minimum interval, through the role: small moves are not sent and a slow drift is, changes
+// inside the interval go out once, with the newest value, when it ends; a deadband on on/off is refused.
+func TestKNXDeviceDeadbandAndInterval(t *testing.T) {
+	env := &knxEnv{t: t, values: map[int]any{1: 20.0, 2: 0.0}, wrote: map[int]any{}}
+	role := &srvRole{env: env, kind: serverKinds["knx-device"], tags: newTags(env)}
+	t.Cleanup(role.Close)
+	if err := role.Apply(t.Context(), knxNode(`{"port":0,"tcp":false,"discovery":false}`,
+		knxRowJSON(1, "Light", "BOOL", "1/2/4", "DPT_Switch", `,"deadband":1`))); err == nil || !strings.Contains(err.Error(), "deadband") {
+		t.Fatalf("a deadband on DPT_Switch: %v", err)
+	}
+	role.Close()
+	role = &srvRole{env: env, kind: serverKinds["knx-device"], tags: newTags(env)}
+	t.Cleanup(role.Close)
+	const iv = 300 * time.Millisecond
+	node := knxNode(`{"port":0,"tcp":false,"discovery":false}`,
+		knxRowJSON(1, "Temp", "REAL", "1/2/3", "DPT_Value_Temp", `,"deadband":1`),
+		knxRowJSON(2, "Level", "REAL", "1/2/5", "DPT_Value_Temp", `,"minIntervalMs":300`))
+	if err := role.Apply(t.Context(), node); err != nil {
+		t.Fatal(err)
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", role.srv.(*knxServing).Addr().Port())
+	dctx, dcancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer dcancel()
+	c, err := knxclient.DialTunnel(dctx, addr, []tunnel.Option{tunnel.WithConfirm(true, 3*time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	// The start-up writes go first (paced), and the interval of Level's start-up write ends.
+	role.Changed([]plc.Value{{Var: 1, Value: 20.0}, {Var: 2, Value: 0.0}})
+	time.Sleep(iv + 100*time.Millisecond)
+	sub := c.Subscribe(32, knx.MustParseGroupAddress("1/2/3"), knx.MustParseGroupAddress("1/2/5"))
+	for _, v := range []float64{20.4, 20.8, 21.2, 21.6, 22.0} {
+		role.Changed([]plc.Value{{Var: 1, Value: v}})
+		time.Sleep(30 * time.Millisecond)
+	}
+	for _, v := range []float64{1, 2, 3} {
+		role.Changed([]plc.Value{{Var: 2, Value: v}})
+		time.Sleep(20 * time.Millisecond)
+	}
+	got := map[string][]any{}
+	for done := false; !done; {
+		select {
+		case tg := <-sub.C():
+			v, _ := tg.Decode("9.001")
+			got[tg.Group.String()] = append(got[tg.Group.String()], v)
+		case <-time.After(iv + 300*time.Millisecond):
+			done = true
+		}
+	}
+	if fmt.Sprint(got["1/2/3"]) != "[21.2]" || fmt.Sprint(got["1/2/5"]) != "[1 3]" {
+		t.Fatalf("sent %v, want 1/2/3 [21.2] (the drift past 1 from 20) and 1/2/5 [1 3] (the first, then the newest)", got)
 	}
 }

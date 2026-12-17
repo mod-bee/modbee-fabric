@@ -16,7 +16,7 @@ import (
 
 // The controller as a KNX IP device (protocol knx-device): a KNXnet/IP interface whose own device holds the program's
 // variables as group objects. A group read is answered with the variable's value (R), a change is sent as a group
-// write (T), a client's group write goes into the program where the row lets it (W), and so does another device's
+// write (T; a row may have a deadband and a minimum interval between its writes), a client's group write goes into the program where the row lets it (W), and so does another device's
 // group response (U). KNX tools and visualisations tunnel to it (UDP, and TCP when set); with routing it is also a KNX
 // IP router on the multicast group. It is the gateway's KNXnet/IP server (protocols/knxserver) with the list as its map.
 func init() {
@@ -41,14 +41,17 @@ type knxSettings struct {
 	Allow           []string `json:"allow"`
 }
 
-// knxRow is a group object: its group address and datapoint type, and its flags (nil: the flag's default, on).
+// knxRow is a group object: its group address and datapoint type, its flags (nil: the flag's default, on), and how
+// often a change is sent (knxserver limits.go; blank: every change, at once).
 type knxRow struct {
-	GroupAddress string `json:"groupAddress"`
-	DPT          string `json:"dpt"`
-	Read         *bool  `json:"read"`
-	Write        bool   `json:"write"`
-	Transmit     *bool  `json:"transmit"`
-	Update       bool   `json:"update"`
+	GroupAddress  string  `json:"groupAddress"`
+	DPT           string  `json:"dpt"`
+	Read          *bool   `json:"read"`
+	Write         bool    `json:"write"`
+	Transmit      *bool   `json:"transmit"`
+	Update        bool    `json:"update"`
+	Deadband      float64 `json:"deadband"`
+	MinIntervalMs int     `json:"minIntervalMs"`
 }
 
 type knxWriter struct{ t *tags }
@@ -115,7 +118,8 @@ func knxConfig(n *plc.Node) (knxSettings, knxserver.Config, []plc.Var, map[strin
 		}
 		transmit := r.Transmit == nil || *r.Transmit
 		cfg.Points = append(cfg.Points, knxserver.Point{TagID: v.Name, Path: v.Name, DataType: dataClass(v.Type),
-			Address: ga + ":" + d, Writable: r.Write, Transmit: transmit, Read: r.Read, Update: r.Update})
+			Address: ga + ":" + d, Writable: r.Write, Transmit: transmit, Read: r.Read, Update: r.Update, Deadband: r.Deadband,
+			MinIntervalMs: r.MinIntervalMs})
 		vars = append(vars, *v)
 		if r.Write || r.Update {
 			w[v.Name] = true

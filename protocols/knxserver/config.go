@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -77,7 +78,23 @@ type Point struct {
 	Read *bool `json:"read,omitempty"`
 	// Update: another device's group response reaches the tag through core's write path, as a write does (the U flag).
 	Update bool `json:"update,omitempty"`
+	// Deadband: a transmitting row of a number's datapoint type sends a change only once the value has moved at least
+	// this much, in the datapoint type's unit, from the value last sent (or a client's write the group object took);
+	// 0: every change. Refused on a datapoint type that is not a number.
+	Deadband float64 `json:"deadband,omitempty"`
+	// MinIntervalMs: a transmitting row sends at most one group write every this many milliseconds; a change inside
+	// the interval waits, and when the interval ends the newest value goes (0: no interval).
+	MinIntervalMs int `json:"minIntervalMs,omitempty"`
 }
+
+// maxIntervalMs is the longest minimum interval a row may have (an hour).
+const maxIntervalMs = 3_600_000
+
+// limited is whether the row has a deadband or a minimum interval.
+func (p Point) limited() bool { return p.Deadband > 0 || p.MinIntervalMs > 0 }
+
+// interval is the row's minimum interval between its group writes.
+func (p Point) interval() time.Duration { return time.Duration(p.MinIntervalMs) * time.Millisecond }
 
 // answers is whether the row answers a group read (the R flag; on unless set off).
 func (p Point) answers() bool { return p.Read == nil || *p.Read }
@@ -166,6 +183,15 @@ func (c Config) compile() (*compiled, error) {
 		s, err := knxdrv.Serve(p.Address, p.DataType)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p.Path, err)
+		}
+		if p.Deadband < 0 || math.IsNaN(p.Deadband) || math.IsInf(p.Deadband, 0) {
+			return nil, fmt.Errorf("%s: the deadband is a number of 0 or more (%v)", p.Path, p.Deadband)
+		}
+		if p.Deadband > 0 && !s.Numeric() {
+			return nil, fmt.Errorf("%s: a deadband is for a number, and %s is not one", p.Path, s.Type())
+		}
+		if p.MinIntervalMs < 0 || p.MinIntervalMs > maxIntervalMs {
+			return nil, fmt.Errorf("%s: the minimum interval is 0 to %d ms (%d)", p.Path, maxIntervalMs, p.MinIntervalMs)
 		}
 		if other, dup := groups[s.Group()]; dup {
 			return nil, fmt.Errorf("%s: group address %s is %s's already", p.Path, s.Group(), other)
