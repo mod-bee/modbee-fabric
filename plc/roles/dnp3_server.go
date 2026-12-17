@@ -10,13 +10,15 @@ import (
 	"github.com/otfabric/go-dnp3/app"
 
 	"github.com/mod-bee/modbee-fabric/plc"
+	"github.com/mod-bee/modbee-fabric/protocols/dnp3"
 	"github.com/mod-bee/modbee-fabric/protocols/dnp3server"
 	"github.com/mod-bee/modbee-fabric/protocols/northbound"
 )
 
-// The controller as a DNP3 outstation (protocol dnp3-outstation, IEEE 1815 over TCP or UDP): the program's variables
-// as binary inputs, analog inputs, counters and octet strings a master polls and receives as events; its controls
-// (CROB, analog output block) and octet string writes into the variables the list lets be written.
+// The controller as a DNP3 outstation (protocol dnp3-outstation, IEEE 1815 over TCP or UDP on the network, or on a
+// serial port of the controller): the program's variables as binary inputs, analog inputs, counters and octet strings
+// a master polls and receives as events; its controls (CROB, analog output block) and octet string writes into the
+// variables the list lets be written.
 func init() {
 	registerServer("dnp3-outstation", serverKind{start: dnp3Start, again: dnp3Again})
 }
@@ -32,6 +34,8 @@ type dnp3Settings struct {
 	Unsolicited     bool     `json:"unsolicited"`
 	TimeSyncMinutes int      `json:"timeSyncMinutes"`
 	EventLimit      int      `json:"eventLimit"`
+	// the serial line, on a serial port (9600 baud, 8 data bits, no parity, 1 stop bit by default)
+	lineSettings
 }
 
 type dnp3Row struct {
@@ -74,11 +78,28 @@ func dnp3Config(n *plc.Node) (dnp3Settings, dnp3server.Config, []plc.Var, map[st
 	if err := n.SettingsInto(&set); err != nil {
 		return set, dnp3server.Config{}, nil, nil, err
 	}
+	var line dnp3.SerialLine
+	switch {
+	case onSerial(n):
+		// on a serial port: its line, no TCP or UDP port and no masters' IP addresses
+		port, err := serialPortOf(n)
+		if err != nil {
+			return set, dnp3server.Config{}, nil, nil, err
+		}
+		if err := set.lineSettings.check(); err != nil {
+			return set, dnp3server.Config{}, nil, nil, err
+		}
+		l := set.lineSettings
+		line = dnp3.SerialLine{Port: port, BaudRate: l.BaudRate, DataBits: l.DataBits, Parity: l.Parity, StopBits: l.StopBits, Lines: l.Lines}
+		set.Transport, set.Port, set.Allow = "serial", 0, nil
+	case set.Transport == "serial":
+		return set, dnp3server.Config{}, nil, nil, fmt.Errorf("a DNP3 outstation on a serial line: put it on a serial interface of the controller")
+	}
 	rows, base, err := rowsOf[dnp3Row](n, "points")
 	if err != nil {
 		return set, dnp3server.Config{}, nil, nil, err
 	}
-	cfg := dnp3server.Config{Version: 1, Transport: set.Transport, Address: set.Address, Masters: set.Masters, Allow: set.Allow,
+	cfg := dnp3server.Config{Version: 1, Transport: set.Transport, Serial: line, Address: set.Address, Masters: set.Masters, Allow: set.Allow,
 		SelfAddress: set.SelfAddress, LinkConfirmed: set.LinkConfirmed, TimeSyncMinutes: set.TimeSyncMinutes, EventLimit: set.EventLimit,
 		Unsolicited: dnp3server.Unsolicited{Enabled: set.Unsolicited, Classes: []int{1, 2, 3}, Retries: 3},
 		Identity:    dnp3server.Identity{Name: "ModBee PLC"}}
@@ -128,7 +149,11 @@ func dnp3Start(_ context.Context, n *plc.Node, t *tags, logf func(string, ...any
 		s.Close()
 		return nil, nil, nil, err
 	}
-	logf("DNP3 outstation %d on %s port %d: %d points", set.Address, set.Transport, set.Port, len(cfg.Points))
+	if set.Transport == "serial" {
+		logf("DNP3 outstation %d on the serial port %s: %d points", set.Address, cfg.Serial.Port, len(cfg.Points))
+	} else {
+		logf("DNP3 outstation %d on %s port %d: %d points", set.Address, set.Transport, set.Port, len(cfg.Points))
+	}
 	return &dnp3Serving{Server: s, port: set.Port, transport: set.Transport}, vars, w, nil
 }
 

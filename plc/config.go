@@ -18,13 +18,18 @@ type Config struct {
 // Node is a protocol or a device of the project: its settings and lists as the IDE's forms made them, each variable
 // they name a Var.
 type Node struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Type   string `json:"type"` // the protocol's or device's id in its package
-	Kind   string `json:"kind"` // protocol, device
-	Iface  string `json:"iface"`
-	Parent string `json:"parent,omitempty"`
-	Task   int    `json:"task"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Type  string `json:"type"` // the protocol's or device's id in its package
+	Kind  string `json:"kind"` // protocol, device
+	Iface string `json:"iface"`
+	// IfaceKind: the kind of the interface (network, serial, can...), as the IDE's target describes it.
+	IfaceKind string `json:"ifaceKind,omitempty"`
+	// SerialPort: the device of the node's interface when it is a serial port of the runtime's ([serial] in
+	// runtime.toml, the IDE's runtime settings, --serial): the runtime adds it (/dev/ttyUSB0).
+	SerialPort string `json:"serialPort,omitempty"`
+	Parent     string `json:"parent,omitempty"`
+	Task       int    `json:"task"`
 	// Settings: the node's settings (a setting that names a variable is a Var object).
 	Settings json.RawMessage `json:"settings"`
 	// Lists: each list's rows by list id (a field that names a variable is a Var object, null when the IDE found none).

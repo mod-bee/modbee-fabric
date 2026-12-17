@@ -76,11 +76,22 @@ func iec104Config(n *plc.Node) (iec104Settings, iec104server.Config, []plc.Var, 
 		Link:       iec104server.Link{K: set.K, W: set.W, T1: set.T1, T2: set.T2, T3: set.T3},
 		EventQueue: set.EventQueue, SelectTimeout: set.Select, ShortPulseMs: set.ShortPulseMs, LongPulseMs: set.LongPulseMs,
 		TimeZone: set.TimeZone}
+	if cfg.Points, err = iecPoints(rows, base, "IEC 104"); err != nil {
+		return set, cfg, nil, nil, err
+	}
+	vars, w := served(base)
+	return set, cfg, vars, w, nil
+}
+
+// iecPoints are the information objects of the rows of an IEC 104 or 101 controlled station (the same map: its ASDUs
+// are the same; std names the standard in an error).
+func iecPoints(rows []iec104Row, base []srvRow, std string) ([]iec60870server.Point, error) {
+	var out []iec60870server.Point
 	for i, r := range rows {
 		v := base[i].Variable
 		class := dataClass(v.Type)
 		if class == "string" {
-			return set, cfg, nil, nil, fmt.Errorf("%s: a STRING has no IEC 104 form", v.Name)
+			return nil, fmt.Errorf("%s: a STRING has no %s form", v.Name, std)
 		}
 		typ := r.Type
 		if typ == "" || typ == "auto" {
@@ -91,12 +102,11 @@ func iec104Config(n *plc.Node) (iec104Settings, iec104server.Config, []plc.Var, 
 			ca = 1
 		}
 		timeTag := r.TimeTag == nil || *r.TimeTag
-		cfg.Points = append(cfg.Points, iec104server.Point{TagID: v.Name, Path: v.Name, DataType: class, CommonAddress: ca,
+		out = append(out, iec60870server.Point{TagID: v.Name, Path: v.Name, DataType: class, CommonAddress: ca,
 			IOA: r.IOA, Type: typ, TimeTag: timeTag, Group: r.Group, Deadband: r.Deadband, Writable: base[i].Access == "readwrite",
 			CommandIOA: r.CommandIOA, Select: r.Select})
 	}
-	vars, w := served(base)
-	return set, cfg, vars, w, nil
+	return out, nil
 }
 
 func iec104Start(_ context.Context, n *plc.Node, t *tags, logf func(string, ...any)) (serving, []plc.Var, map[string]bool, error) {
