@@ -10,10 +10,10 @@ import (
 	"github.com/mod-bee/modbee-fabric/plc"
 )
 
-// The IDE's iec61850-sv protocol runs as a client role on the gateway's Sampled Values driver.
+// The IDE's iec61850-sv-subscriber protocol runs as a client role on the gateway's Sampled Values driver.
 func TestSampledValuesRole(t *testing.T) {
-	if !slices.Contains(plc.Protocols(), "iec61850-sv") {
-		t.Fatal("iec61850-sv is not registered")
+	if !slices.Contains(plc.Protocols(), "iec61850-sv-subscriber") {
+		t.Fatal("iec61850-sv-subscriber is not registered")
 	}
 	found := false
 	for _, p := range builtIn("") {

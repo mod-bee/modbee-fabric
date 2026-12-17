@@ -19,37 +19,27 @@ import (
 )
 
 // The client roles: the PLC reads and writes other devices (an OPC UA server, a Logix PLC, PROFINET IO devices, BACnet
-// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs, KNX group addresses) and
-// reads the GOOSE messages and Sampled Values streams of IEC 61850 devices, through the gateway's drivers. One role per
-// protocol node; each device under it is one connection, its points rows of the list "points": a program variable, the
-// device's address in the driver's own grammar, read, write or both, and how often it is read. Values read go into the
-// program before the next run of the node's task; a variable a write row names goes to the device when the program
-// changes it (and again when the connection comes back).
-// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations) and reads IEC 61850 merging units' Sampled
-// Values through the gateway's drivers. One role per protocol node; each device under it is one connection, its points
-// rows of the list "points": a program variable, the device's address in the driver's own grammar, read, write or both,
-// and how often it is read. Values read go into the program before the next run of the node's task; a variable a write
-// row names goes to the device when the program changes it (and again when the connection comes back).
-// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, KNX group addresses) through the gateway's
-// drivers. One role per protocol node; each device under it is one connection, its points rows of the list "points": a
-// program variable, the device's address in the driver's own grammar, read, write or both, and how often it is read.
-// Values read go into the program before the next run of the node's task; a variable a write row names goes to the
-// device when the program changes it (and again when the connection comes back).
+// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs, KNX group addresses) and reads
+// the GOOSE messages and Sampled Values streams of IEC 61850 devices, through the gateway's drivers. One role per protocol
+// node; each device under it is one connection, its points rows of the list "points": a program variable, the device's
+// address in the driver's own grammar, read, write or both, and how often it is read. Values read go into the program
+// before the next run of the node's task; a variable a write row names goes to the device when the program changes it
+// (and again when the connection comes back).
 func init() {
 	for id, typ := range map[string]string{
-		"opcua-client":        "opc-ua",
-		"opcua-pubsub":        "opc-ua-pubsub",
-		"ethernetip-scanner":  "ethernet-ip",
-		"profinet-controller": "profinet",
-		"bacnet-client":       "bacnet",
-		"canopen-master":      "canopen",
-		"s7-client":           "s7",
-		"dnp3-master":         "dnp3",
-		"iec104-client":       "iec-104",
-		"iec61850-client":     "iec-61850",
-		"iec61850-goose":      "iec-61850-goose",
-		"iec61850-sv":         "iec-61850-sv",
-		"knx-client":          "knx",
+		"opcua-client":              "opc-ua",
+		"opcua-pubsub":              "opc-ua-pubsub",
+		"ethernetip-scanner":        "ethernet-ip",
+		"profinet-controller":       "profinet",
+		"bacnet-client":             "bacnet",
+		"canopen-master":            "canopen",
+		"s7-client":                 "s7",
+		"dnp3-master":               "dnp3",
+		"iec104-client":             "iec-104",
+		"iec61850-client":           "iec-61850",
+		"iec61850-goose-subscriber": "iec-61850-goose",
+		"iec61850-sv-subscriber":    "iec-61850-sv",
+		"knx-client":                "knx",
 	} {
 		plc.Register(id, func(env plc.Env) plc.Role { return newClient(env, typ) })
 	}

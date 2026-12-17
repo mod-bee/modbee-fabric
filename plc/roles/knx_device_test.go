@@ -149,13 +149,19 @@ func TestKNXDeviceRole(t *testing.T) {
 	// A change of a transmitting row is sent as a group write.
 	sub := c.Subscribe(8, knx.MustParseGroupAddress("1/2/3"))
 	role.Changed([]plc.Value{{Var: 1, Value: 19.0}})
-	select {
-	case tg := <-sub.C():
-		if v, err := tg.Decode("9.001"); err != nil || v != 19.0 {
-			t.Fatalf("sent %+v %v", v, err)
+	// The server's own writes are paced (knxserver pace.go), so its start-up write of 21.5 may come first.
+	deadline := time.After(3 * time.Second)
+	for sent := false; !sent; {
+		select {
+		case tg := <-sub.C():
+			v, err := tg.Decode("9.001")
+			if err != nil || (v != 19.0 && v != 21.5) {
+				t.Fatalf("sent %+v %v", v, err)
+			}
+			sent = v == 19.0
+		case <-deadline:
+			t.Fatal("the change was not sent")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the change was not sent")
 	}
 	// A writable row's group write goes into the program; a read-only row's is refused.
 	if err := write("1/2/4", "1.001", false); err != nil {
