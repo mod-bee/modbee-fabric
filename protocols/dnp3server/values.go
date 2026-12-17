@@ -39,11 +39,24 @@ func flagsOf(q int, have bool) app.Flags {
 	return app.FlagCommLost
 }
 
-// number is a live value as a number: a bool is 0 or 1, text a number it spells.
+// number is a live value as a number: a bool is 0 or 1, text a number it spells. Core's values are JSON's (float64);
+// a value handed over in-process may be any of Go's numbers.
 func number(v any) (float64, bool) {
 	switch x := v.(type) {
 	case float64:
 		return x, !math.IsNaN(x) && !math.IsInf(x, 0)
+	case float32:
+		return number(float64(x))
+	case int64:
+		return float64(x), true
+	case uint64:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int32:
+		return float64(x), true
+	case uint32:
+		return float64(x), true
 	case bool:
 		if x {
 			return 1, true
