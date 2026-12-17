@@ -420,8 +420,8 @@ func (a *eipAd) set(k uint32) error {
 }
 
 func (a *eipAd) back() (uint32, time.Time, bool) { return a.s.get() }
-func (a *eipAd) wait() <-chan struct{}          { return a.s.notify }
-func (a *eipAd) close()                         { a.srv.Stop(); a.cancel() }
+func (a *eipAd) wait() <-chan struct{}           { return a.s.notify }
+func (a *eipAd) close()                          { a.srv.Stop(); a.cancel() }
 
 // ------------------------------------------------------------------ EtherNet/IP scanner (the PLC the adapter)
 
@@ -475,7 +475,7 @@ func (e *eipSc) set(k uint32) error {
 }
 
 func (e *eipSc) back() (uint32, time.Time, bool) { return e.s.get() }
-func (e *eipSc) wait() <-chan struct{}          { return e.s.notify }
+func (e *eipSc) wait() <-chan struct{}           { return e.s.notify }
 func (e *eipSc) close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
