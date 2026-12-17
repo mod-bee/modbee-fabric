@@ -5,7 +5,6 @@ package driver
 
 import (
 	"context"
-	"flag"
 	"math/rand/v2"
 	"runtime"
 	"sync/atomic"
@@ -70,18 +69,6 @@ func (r Reconnect) withDefaults() Reconnect {
 		r.MaxDials = max(MinDials, DialsPerCPU*runtime.NumCPU())
 	}
 	return r
-}
-
-// reconnectFlags are the host's command-line settings for its Reconnect (unset = the default).
-func reconnectFlags() func() Reconnect {
-	dial := flag.Duration("dial-timeout", DefaultDialTimeout, "how long one dial of a device may take")
-	base := flag.Duration("backoff-base", DefaultBackoffBase, "a link's first wait before it dials again (jittered, doubling)")
-	ceil := flag.Duration("backoff-cap", DefaultBackoffCap, "the longest a link waits before it dials again")
-	stable := flag.Duration("stable-after", DefaultStableAfter, "how long a link stays up before its backoff starts again from the first wait")
-	dials := flag.Int("max-dials", 0, "how many links dial at once (0 = from the CPU count)")
-	return func() Reconnect {
-		return Reconnect{DialTimeout: *dial, BackoffBase: *base, BackoffCap: *ceil, StableAfter: *stable, MaxDials: *dials}
-	}
 }
 
 // randN is a random duration in [0, n].

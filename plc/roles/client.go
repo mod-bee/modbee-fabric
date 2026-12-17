@@ -16,6 +16,7 @@ import (
 
 	"github.com/mod-bee/modbee-fabric/plc"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
+	"github.com/mod-bee/modbee-fabric/sdk/pb/pbgrpc"
 )
 
 // The client roles: the PLC reads and writes other devices (an OPC UA server, a Logix PLC, PROFINET IO devices, BACnet
@@ -111,7 +112,7 @@ type client struct {
 	problem []string
 
 	subMu sync.Mutex
-	sub   pb.DriverHost_SubscribeClient
+	sub   pbgrpc.DriverHost_SubscribeClient
 }
 
 func newClient(env plc.Env, typ string) *client {
@@ -166,7 +167,7 @@ func orderOf(s string) pb.ByteOrder {
 
 // build reads a device node: its connection and its points (their variables' numbers left out of its signature, so
 // that a download that only moved variables keeps the connection).
-func (c *client) build(ctx context.Context, host pb.DriverHostClient, d *plc.Node, problems *[]string) (*device, error) {
+func (c *client) build(ctx context.Context, host pbgrpc.DriverHostClient, d *plc.Node, problems *[]string) (*device, error) {
 	var set map[string]json.RawMessage
 	if len(d.Settings) > 0 && string(d.Settings) != "null" {
 		if err := json.Unmarshal(d.Settings, &set); err != nil {
@@ -365,7 +366,7 @@ func (c *client) forget(d *device) {
 
 // stream is the role's one Subscribe stream to the driver host: every device's scan classes and points go on it, the
 // values that changed come back on it.
-func (c *client) stream(host pb.DriverHostClient) error {
+func (c *client) stream(host pbgrpc.DriverHostClient) error {
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
 	if c.sub != nil {
@@ -380,7 +381,7 @@ func (c *client) stream(host pb.DriverHostClient) error {
 	return nil
 }
 
-func (c *client) receive(host pb.DriverHostClient, s pb.DriverHost_SubscribeClient) {
+func (c *client) receive(host pbgrpc.DriverHostClient, s pbgrpc.DriverHost_SubscribeClient) {
 	for {
 		b, err := s.Recv()
 		if err != nil {
@@ -477,7 +478,7 @@ func (c *client) subscribe(d *device, remove []uint32) {
 	}
 }
 
-func (c *client) openDevice(host pb.DriverHostClient, d *device) {
+func (c *client) openDevice(host pbgrpc.DriverHostClient, d *device) {
 	ctx, cancel := context.WithCancel(c.ctx)
 	d.cancel = cancel
 	c.subscribe(d, nil)
@@ -485,7 +486,7 @@ func (c *client) openDevice(host pb.DriverHostClient, d *device) {
 	go c.writer(ctx, host, d)
 }
 
-func (c *client) closeDevice(host pb.DriverHostClient, d *device) {
+func (c *client) closeDevice(host pbgrpc.DriverHostClient, d *device) {
 	var ids []uint32
 	for _, p := range d.points {
 		ids = append(ids, p.id)
@@ -505,7 +506,7 @@ func (c *client) closeDevice(host pb.DriverHostClient, d *device) {
 }
 
 // hold keeps a device's connection open (the driver host dials and redials it) and follows its state.
-func (c *client) hold(ctx context.Context, host pb.DriverHostClient, d *device) {
+func (c *client) hold(ctx context.Context, host pbgrpc.DriverHostClient, d *device) {
 	for ctx.Err() == nil {
 		s, err := host.Open(ctx, d.spec)
 		if err == nil {
@@ -626,7 +627,7 @@ func (c *client) queue(d *device, p *point, v any) {
 }
 
 // writer sends a device's queued writes, the newest value of each point, while it is connected.
-func (c *client) writer(ctx context.Context, host pb.DriverHostClient, d *device) {
+func (c *client) writer(ctx context.Context, host pbgrpc.DriverHostClient, d *device) {
 	for {
 		select {
 		case <-ctx.Done():

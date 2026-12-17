@@ -13,15 +13,12 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
-// Host serves driver.proto for a set of protocols (one protocol family per process, D24).
+// Host serves driver.proto for a set of protocols (one protocol family per process, D24): package grpchost serves it
+// over gRPC, an in-process caller calls its methods.
 type Host struct {
-	pb.UnimplementedDriverHostServer
 	family    string
 	version   string
 	started   time.Time
@@ -52,7 +49,7 @@ func NewHostWith(family, version string, r Reconnect, protocols ...Protocol) *Ho
 func (h *Host) protocol(t string) (Protocol, error) {
 	p, ok := h.protocols[t]
 	if !ok {
-		return nil, status.Errorf(codes.InvalidArgument, "this driver host (%s) has no %q protocol", h.family, t)
+		return nil, hostError(InvalidArgument, fmt.Sprintf("this driver host (%s) has no %q protocol", h.family, t))
 	}
 	return p, nil
 }
@@ -62,7 +59,7 @@ func (h *Host) link(id string) (*link, error) {
 	defer h.mu.Unlock()
 	l, ok := h.links[id]
 	if !ok {
-		return nil, status.Errorf(codes.FailedPrecondition, "connection %s is not open on this host", id)
+		return nil, hostError(FailedPrecondition, fmt.Sprintf("connection %s is not open on this host", id))
 	}
 	return l, nil
 }
@@ -139,14 +136,14 @@ func (h *Host) Test(ctx context.Context, spec *pb.ConnectionSpec) (*pb.TestResul
 	return r, nil
 }
 
-func (h *Host) Discover(req *pb.DiscoverRequest, stream pb.DriverHost_DiscoverServer) error {
+func (h *Host) Discover(req *pb.DiscoverRequest, stream SendStream[pb.DiscoveredDevice]) error {
 	p, err := h.protocol(req.GetType())
 	if err != nil {
 		return err
 	}
 	d, ok := p.(Discoverer)
 	if !ok {
-		return status.Errorf(codes.Unimplemented, "%s does not find devices on the network", req.GetType())
+		return hostError(Unimplemented, fmt.Sprintf("%s does not find devices on the network", req.GetType()))
 	}
 	window := time.Duration(req.GetTimeoutMs()) * time.Millisecond
 	if window <= 0 || window > 2*time.Minute {
@@ -157,7 +154,7 @@ func (h *Host) Discover(req *pb.DiscoverRequest, stream pb.DriverHost_DiscoverSe
 	return d.Discover(ctx, req, stream.Send)
 }
 
-func (h *Host) Browse(req *pb.BrowseRequest, stream pb.DriverHost_BrowseServer) error {
+func (h *Host) Browse(req *pb.BrowseRequest, stream SendStream[pb.BrowseNode]) error {
 	p, err := h.protocol(req.GetConnection().GetType())
 	if err != nil {
 		return err
@@ -171,18 +168,18 @@ func (h *Host) Browse(req *pb.BrowseRequest, stream pb.DriverHost_BrowseServer) 
 	}
 	c, err := p.Dial(ctx, req.GetConnection().GetConfigJson())
 	if err != nil {
-		return status.Error(codes.Unavailable, err.Error())
+		return hostError(Unavailable, err.Error())
 	}
 	defer closeWithin(c, closeTimeout)
 	b, ok := c.(Browser)
 	if !ok {
-		return status.Errorf(codes.Unimplemented, "%s cannot be browsed", req.GetConnection().GetType())
+		return hostError(Unimplemented, fmt.Sprintf("%s cannot be browsed", req.GetConnection().GetType()))
 	}
 	return b.Browse(ctx, req, stream.Send)
 }
 
 // Open holds a connection open and streams its link state until the core ends the call.
-func (h *Host) Open(spec *pb.ConnectionSpec, stream pb.DriverHost_OpenServer) error {
+func (h *Host) Open(spec *pb.ConnectionSpec, stream SendStream[pb.LinkEvent]) error {
 	p, err := h.protocol(spec.GetType())
 	if err != nil {
 		return err
@@ -302,7 +299,7 @@ func withConnection(ctx context.Context, id string) context.Context {
 
 // Diagnostics streams a connection's trace — the host's notes on each dial, read and write, and the driver's frames —
 // while the lease lasts or until the caller stops.
-func (h *Host) Diagnostics(req *pb.DiagRequest, stream pb.DriverHost_DiagnosticsServer) error {
+func (h *Host) Diagnostics(req *pb.DiagRequest, stream SendStream[pb.DiagEvent]) error {
 	id := req.GetConnectionId()
 	if _, err := h.link(id); err != nil {
 		return err
@@ -336,7 +333,7 @@ func (h *Host) Write(ctx context.Context, b *pb.WriteBatch) (*pb.WriteResult, er
 	defer cancel()
 	res, err := l.write(ctx, b.GetItems())
 	if err != nil {
-		return nil, status.Error(codes.Unavailable, err.Error())
+		return nil, hostError(Unavailable, err.Error())
 	}
 	if b.GetReadBack() {
 		items := make([]*pb.Item, len(b.GetItems()))
@@ -732,6 +729,10 @@ func allBad(items []*pb.Item, q uint32, ts int64) []*pb.Value {
 
 // closeTimeout: how long a closing connection may take before the link moves on without it.
 const closeTimeout = 5 * time.Second
+
+// CloseWait is the longest a connection takes to close (its goodbye to the device, closeTimeout, and a second): what
+// a stopping host gives CloseAll.
+const CloseWait = closeTimeout + time.Second
 
 // closeWithin closes a connection, waiting at most d: a library whose Close hangs on a device that has gone must not
 // stall the redial.

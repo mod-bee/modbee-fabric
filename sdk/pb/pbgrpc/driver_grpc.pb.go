@@ -17,7 +17,7 @@
 // - protoc             v3.21.12
 // source: driver.proto
 
-package pb
+package pbgrpc
 
 import (
 	context "context"

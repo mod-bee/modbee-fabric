@@ -21,7 +21,7 @@ const gatherWindow = 20 * time.Millisecond
 // Subscribe: the core says, per connection, which scan classes exist and which items are read in which; the host
 // reads each class at its period (or subscribes natively, OPC UA) and sends only what changed — value or quality.
 // One stream per core; ending it ends every scan it set up.
-func (h *Host) Subscribe(stream pb.DriverHost_SubscribeServer) error {
+func (h *Host) Subscribe(stream SubscribeStream) error {
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
 	out := &sender{stream: stream}
@@ -47,7 +47,7 @@ func (h *Host) Subscribe(stream pb.DriverHost_SubscribeServer) error {
 
 type sender struct {
 	mu     sync.Mutex
-	stream pb.DriverHost_SubscribeServer
+	stream SubscribeStream
 }
 
 func (s *sender) send(conn string, vals []*pb.Value) {

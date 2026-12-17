@@ -5,7 +5,7 @@ The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com
 
 | Folder | What it is |
 |---|---|
-| `sdk/` | The Go driver SDK (Apache-2.0, `sdk/LICENSE`): a protocol is a dialer of connections that read and write items (`driver`), the gRPC contract `driver.proto` v1 (`proto/`, generated into `pb`), and the local sockets a driver host listens on (`ipc`). Driver plugins of the gateway are written against it |
+| `sdk/` | The Go driver SDK (Apache-2.0, `sdk/LICENSE`): a protocol is a dialer of connections that read and write items (`driver`), the gRPC contract `driver.proto` v1 (`proto/`, generated into `pb`, its messages, and `pb/pbgrpc`, its service), a driver plugin's gRPC server of a `driver.Host` (`grpchost`), and the local sockets a driver host listens on (`ipc`). Driver plugins of the gateway are written against it |
 | `protocols/<name>` | Each protocol's client (a `driver.Protocol`: connect, read, write, browse, subscribe) and its server role (`<name>server`: the controller as the device or server a master reads) |
 | `plc/`, `plc/roles` | The ModBee PLC's fabric program (`plc.Main`, which `modbee-plc-fabric` calls): the wire to the Linux runtime (the PLC's `ide/docs/spec/fabric.md`), and its roles, one per protocol id of the IDE: the clients (`opcua-client`, `opcua-pubsub`, `ethernetip-scanner`, `profinet-controller`, `bacnet-client`, `canopen-master`, `s7-client`, `dnp3-master`, `iec104-client`, `iec61850-client`, `iec61850-goose-subscriber`, `iec61850-sv-subscriber`, `knx-client`) on the drivers above, the servers (`opcua-server`, `ethernetip-adapter`, `profinet-device`, `bacnet-server`, `canopen-node`, `s7-server`, `dnp3-outstation`, `iec104-server`, `iec61850-server`, `knx-device`) and the publishers (`opcua-publisher`, `iec61850-goose-publisher`) |
 | `internal/addresscases` | The address cases every protocol's `Validate` must agree with (`address-cases.json`, the same file as the gateway's catalog, which the platform checks) |
@@ -52,13 +52,16 @@ is not carried here).
 holds only for this module's own builds and tests: a module that builds on this one (the gateway, the PLC's fabric
 program) carries the same replace lines.
 
-Regenerate `sdk/pb` after changing `sdk/proto/driver.proto` (protoc, protoc-gen-go v1.36.12, protoc-gen-go-grpc
-v1.6.1), from `sdk/`:
+Regenerate `sdk/pb` (the messages) and `sdk/pb/pbgrpc` (the gRPC service, apart so that a program that imports only
+the messages does not link gRPC) after changing `sdk/proto/driver.proto`, with protoc, protoc-gen-go v1.36.12 and
+protoc-gen-go-grpc v1.6.1 on PATH: `go generate ./sdk/pb/...`, which runs, from `sdk/pb` and `sdk/pb/pbgrpc`:
 
 ```bash
-protoc -I proto --go_out=pb --go_opt=paths=source_relative,Mdriver.proto=github.com/mod-bee/modbee-fabric/sdk/pb \
-  --go-grpc_out=pb --go-grpc_opt=paths=source_relative,Mdriver.proto=github.com/mod-bee/modbee-fabric/sdk/pb driver.proto
+protoc -I ../proto --go_out=. --go_opt=paths=source_relative --go_opt=Mdriver.proto=github.com/mod-bee/modbee-fabric/sdk/pb driver.proto
+protoc -I ../../proto --go-grpc_out=. --go-grpc_opt=paths=source_relative --go-grpc_opt=Mdriver.proto=github.com/mod-bee/modbee-fabric/sdk/pb/pbgrpc driver.proto
 ```
+
+The service is generated as if `driver.proto` belonged to `pbgrpc`; `pbgrpc/messages.go` names pb's messages there.
 
 ## Licence
 

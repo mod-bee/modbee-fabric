@@ -9,15 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-
 	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
 // stream is a server stream of the driver host for the test: what it is sent goes to a channel.
 type stream[T any] struct {
-	grpc.ServerStream
 	ctx context.Context
 	ch  chan *T
 }

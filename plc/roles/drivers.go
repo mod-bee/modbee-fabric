@@ -24,7 +24,8 @@ import (
 	"github.com/mod-bee/modbee-fabric/protocols/profinet"
 	"github.com/mod-bee/modbee-fabric/protocols/s7"
 	"github.com/mod-bee/modbee-fabric/sdk/driver"
-	"github.com/mod-bee/modbee-fabric/sdk/pb"
+	"github.com/mod-bee/modbee-fabric/sdk/grpchost"
+	"github.com/mod-bee/modbee-fabric/sdk/pb/pbgrpc"
 )
 
 // The drivers the PLC's client roles run: the gateway's, served by one driver host of the SDK inside this program
@@ -33,7 +34,7 @@ import (
 
 var (
 	hostOnce sync.Once
-	hostConn pb.DriverHostClient
+	hostConn pbgrpc.DriverHostClient
 	hostErr  error
 	// fabricDir is the program's folder (the OPC UA client's certificates in pki/opcua), set by the first role made.
 	fabricDir string
@@ -63,7 +64,7 @@ func setDir(d string) {
 }
 
 // drivers is the in-process driver host's client, made the first time a role needs it.
-func drivers() (pb.DriverHostClient, error) {
+func drivers() (pbgrpc.DriverHostClient, error) {
 	hostOnce.Do(func() {
 		dirMu.Lock()
 		dir := fabricDir
@@ -71,7 +72,7 @@ func drivers() (pb.DriverHostClient, error) {
 		h := driver.NewHost("plc", "fabric", builtIn(dir)...)
 		lis := bufconn.Listen(1 << 20)
 		srv := grpc.NewServer(grpc.MaxRecvMsgSize(64<<20), grpc.MaxSendMsgSize(64<<20))
-		pb.RegisterDriverHostServer(srv, h)
+		grpchost.Register(srv, h)
 		go func() { _ = srv.Serve(lis) }()
 		cc, err := grpc.NewClient("passthrough:///drivers",
 			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
@@ -81,7 +82,7 @@ func drivers() (pb.DriverHostClient, error) {
 			hostErr = err
 			return
 		}
-		hostConn = pb.NewDriverHostClient(cc)
+		hostConn = pbgrpc.NewDriverHostClient(cc)
 	})
 	return hostConn, hostErr
 }
