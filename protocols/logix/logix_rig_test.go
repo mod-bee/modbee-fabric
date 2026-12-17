@@ -5,9 +5,10 @@
 
 // The driver against the rig's EtherNet/IP targets (edge/rig/docker-compose.yml): OpENer, an independent adapter,
 // for CIP attributes and Class 1 I/O (exclusive owner, input only, listen only by multicast), and OpENer and
-// go-ethernetip's target found by a subnet broadcast.
+// go-ethernetip's target found by a subnet broadcast; libplctag's ab_server, a Logix controller without
+// Read_Modify_Write_Tag, for a bit written with its whole integer.
 //
-//	docker compose -p modbee-edge-rig -f edge/rig/docker-compose.yml up -d eip-emu eip-opener
+//	docker compose -p modbee-edge-rig -f edge/rig/docker-compose.yml up -d eip eip-emu eip-opener
 //	go test -tags rig ./internal/logix/ -run Rig -v
 package logix
 
@@ -25,7 +26,30 @@ import (
 const (
 	rigEmu    = "172.30.77.40"
 	rigOpENer = "172.30.77.41"
+	rigAB     = "172.30.77.13"
 )
+
+// A bit of a DINT on a controller that has no Read_Modify_Write_Tag (ab_server answers it 0x08): written with the
+// whole integer, the others of its bits as they were.
+func TestRigBitWithoutReadModifyWrite(t *testing.T) {
+	c := rigDial(t, map[string]any{"host": rigAB, "path": "1,0"})
+	whole := item(1, "Counts[21]", pb.WireType_INT32, 1)
+	if e := write(t, c, whole, int64(0x0F0F)); e != "" {
+		t.Fatal(e)
+	}
+	bit := &pb.Item{ItemId: 2, Address: "Counts[21]", WireType: pb.WireType_BOOL, Count: 1, BitIndex: 4}
+	for _, step := range []struct {
+		on   bool
+		want string
+	}{{true, `[3871,true]`}, {false, `[3855,false]`}, {true, `[3871,true]`}} {
+		if e := write(t, c, bit, step.on); e != "" {
+			t.Fatal(e)
+		}
+		if got := show(read(t, c, whole, bit)); got != step.want {
+			t.Fatalf("bit 4 %v: %s, want %s", step.on, got, step.want)
+		}
+	}
+}
 
 func rigDial(t *testing.T, cfg map[string]any) drv.Conn {
 	t.Helper()

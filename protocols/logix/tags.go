@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	ethernetip "github.com/otfabric/go-ethernetip"
 	"github.com/otfabric/go-ethernetip/cip"
 	ablogix "github.com/otfabric/go-ethernetip/logix"
 
@@ -264,7 +265,34 @@ func (c *conn) writeBit(ctx context.Context, path string, n int, v any) error {
 	if n >= 8*size {
 		return refuse("%s has %d bits: no bit %d", path, 8*size, n)
 	}
-	return c.tags.WriteBit(ctx, fmt.Sprintf("%s.%d", path, n), size, on)
+	c.mu.Lock()
+	whole := c.noRMW
+	c.mu.Unlock()
+	if !whole {
+		err := c.tags.WriteBit(ctx, fmt.Sprintf("%s.%d", path, n), size, on)
+		if err == nil || !errors.Is(err, ethernetip.ErrUnsupported) {
+			return err
+		}
+		c.mu.Lock()
+		c.noRMW = true
+		c.mu.Unlock()
+	}
+	// a controller without Read_Modify_Write_Tag (service not supported): the integer read, its bit changed, and
+	// written back whole; a change the controller makes to its other bits in between is lost
+	cur, err := c.tags.Read(ctx, path, 1)
+	if err != nil {
+		return err
+	}
+	if len(cur.Data) < size {
+		return refuse("%s: %d octets read, not %d", path, len(cur.Data), size)
+	}
+	cur.Count, cur.Data = 1, cur.Data[:size]
+	if on {
+		cur.Data[n/8] |= 1 << (n % 8)
+	} else {
+		cur.Data[n/8] &^= 1 << (n % 8)
+	}
+	return c.tags.Write(ctx, path, cur)
 }
 
 // typedAll is a written value — one element, or a list of n — as the tag's CIP type carries it.

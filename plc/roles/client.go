@@ -1,0 +1,793 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package roles
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mod-bee/modbee-fabric/plc"
+	"github.com/mod-bee/modbee-fabric/sdk/pb"
+)
+
+// The client roles: the PLC reads and writes other devices (an OPC UA server, a Logix PLC, PROFINET IO devices, BACnet
+// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations) through the gateway's drivers. One role per
+// protocol node; each device under it is one connection, its points rows of the list "points": a program variable, the
+// device's address in the driver's own grammar, read, write or both, and how often it is read. Values read go into the
+// program before the next run of the node's task; a variable a write row names goes to the device when the program
+// changes it (and again when the connection comes back).
+func init() {
+	for id, typ := range map[string]string{
+		"opcua-client":        "opc-ua",
+		"opcua-pubsub":        "opc-ua-pubsub",
+		"ethernetip-scanner":  "ethernet-ip",
+		"profinet-controller": "profinet",
+		"bacnet-client":       "bacnet",
+		"canopen-master":      "canopen",
+		"s7-client":           "s7",
+		"dnp3-master":         "dnp3",
+		"iec104-client":       "iec-104",
+	} {
+		plc.Register(id, func(env plc.Env) plc.Role { return newClient(env, typ) })
+	}
+}
+
+const (
+	defaultScanMs = 1000
+	writeTimeout  = 10 * time.Second
+	reopenGap     = time.Second
+	goodQuality   = 192
+)
+
+// The settings of a device every client protocol has, beside its driver's own (which go to the driver as they are).
+var deviceKeys = map[string]bool{"scanMs": true, "connected": true}
+
+// The fields of a point row the role reads; every other field is one of the driver's point options (options_json).
+var rowKeys = map[string]bool{"variable": true, "address": true, "access": true, "scanMs": true, "bit": true, "byteOrder": true,
+	"wordOrder": true, "comment": true}
+
+type point struct {
+	id      uint32
+	v       plc.Var
+	item    *pb.Item
+	access  string // read, write, readwrite
+	scanMs  uint32
+	primed  bool // the program's value has been seen once since the configuration
+	last    any  // the device's newest good value, as put into the program (a point that reads)
+	has     bool
+	values  uint64
+	bad     uint64
+	quality uint32
+}
+
+func (p *point) reads() bool  { return p.access != "write" }
+func (p *point) writes() bool { return p.access != "read" }
+
+type device struct {
+	id, name  string
+	sig       string
+	spec      *pb.ConnectionSpec
+	points    []*point
+	connected *plc.Var
+	cancel    context.CancelFunc
+
+	state       pb.LinkState
+	reason      string
+	upSince     time.Time
+	writesOK    uint64
+	writeErrors uint64
+	lastError   string
+
+	pending map[uint32]*pb.Value // writes waiting to go
+	kick    chan struct{}
+}
+
+type client struct {
+	env plc.Env
+	typ string
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	devices map[string]*device
+	byItem  map[uint32]*point
+	byVar   map[int][]*point
+	devOf   map[uint32]*device
+	nextID  uint32
+	problem []string
+
+	subMu sync.Mutex
+	sub   pb.DriverHost_SubscribeClient
+}
+
+func newClient(env plc.Env, typ string) *client {
+	setDir(env.Home())
+	ctx, cancel := context.WithCancel(context.Background())
+	return &client{env: env, typ: typ, ctx: ctx, cancel: cancel, devices: map[string]*device{}, byItem: map[uint32]*point{},
+		byVar: map[int][]*point{}, devOf: map[uint32]*device{}}
+}
+
+// wireOf is the driver's wire type for a program variable's type.
+func wireOf(t plc.Type) pb.WireType {
+	switch t {
+	case plc.BOOL:
+		return pb.WireType_BOOL
+	case plc.SINT:
+		return pb.WireType_INT8
+	case plc.USINT, plc.BYTE:
+		return pb.WireType_UINT8
+	case plc.INT:
+		return pb.WireType_INT16
+	case plc.UINT, plc.WORD:
+		return pb.WireType_UINT16
+	case plc.DINT:
+		return pb.WireType_INT32
+	case plc.UDINT, plc.DWORD:
+		return pb.WireType_UINT32
+	case plc.LINT:
+		return pb.WireType_INT64
+	case plc.ULINT, plc.LWORD:
+		return pb.WireType_UINT64
+	case plc.REAL:
+		return pb.WireType_FLOAT32
+	case plc.LREAL:
+		return pb.WireType_FLOAT64
+	case plc.TIME:
+		return pb.WireType_INT32 // a duration in milliseconds, as devices keep one (an S7 TIME)
+	case plc.STR:
+		return pb.WireType_STRING
+	}
+	return pb.WireType_WIRE_UNSPECIFIED
+}
+
+func orderOf(s string) pb.ByteOrder {
+	switch strings.ToLower(s) {
+	case "big":
+		return pb.ByteOrder_BIG
+	case "little":
+		return pb.ByteOrder_LITTLE
+	}
+	return pb.ByteOrder_ORDER_DEFAULT
+}
+
+// build reads a device node: its connection and its points (their variables' numbers left out of its signature, so
+// that a download that only moved variables keeps the connection).
+func (c *client) build(ctx context.Context, host pb.DriverHostClient, d *plc.Node, problems *[]string) (*device, error) {
+	var set map[string]json.RawMessage
+	if len(d.Settings) > 0 && string(d.Settings) != "null" {
+		if err := json.Unmarshal(d.Settings, &set); err != nil {
+			return nil, fmt.Errorf("%s: its settings: %w", d.Name, err)
+		}
+	}
+	cfg := map[string]json.RawMessage{}
+	dev := &device{id: d.ID, name: d.Name, kick: make(chan struct{}, 1), pending: map[uint32]*pb.Value{}}
+	scan := uint32(defaultScanMs)
+	for k, v := range set {
+		switch k {
+		case "scanMs":
+			var n uint32
+			if json.Unmarshal(v, &n) == nil && n > 0 {
+				scan = n
+			}
+		case "connected":
+			var x plc.Var
+			if string(v) != "null" && json.Unmarshal(v, &x) == nil && x.Name != "" {
+				dev.connected = &x
+			}
+		default:
+			if !deviceKeys[k] {
+				cfg[k] = v
+			}
+		}
+	}
+	cj, _ := json.Marshal(cfg)
+	dev.spec = &pb.ConnectionSpec{ConnectionId: d.ID, Type: c.typ, ConfigJson: string(cj)}
+	var rows []map[string]json.RawMessage
+	if err := d.Rows("points", &rows); err != nil {
+		return nil, err
+	}
+	sig := []any{c.typ, string(cj)}
+	for i, r := range rows {
+		var v plc.Var
+		if raw, ok := r["variable"]; !ok || string(raw) == "null" || json.Unmarshal(raw, &v) != nil || v.Name == "" {
+			continue // a row without a variable the build knows: the IDE says so
+		}
+		var addr, access, bo, wo string
+		_ = json.Unmarshal(r["address"], &addr)
+		_ = json.Unmarshal(r["access"], &access)
+		_ = json.Unmarshal(r["byteOrder"], &bo)
+		_ = json.Unmarshal(r["wordOrder"], &wo)
+		if access == "" {
+			access = "read"
+		}
+		p := &point{v: v, access: access, scanMs: scan}
+		var ms uint32
+		if json.Unmarshal(r["scanMs"], &ms) == nil && ms > 0 {
+			p.scanMs = ms
+		}
+		bit := int32(-1)
+		var b int32
+		if raw, ok := r["bit"]; ok && json.Unmarshal(raw, &b) == nil && b >= 0 {
+			bit = b
+		}
+		opts := map[string]json.RawMessage{}
+		for k, x := range r {
+			if !rowKeys[k] {
+				opts[k] = x
+			}
+		}
+		oj := ""
+		if len(opts) > 0 {
+			b, _ := json.Marshal(opts)
+			oj = string(b)
+		}
+		wt := wireOf(v.Type)
+		if wt == pb.WireType_WIRE_UNSPECIFIED {
+			*problems = append(*problems, fmt.Sprintf("%s row %d: %s is a %s, which no device point is", d.Name, i+1, v.Name, v.Type))
+			continue
+		}
+		p.item = &pb.Item{Address: strings.TrimSpace(addr), WireType: wt, ByteOrder: orderOf(bo), WordOrder: orderOf(wo), BitIndex: bit,
+			StringLength: uint32(v.Length), Count: 1, OptionsJson: oj}
+		// the driver's own check of the address, as the gateway makes it before a tag is saved
+		vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		res, err := host.ValidateAddress(vctx, &pb.AddressCheck{Type: c.typ, Address: p.item.Address, WireType: wt, Count: 1, BitIndex: bit,
+			StringLength: p.item.StringLength, OptionsJson: oj})
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		if !res.GetOk() {
+			*problems = append(*problems, fmt.Sprintf("%s row %d (%s): address %q: %s", d.Name, i+1, v.Name, addr, res.GetError()))
+			continue
+		}
+		if n := res.GetNormalized(); n != "" {
+			p.item.Address = n
+		}
+		dev.points = append(dev.points, p)
+		sig = append(sig, p.item.Address, p.item.WireType, p.item.ByteOrder, p.item.WordOrder, p.item.BitIndex, p.item.StringLength,
+			p.item.OptionsJson, p.access, p.scanMs)
+	}
+	b, _ := json.Marshal(sig)
+	dev.sig = string(b)
+	return dev, nil
+}
+
+func (c *client) Apply(ctx context.Context, n *plc.Node) error {
+	host, err := drivers()
+	if err != nil {
+		return fmt.Errorf("the drivers: %w", err)
+	}
+	var problems []string
+	next := map[string]*device{}
+	var order []string
+	for _, d := range n.Children {
+		if d.Kind != "device" {
+			continue
+		}
+		dev, err := c.build(ctx, host, d, &problems)
+		if err != nil {
+			problems = append(problems, err.Error())
+			continue
+		}
+		next[d.ID] = dev
+		order = append(order, d.ID)
+	}
+	if err := c.stream(host); err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	var gone []*device
+	for id, old := range c.devices {
+		if nd := next[id]; nd == nil || nd.sig != old.sig {
+			gone = append(gone, old)
+			delete(c.devices, id)
+		}
+	}
+	for _, old := range gone {
+		c.forget(old)
+	}
+	var fresh, kept []*device
+	for _, id := range order {
+		nd := next[id]
+		if old := c.devices[id]; old != nil {
+			// the same connection and points: the variables they name may have new numbers
+			for i, p := range old.points {
+				p.v = nd.points[i].v
+				p.primed = false
+			}
+			old.name, old.connected = nd.name, nd.connected
+			kept = append(kept, old)
+			continue
+		}
+		for _, p := range nd.points {
+			c.nextID++
+			p.id = c.nextID
+			p.item.ItemId = p.id
+			c.byItem[p.id] = p
+			c.devOf[p.id] = nd
+		}
+		c.devices[id] = nd
+		fresh = append(fresh, nd)
+	}
+	c.byVar = map[int][]*point{}
+	for _, d := range c.devices {
+		for _, p := range d.points {
+			c.byVar[p.v.V] = append(c.byVar[p.v.V], p)
+		}
+	}
+	c.problem = problems
+	c.mu.Unlock()
+
+	for _, old := range gone {
+		c.closeDevice(host, old)
+	}
+	for _, d := range fresh {
+		c.openDevice(host, d)
+	}
+	// a kept device's inputs go to their variables again: the numbers may be new, a cold start set them to their start
+	// values, and the driver sends only what changes
+	for _, d := range kept {
+		c.restore(d)
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// forget takes a device's points out of the maps (c.mu held).
+func (c *client) forget(d *device) {
+	for _, p := range d.points {
+		delete(c.byItem, p.id)
+		delete(c.devOf, p.id)
+	}
+}
+
+// stream is the role's one Subscribe stream to the driver host: every device's scan classes and points go on it, the
+// values that changed come back on it.
+func (c *client) stream(host pb.DriverHostClient) error {
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	if c.sub != nil {
+		return nil
+	}
+	s, err := host.Subscribe(c.ctx)
+	if err != nil {
+		return fmt.Errorf("the drivers' subscriptions: %w", err)
+	}
+	c.sub = s
+	go c.receive(host, s)
+	return nil
+}
+
+func (c *client) receive(host pb.DriverHostClient, s pb.DriverHost_SubscribeClient) {
+	for {
+		b, err := s.Recv()
+		if err != nil {
+			if c.ctx.Err() != nil {
+				return
+			}
+			c.env.Logf("the drivers' subscriptions ended (%v): set up again", err)
+			c.subMu.Lock()
+			c.sub = nil
+			c.subMu.Unlock()
+			time.Sleep(reopenGap)
+			if c.stream(host) == nil {
+				c.mu.Lock()
+				devs := make([]*device, 0, len(c.devices))
+				for _, d := range c.devices {
+					devs = append(devs, d)
+				}
+				c.mu.Unlock()
+				for _, d := range devs {
+					c.subscribe(d, nil)
+				}
+			}
+			return
+		}
+		c.values(b.GetValues())
+	}
+}
+
+// values puts what the driver read into the program.
+func (c *client) values(vals []*pb.Value) {
+	type w struct {
+		v   int
+		val any
+	}
+	var out []w
+	c.mu.Lock()
+	for _, v := range vals {
+		p := c.byItem[v.GetItemId()]
+		if p == nil {
+			continue
+		}
+		p.quality = v.GetQuality()
+		if v.GetQuality() != goodQuality || v.GetV() == nil {
+			p.bad++
+			continue
+		}
+		p.values++
+		p.last, p.has = fromPB(v), true
+		out = append(out, w{p.v.V, p.last})
+	}
+	c.mu.Unlock()
+	for _, x := range out {
+		if err := c.env.Write(x.v, x.val); err != nil {
+			c.env.Logf("%v", err)
+		}
+	}
+}
+
+// subscribe tells the driver host a device's scan classes and points to read (and which of its old points to drop).
+func (c *client) subscribe(d *device, remove []uint32) {
+	ctl := &pb.SubscriptionCtl{ConnectionId: d.id, Remove: remove}
+	classes := map[uint32]bool{}
+	for _, p := range d.points {
+		if !p.reads() {
+			continue
+		}
+		name := fmt.Sprintf("%dms", p.scanMs)
+		if !classes[p.scanMs] {
+			classes[p.scanMs] = true
+			ctl.ScanClasses = append(ctl.ScanClasses, &pb.ScanClass{Name: name, PeriodMs: p.scanMs})
+		}
+		ctl.Add = append(ctl.Add, &pb.SubscriptionCtl_Assign{Item: p.item, ScanClass: name})
+	}
+	if len(ctl.ScanClasses) == 0 && len(remove) == 0 {
+		return
+	}
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	if c.sub != nil {
+		if err := c.sub.Send(ctl); err != nil {
+			c.env.Logf("%s: %v", d.name, err)
+		}
+	}
+}
+
+func (c *client) openDevice(host pb.DriverHostClient, d *device) {
+	ctx, cancel := context.WithCancel(c.ctx)
+	d.cancel = cancel
+	c.subscribe(d, nil)
+	go c.hold(ctx, host, d)
+	go c.writer(ctx, host, d)
+}
+
+func (c *client) closeDevice(host pb.DriverHostClient, d *device) {
+	var ids []uint32
+	for _, p := range d.points {
+		ids = append(ids, p.id)
+	}
+	c.subMu.Lock()
+	if c.sub != nil && len(ids) > 0 {
+		_ = c.sub.Send(&pb.SubscriptionCtl{ConnectionId: d.id, ScanClasses: []*pb.ScanClass{{Name: "off", PeriodMs: 0}}, Remove: ids})
+	}
+	c.subMu.Unlock()
+	if d.cancel != nil {
+		d.cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = host.Close(ctx, &pb.ConnectionRef{ConnectionId: d.id})
+	c.setConnected(d, false)
+}
+
+// hold keeps a device's connection open (the driver host dials and redials it) and follows its state.
+func (c *client) hold(ctx context.Context, host pb.DriverHostClient, d *device) {
+	for ctx.Err() == nil {
+		s, err := host.Open(ctx, d.spec)
+		if err == nil {
+			for {
+				ev, err := s.Recv()
+				if err != nil {
+					break
+				}
+				c.mu.Lock()
+				was := d.state
+				d.state, d.reason = ev.GetState(), ev.GetReason()
+				if d.state == pb.LinkState_UP && was != pb.LinkState_UP {
+					d.upSince = time.Now()
+				}
+				c.mu.Unlock()
+				up := ev.GetState() == pb.LinkState_UP
+				c.setConnected(d, up)
+				if up && was != pb.LinkState_UP {
+					c.env.Logf("%s: connected", d.name)
+					c.resend(d)
+				} else if !up && was == pb.LinkState_UP {
+					c.env.Logf("%s: %s (%s)", d.name, strings.ToLower(ev.GetState().String()), ev.GetReason())
+				}
+			}
+		} else {
+			c.mu.Lock()
+			d.state, d.reason = pb.LinkState_DOWN, err.Error()
+			c.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(reopenGap):
+		}
+	}
+}
+
+// restore puts a device's inputs into the program again: the connection's state, and the newest value of each point
+// that only reads.
+func (c *client) restore(d *device) {
+	type w struct {
+		v   int
+		val any
+	}
+	var out []w
+	c.mu.Lock()
+	if d.connected != nil {
+		out = append(out, w{d.connected.V, d.state == pb.LinkState_UP})
+	}
+	for _, p := range d.points {
+		if p.access == "read" && p.has {
+			out = append(out, w{p.v.V, p.last})
+		}
+	}
+	c.mu.Unlock()
+	for _, x := range out {
+		_ = c.env.Write(x.v, x.val)
+	}
+}
+
+func (c *client) setConnected(d *device, up bool) {
+	c.mu.Lock()
+	v := d.connected
+	c.mu.Unlock()
+	if v != nil {
+		_ = c.env.Write(v.V, up)
+	}
+}
+
+// resend queues the program's values of a device's write points again (the connection came back).
+func (c *client) resend(d *device) {
+	c.mu.Lock()
+	var ps []*point
+	for _, p := range d.points {
+		if p.access == "write" {
+			ps = append(ps, p)
+		}
+	}
+	c.mu.Unlock()
+	for _, p := range ps {
+		if v, ok := c.env.Value(p.v.V); ok {
+			c.queue(d, p, v)
+		}
+	}
+}
+
+func (c *client) queue(d *device, p *point, v any) {
+	pv := toPB(v)
+	if pv == nil {
+		return
+	}
+	pv.ItemId = p.id
+	c.mu.Lock()
+	d.pending[p.id] = pv
+	c.mu.Unlock()
+	select {
+	case d.kick <- struct{}{}:
+	default:
+	}
+}
+
+// writer sends a device's queued writes, the newest value of each point, while it is connected.
+func (c *client) writer(ctx context.Context, host pb.DriverHostClient, d *device) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.kick:
+		}
+		c.mu.Lock()
+		if d.state != pb.LinkState_UP || len(d.pending) == 0 {
+			c.mu.Unlock()
+			continue // kept until it is (resend kicks again)
+		}
+		batch := &pb.WriteBatch{ConnectionId: d.id, TimeoutMs: uint32(writeTimeout / time.Millisecond)}
+		for id, v := range d.pending {
+			if p := c.byItem[id]; p != nil {
+				batch.Items = append(batch.Items, &pb.WriteItem{Item: p.item, Value: v})
+			}
+		}
+		d.pending = map[uint32]*pb.Value{}
+		c.mu.Unlock()
+		sort.Slice(batch.Items, func(i, j int) bool { return batch.Items[i].Item.ItemId < batch.Items[j].Item.ItemId })
+		wctx, cancel := context.WithTimeout(ctx, writeTimeout+2*time.Second)
+		res, err := host.Write(wctx, batch)
+		cancel()
+		c.mu.Lock()
+		if err != nil {
+			d.writeErrors += uint64(len(batch.Items))
+			d.lastError = err.Error()
+		} else {
+			for _, st := range res.GetItems() {
+				if st.GetOk() {
+					d.writesOK++
+				} else {
+					d.writeErrors++
+					d.lastError = st.GetError()
+				}
+			}
+		}
+		c.mu.Unlock()
+		if err != nil {
+			c.env.Logf("%s: write: %v", d.name, err)
+		}
+	}
+}
+
+func (c *client) Changed(vals []plc.Value) {
+	type job struct {
+		d *device
+		p *point
+		v any
+	}
+	var jobs []job
+	type in struct {
+		v   int
+		val any
+	}
+	var inputs []in
+	c.mu.Lock()
+	for _, v := range vals {
+		// an input the program's copy of which changed (a cold start, the program writing it): the device's value
+		// again, as an input image is refreshed. Not a variable a point writes: there it is the program's to set.
+		if !v.Echo {
+			if x, ok := c.input(v.Var); ok {
+				inputs = append(inputs, in{v.Var, x})
+			}
+		}
+		for _, p := range c.byVar[v.Var] {
+			if !p.writes() {
+				continue
+			}
+			first := !p.primed
+			p.primed = true
+			// a read-and-write point's first value is the program's start value, not a change: the device keeps its own
+			if v.Echo || (first && p.access == "readwrite") {
+				continue
+			}
+			jobs = append(jobs, job{c.devOf[p.id], p, v.Value})
+		}
+	}
+	c.mu.Unlock()
+	for _, x := range inputs {
+		_ = c.env.Write(x.v, x.val)
+	}
+	for _, j := range jobs {
+		if j.d != nil {
+			c.queue(j.d, j.p, j.v)
+		}
+	}
+}
+
+// input is the device's value of a variable that is only an input (a point that reads, a connection's state), if it
+// has one (c.mu held).
+func (c *client) input(v int) (any, bool) {
+	var val any
+	has := false
+	for _, p := range c.byVar[v] {
+		if p.writes() {
+			return nil, false
+		}
+		if p.has {
+			val, has = p.last, true
+		}
+	}
+	for _, d := range c.devices {
+		if d.connected != nil && d.connected.V == v {
+			if len(c.byVar[v]) > 0 {
+				return nil, false // a connection's state and a point in one variable: neither is restored
+			}
+			return d.state == pb.LinkState_UP, true
+		}
+	}
+	return val, has
+}
+
+func (c *client) Status() any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	type dev struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		State       string `json:"state"`
+		Reason      string `json:"reason,omitempty"`
+		Points      int    `json:"points"`
+		Values      uint64 `json:"values"`
+		Bad         uint64 `json:"bad"`
+		Writes      uint64 `json:"writes"`
+		WriteErrors uint64 `json:"writeErrors"`
+		LastError   string `json:"lastError,omitempty"`
+	}
+	out := struct {
+		Driver   string   `json:"driver"`
+		Devices  []dev    `json:"devices"`
+		Problems []string `json:"problems,omitempty"`
+	}{Driver: c.typ, Devices: []dev{}, Problems: c.problem}
+	for _, d := range c.devices {
+		x := dev{ID: d.id, Name: d.name, State: strings.ToLower(d.state.String()), Reason: d.reason, Points: len(d.points),
+			Writes: d.writesOK, WriteErrors: d.writeErrors, LastError: d.lastError}
+		for _, p := range d.points {
+			x.Values += p.values
+			x.Bad += p.bad
+		}
+		out.Devices = append(out.Devices, x)
+	}
+	sort.Slice(out.Devices, func(i, j int) bool { return out.Devices[i].Name < out.Devices[j].Name })
+	return out
+}
+
+func (c *client) Close() {
+	host, _ := drivers()
+	c.mu.Lock()
+	devs := make([]*device, 0, len(c.devices))
+	for _, d := range c.devices {
+		devs = append(devs, d)
+	}
+	c.devices = map[string]*device{}
+	c.mu.Unlock()
+	if host != nil {
+		var wg sync.WaitGroup
+		for _, d := range devs {
+			wg.Add(1)
+			go func(d *device) { defer wg.Done(); c.closeDevice(host, d) }(d)
+		}
+		wg.Wait()
+	}
+	c.cancel()
+}
+
+// fromPB is a driver's value as a Go value plc.Encode takes.
+func fromPB(v *pb.Value) any {
+	switch x := v.GetV().(type) {
+	case *pb.Value_B:
+		return x.B
+	case *pb.Value_I:
+		return x.I
+	case *pb.Value_U:
+		return x.U
+	case *pb.Value_D:
+		return x.D
+	case *pb.Value_S:
+		return x.S
+	case *pb.Value_Raw:
+		return string(x.Raw)
+	case *pb.Value_Json:
+		return x.Json
+	}
+	return nil
+}
+
+// toPB is a program's value (plc.Decode's types) as a driver's value.
+func toPB(v any) *pb.Value {
+	switch x := v.(type) {
+	case bool:
+		return &pb.Value{V: &pb.Value_B{B: x}}
+	case int64:
+		return &pb.Value{V: &pb.Value_I{I: x}}
+	case uint64:
+		return &pb.Value{V: &pb.Value_U{U: x}}
+	case float64:
+		return &pb.Value{V: &pb.Value_D{D: x}}
+	case time.Duration:
+		return &pb.Value{V: &pb.Value_I{I: x.Milliseconds()}}
+	case string:
+		return &pb.Value{V: &pb.Value_S{S: x}}
+	}
+	return nil
+}

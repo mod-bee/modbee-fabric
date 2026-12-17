@@ -161,7 +161,7 @@ func (p *Protocol) enroll(ctx context.Context, c *Config, family, base string) (
 	if c.GDSUsername != "" {
 		tok, auth = ua.UserTokenTypeUserName, opcua.AuthUsername(c.GDSUsername, c.GDSPassword)
 	}
-	cl, err := opcua.NewClient(c.GDSEndpointURL, opcua.ApplicationURI(appURI), opcua.ApplicationName("ModBee Gateway"),
+	cl, err := opcua.NewClient(c.GDSEndpointURL, opcua.ApplicationURI(appURI), opcua.ApplicationName(appName),
 		opcua.Certificate(der), opcua.PrivateKeySigner(key), auth, opcua.SecurityFromEndpoint(ep, tok),
 		opcua.TrustedCertificates(gdsCert), opcua.AutoReconnect(false))
 	if err != nil {
@@ -233,7 +233,7 @@ func (p *Protocol) request(ctx context.Context, pc *gds.PullClient, family strin
 	if len(found) > 0 {
 		appID = found[0].ApplicationID
 	} else if appID, err = pc.RegisterApplication(ctx, &gds.ApplicationRecord{ApplicationURI: appURI, ApplicationType: ua.ApplicationTypeClient,
-		ApplicationNames: []*ua.LocalizedText{ua.NewLocalizedText("ModBee Gateway")}, ProductURI: "urn:modbee:edge-gateway"}); err != nil {
+		ApplicationNames: []*ua.LocalizedText{ua.NewLocalizedText(appName)}, ProductURI: productURI}); err != nil {
 		return nil, fmt.Errorf("registering the gateway: %w", err)
 	}
 	nk, err := newKeyFor(family)
@@ -241,7 +241,7 @@ func (p *Protocol) request(ctx context.Context, pc *gds.PullClient, family strin
 		return nil, err
 	}
 	host, _ := os.Hostname()
-	csr, err := gds.NewCertificateRequest(nk, appURI, "CN=ModBee Gateway "+host+",O=ModBee", []string{host})
+	csr, err := gds.NewCertificateRequest(nk, appURI, "CN="+appName+" "+host+",O=ModBee", []string{host})
 	if err != nil {
 		return nil, err
 	}

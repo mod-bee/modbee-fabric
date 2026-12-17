@@ -198,7 +198,7 @@ var eccSignLegacy = map[string]bool{"ECC_nistP256": true, "ECC_nistP384": true, 
 func (p *Protocol) dial(ctx context.Context, c *Config, policy, mode, profile string, timeout time.Duration, reach []opcua.Option) (*conn, error) {
 	opts := append([]opcua.Option{
 		opcua.ApplicationURI(appURI),
-		opcua.ApplicationName("ModBee Gateway"),
+		opcua.ApplicationName(appName),
 		opcua.RequestTimeout(timeout),
 		opcua.SecurityPolicy(ua.SecurityPolicyURIPrefix + policy),
 		opcua.SecurityModeString(mode),

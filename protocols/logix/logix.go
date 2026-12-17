@@ -255,6 +255,7 @@ type conn struct {
 	// a bit belongs to, and the tag lists by scope ("" for the controller's, "Program:Main" for a program's).
 	boolArrays map[string]bool
 	intSizes   map[string]int
+	noRMW      bool // the controller has no Read_Modify_Write_Tag: a bit is written with its whole integer
 	lists      map[string][]ablogix.Tag
 	lastReset  int64
 }

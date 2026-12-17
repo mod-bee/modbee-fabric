@@ -30,7 +30,20 @@ import (
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
-const appURI = "urn:modbee:edge-gateway"
+// The application the client is to servers: its name, URI and product URI, in its certificates, its sessions and its
+// GDS registration. The gateway's by default; a program that is another ModBee product (the PLC's protocol program)
+// sets its own with SetApplication before the first connection.
+var (
+	appName    = "ModBee Gateway"
+	appURI     = "urn:modbee:edge-gateway"
+	productURI = "urn:modbee:edge-gateway"
+)
+
+// SetApplication names the client as servers see it: name ("ModBee PLC"), its application URI and product URI. Call
+// it before the first connection; certificates already made in the PKI folder keep the URI they were made with.
+func SetApplication(name, uri, product string) {
+	appName, appURI, productURI = name, uri, product
+}
 
 // readChunk: nodes per Read (the servers we know take at least this; the catalog's maxNodesPerRead).
 const readChunk = 1000

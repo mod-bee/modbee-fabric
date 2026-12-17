@@ -50,6 +50,8 @@ type Env interface {
 	Logf(format string, a ...any)
 	// Dir is a folder of the node's own that stays across starts ("" when the runtime gave none).
 	Dir() string
+	// Home is the program's folder, shared by every node ("" when the runtime gave none).
+	Home() string
 	// File writes a file the IDE can read from the controller (MODULE_FILE fabric/<name>).
 	File(name string, data []byte) error
 }

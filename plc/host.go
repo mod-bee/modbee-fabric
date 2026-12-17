@@ -456,6 +456,7 @@ func (e *env) Logf(format string, a ...any) {
 	_, name := e.who()
 	e.h.Logf(name+": "+format, a...)
 }
+func (e *env) Home() string { return e.h.Dir }
 func (e *env) Dir() string {
 	if e.h.Dir == "" {
 		return ""

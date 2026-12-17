@@ -61,7 +61,7 @@ func ApplicationCertificate(dir, name, uri string) ([]byte, *rsa.PrivateKey, err
 	host, _ := os.Hostname()
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(time.Now().UnixNano()),
-		Subject:               pkix.Name{CommonName: "ModBee Gateway " + host, Organization: []string{"ModBee"}},
+		Subject:               pkix.Name{CommonName: appName + " " + host, Organization: []string{"ModBee"}},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().AddDate(10, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageDataEncipherment | x509.KeyUsageContentCommitment | x509.KeyUsageCertSign,
