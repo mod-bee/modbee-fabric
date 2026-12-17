@@ -73,7 +73,14 @@ type Point struct {
 	Writable bool `json:"writable"`
 	// Transmit: a change of the tag's value is sent as a group write (the T flag); otherwise it is only answered.
 	Transmit bool `json:"transmit"`
+	// Read: a group read is answered with the tag's value (the R flag); nil: answered, false: left to another device.
+	Read *bool `json:"read,omitempty"`
+	// Update: another device's group response reaches the tag through core's write path, as a write does (the U flag).
+	Update bool `json:"update,omitempty"`
 }
+
+// answers is whether the row answers a group read (the R flag; on unless set off).
+func (p Point) answers() bool { return p.Read == nil || *p.Read }
 
 // Security settings.
 const (

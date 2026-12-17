@@ -280,3 +280,39 @@ func TestConfig_Problems(t *testing.T) {
 		t.Fatalf("routing key alone: %v %+v", err, c)
 	}
 }
+
+func TestServer_ReadAndUpdateFlags(t *testing.T) {
+	off := false
+	cfg := baseConfig()
+	cfg.Points = []Point{
+		{TagID: "t1", Path: "Room/temp", DataType: "float", Address: "1/2/3:DPT_Value_Temp", Read: &off},
+		{TagID: "t2", Path: "Room/setpoint", DataType: "float", Address: "1/2/7:DPT_Value_Temp", Update: true},
+		{TagID: "t3", Path: "Room/count", DataType: "int", Address: "1/2/5:DPT_Value_2_Ucount"},
+	}
+	_, w, addr := start(t, cfg)
+	c := dial(t, addr)
+	// No R flag: the read is left unanswered.
+	ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
+	defer cancel()
+	if r, err := c.GroupRead(ctx, knx.MustParseGroupAddress("1/2/3"), client.WithDPT("9.001")); err == nil {
+		t.Fatalf("a row without the read flag answered %+v", r)
+	}
+	// The U flag: a response goes through core and the group object takes it.
+	rctx, rcancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer rcancel()
+	if err := c.GroupRespond(rctx, knx.MustParseGroupAddress("1/2/7"), 22.0, client.WithDPT("9.001")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.GroupRespond(rctx, knx.MustParseGroupAddress("1/2/5"), 3, client.WithDPT("7.001")); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.taken(); len(got) != 1 || got[0].tag != "t2" || got[0].value != 22.0 {
+		t.Fatalf("writes %+v", got)
+	}
+	if v, err := read(t, c, "1/2/7", "9.001"); err != nil || v != 22.0 {
+		t.Fatalf("updated %v %v", v, err)
+	}
+	if v, err := read(t, c, "1/2/5", "7.001"); err != nil || v != uint64(7) {
+		t.Fatalf("a row without the update flag took a response: %v %v", v, err)
+	}
+}

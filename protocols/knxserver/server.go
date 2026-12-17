@@ -185,7 +185,7 @@ func (s *Server) mapLocked() {
 	keep := map[knx.GroupAddress]*served{}
 	for _, o := range s.cfg.objects {
 		g := o.srv.Group()
-		if old, ok := s.byGroup[g]; ok && old.obj.pt == o.pt {
+		if old, ok := s.byGroup[g]; ok && samePoint(old.obj.pt, o.pt) {
 			old.obj = o
 			keep[g] = old
 		}
@@ -206,12 +206,18 @@ func (s *Server) mapLocked() {
 		if s.byGroup[g] != nil {
 			continue
 		}
-		flags := "CR"
+		flags := "C"
+		if o.pt.answers() {
+			flags += "R"
+		}
 		if o.pt.Writable {
 			flags += "W"
 		}
 		if o.pt.Transmit {
 			flags += "T"
+		}
+		if o.pt.Update {
+			flags += "U"
 		}
 		gobj, err := device.NewGroupObject(o.pt.Path, o.srv.Type().ID.String(), flags, g.String())
 		if err != nil {
@@ -226,6 +232,12 @@ func (s *Server) mapLocked() {
 		}
 		s.dev.Add(gobj)
 	}
+}
+
+// samePoint is whether two rows make the same group object.
+func samePoint(a, b Point) bool {
+	return a.TagID == b.TagID && a.Path == b.Path && a.DataType == b.DataType && a.Address == b.Address &&
+		a.Writable == b.Writable && a.Transmit == b.Transmit && a.answers() == b.answers() && a.Update == b.Update
 }
 
 // SetValues takes core's live values: each mapped tag's group object holds its value, and a change of one that
@@ -301,8 +313,8 @@ func clientOf(req server.TelegramRequest) string {
 }
 
 // authorizeTelegram decides each telegram a client or a router sends: a read of a mapped group whose value is not good
-// is refused; a write of a mapped group goes through core first and is refused when the row is not writable, the value
-// does not fit the datapoint type, or core refuses it. Everything else passes.
+// is refused; a write of a mapped group (and a response, where the row updates) goes through core first and is refused
+// when the row is not writable, the value does not fit the datapoint type, or core refuses it. Everything else passes.
 func (s *Server) authorizeTelegram(ctx context.Context, req server.TelegramRequest) error {
 	conn := fmt.Sprintf("%d", req.Conn)
 	if req.Origin == server.FromRouting {
@@ -331,8 +343,11 @@ func (s *Server) authorizeTelegram(ctx context.Context, req server.TelegramReque
 			s.st.Exception()
 			return fmt.Errorf("%s: the value is not good", sv.obj.pt.Path)
 		}
-	case apdu.GroupValueWriteService:
-		if !sv.obj.pt.Writable {
+	case apdu.GroupValueWriteService, apdu.GroupValueResponseService:
+		if svc == apdu.GroupValueResponseService && !sv.obj.pt.Update {
+			return nil // not taken: the group object has no U flag
+		}
+		if svc == apdu.GroupValueWriteService && !sv.obj.pt.Writable {
 			s.st.Exception()
 			return fmt.Errorf("%s is not written by a client", sv.obj.pt.Path)
 		}
