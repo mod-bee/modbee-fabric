@@ -22,7 +22,14 @@ type plusOne struct {
 	in, out int
 	applied int
 	echoes  int
+	resets  int
 	closed  bool
+}
+
+func (p *plusOne) Reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.resets++
 }
 
 func (p *plusOne) Apply(_ context.Context, n *Node) error {
@@ -117,6 +124,25 @@ func (r *runtimeSide) next(kind byte) []byte {
 	}
 }
 
+// writesWithin counts the Writes frames that come within d.
+func (r *runtimeSide) writesWithin(d time.Duration) int {
+	n := 0
+	deadline := time.After(d)
+	for {
+		select {
+		case f, ok := <-r.frames:
+			if !ok {
+				return n
+			}
+			if f.kind == KindWrites {
+				n++
+			}
+		case <-deadline:
+			return n
+		}
+	}
+}
+
 const testConfig = `{"nodes":[
  {"id":"n1","name":"Plus","type":"test-plus-one","kind":"protocol","iface":"eth0","task":0,
   "settings":{"in":{"v":0,"name":"Main.a","type":"DINT","addr":0},"out":{"v":1,"name":"Main.b","type":"DINT","addr":4}},
@@ -185,6 +211,26 @@ func TestHost(t *testing.T) {
 	rt.send(KindValues, EncodeValues([]Raw{{V: 1, Data: ws[0].Data}}))
 	waitFor(t, func() bool { p := made[0]; p.mu.Lock(); defer p.mu.Unlock(); return p.echoes == 1 })
 
+	// the runtime's whole copy again (the same bytes): no change for the role
+	rt.send(KindValues, EncodeValues([]Raw{{V: 0, Data: v41}, {V: 1, Data: ws[0].Data}}))
+	time.Sleep(50 * time.Millisecond)
+	if n := func() int { p := made[0]; p.mu.Lock(); defer p.mu.Unlock(); return p.echoes }(); n != 1 {
+		t.Fatalf("a copy sent again was taken for changes (%d echoes)", n)
+	}
+	if extra := rt.writesWithin(100 * time.Millisecond); extra != 0 {
+		t.Fatalf("a copy sent again was written on (%d writes)", extra)
+	}
+
+	// a cold start: the role is told, and what this program wrote is forgotten (42 again is no echo now)
+	rt.send(KindReset, []byte{1}) // another task's: not this node's
+	rt.send(KindReset, []byte{0})
+	waitFor(t, func() bool { p := made[0]; p.mu.Lock(); defer p.mu.Unlock(); return p.resets == 1 })
+	rt.send(KindValues, EncodeValues([]Raw{{V: 1, Data: ws[0].Data}}))
+	time.Sleep(50 * time.Millisecond)
+	if p := made[0]; func() int { p.mu.Lock(); defer p.mu.Unlock(); return p.echoes }() != 1 {
+		t.Fatal("after a cold start, the value written before counted as an echo")
+	}
+
 	// an action makes a file the runtime reads
 	rt.send(KindAction, []byte(`{"id":7,"action":"n1/file"}`))
 	var ad struct {
@@ -204,10 +250,17 @@ func TestHost(t *testing.T) {
 	}
 
 	// the same configuration again: the role keeps running untouched
+	rt.send(KindValues, EncodeValues([]Raw{{V: 0, Data: v41}}))
+	rt.next(KindWrites)
 	rt.send(KindConfig, []byte(testConfig))
 	rt.next(KindStatus)
 	if len(made) != 1 || made[0].applied != 1 {
 		t.Fatalf("made %d roles, applied %d", len(made), made[0].applied)
+	}
+	// the same configuration again, and the runtime's whole copy after it: nothing changed, nothing is written
+	rt.send(KindValues, EncodeValues([]Raw{{V: 0, Data: v41}}))
+	if n := rt.writesWithin(100 * time.Millisecond); n != 0 {
+		t.Fatalf("the copy after the same configuration was taken for a change (%d writes)", n)
 	}
 	// renumbered: applied again, same role
 	rt.send(KindConfig, []byte(strings.ReplaceAll(strings.ReplaceAll(testConfig, `"v":0`, `"v":5`), `"v":1`, `"v":0`)))

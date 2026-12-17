@@ -336,7 +336,7 @@ func (c *client) Apply(ctx context.Context, n *plc.Node) error {
 	// a kept device's inputs go to their variables again: the numbers may be new, a cold start set them to their start
 	// values, and the driver sends only what changes
 	for _, d := range kept {
-		c.restore(d)
+		c.restore(d, false)
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
@@ -405,22 +405,33 @@ func (c *client) values(vals []*pb.Value) {
 		val any
 	}
 	var out []w
+	var notes []string
 	c.mu.Lock()
 	for _, v := range vals {
 		p := c.byItem[v.GetItemId()]
 		if p == nil {
 			continue
 		}
+		was := p.quality
 		p.quality = v.GetQuality()
 		if v.GetQuality() != goodQuality || v.GetV() == nil {
 			p.bad++
+			if was != v.GetQuality() {
+				notes = append(notes, fmt.Sprintf("%s: %s (%s): %s", c.devOf[p.id].name, p.v.Name, p.item.GetAddress(), qualityText(v.GetQuality())))
+			}
 			continue
+		}
+		if was != goodQuality && was != 0 {
+			notes = append(notes, fmt.Sprintf("%s: %s (%s): good again", c.devOf[p.id].name, p.v.Name, p.item.GetAddress()))
 		}
 		p.values++
 		p.last, p.has = fromPB(v), true
 		out = append(out, w{p.v.V, p.last})
 	}
 	c.mu.Unlock()
+	for _, n := range notes {
+		c.env.Logf("%s", n)
+	}
 	for _, x := range out {
 		if err := c.env.Write(x.v, x.val); err != nil {
 			c.env.Logf("%v", err)
@@ -520,9 +531,26 @@ func (c *client) hold(ctx context.Context, host pb.DriverHostClient, d *device) 
 	}
 }
 
+// Reset: the program's cold start. Each point's next value from the program is its start value, a read-and-write
+// point's not to be written; the devices' values go into the program again (the driver sends only what changes).
+func (c *client) Reset() {
+	c.mu.Lock()
+	var ds []*device
+	for _, d := range c.devices {
+		for _, p := range d.points {
+			p.primed = false
+		}
+		ds = append(ds, d)
+	}
+	c.mu.Unlock()
+	for _, d := range ds {
+		c.restore(d, true)
+	}
+}
+
 // restore puts a device's inputs into the program again: the connection's state, and the newest value of each point
-// that only reads.
-func (c *client) restore(d *device) {
+// that only reads (both: and of each that reads and writes).
+func (c *client) restore(d *device, both bool) {
 	type w struct {
 		v   int
 		val any
@@ -533,7 +561,7 @@ func (c *client) restore(d *device) {
 		out = append(out, w{d.connected.V, d.state == pb.LinkState_UP})
 	}
 	for _, p := range d.points {
-		if p.access == "read" && p.has {
+		if (p.access == "read" || both && p.access == "readwrite") && p.has {
 			out = append(out, w{p.v.V, p.last})
 		}
 	}
@@ -790,4 +818,19 @@ func toPB(v any) *pb.Value {
 		return &pb.Value{V: &pb.Value_S{S: x}}
 	}
 	return nil
+}
+
+// qualityText is the platform's OPC quality (driver.proto's Value.quality) in words.
+func qualityText(q uint32) string {
+	switch q {
+	case 257:
+		return "last known value"
+	case 512:
+		return "bad"
+	case 516:
+		return "stale"
+	case 522:
+		return "not connected"
+	}
+	return fmt.Sprintf("quality %d", q)
 }

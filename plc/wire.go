@@ -25,6 +25,7 @@ const (
 	KindHello      byte = 6 // program -> runtime: JSON {"version", "protocols"}
 	KindAction     byte = 7 // runtime -> program: JSON {"id", "action"}
 	KindActionDone byte = 8 // program -> runtime: JSON {"id", "ok", "why"}
+	KindReset      byte = 9 // runtime -> program: u8 task; a cold start set every variable to its initial value (that task's copy comes next)
 )
 
 // MaxFrame is the largest frame either side takes.

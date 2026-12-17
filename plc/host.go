@@ -34,6 +34,7 @@ type Host struct {
 	vars    map[int]Var
 	values  map[int]any
 	written map[int][]byte // what this program last wrote to each variable (for Value.Echo)
+	seen    map[int][]byte // each variable's bytes as the program's copy last had them (a copy sent again is no change)
 	pending []Raw
 	kick    chan struct{}
 
@@ -52,7 +53,7 @@ type running struct {
 
 // NewHost makes a host on the runtime's connection.
 func NewHost(conn io.ReadWriter, version, dir string) *Host {
-	return &Host{Version: version, Dir: dir, conn: conn, vars: map[int]Var{}, values: map[int]any{}, written: map[int][]byte{},
+	return &Host{Version: version, Dir: dir, conn: conn, vars: map[int]Var{}, values: map[int]any{}, written: map[int][]byte{}, seen: map[int][]byte{},
 		kick: make(chan struct{}, 1), nodes: map[string]*running{}}
 }
 
@@ -110,8 +111,40 @@ func (h *Host) Run(ctx context.Context) error {
 				h.took(e.payload)
 			case KindAction:
 				h.action(ctx, e.payload)
+			case KindReset:
+				if len(e.payload) == 1 {
+					h.reset(int(e.payload[0]))
+				}
 			}
 		}
+	}
+}
+
+// reset: the program's cold start, told with the first copy of a task after it. What this program wrote is no longer
+// in the variables; each role of a node on the task that keeps values in them is told.
+func (h *Host) reset(task int) {
+	h.mu.Lock()
+	ids := make([]string, 0, len(h.nodes))
+	for id, r := range h.nodes {
+		if r.node.Task != task {
+			continue
+		}
+		ids = append(ids, id)
+		for v := range r.vars {
+			delete(h.written, v)
+			delete(h.seen, v)
+		}
+	}
+	sort.Strings(ids)
+	var rs []Resetter
+	for _, id := range ids {
+		if r, ok := h.nodes[id].role.(Resetter); ok {
+			rs = append(rs, r)
+		}
+	}
+	h.mu.Unlock()
+	for _, r := range rs {
+		r.Reset()
 	}
 }
 
@@ -126,9 +159,16 @@ func (h *Host) configure(ctx context.Context, payload []byte) {
 	vars := map[int]Var{}
 	collectVars(payload, vars)
 	h.mu.Lock()
+	// the numbers are this configuration's: what is known of a number that names another variable now goes (the
+	// full copy that follows fills it); the same configuration again keeps it all, so its copy is no change
+	for v, old := range h.vars {
+		if now, ok := vars[v]; !ok || !sameVar(old, now) {
+			delete(h.values, v)
+			delete(h.written, v)
+			delete(h.seen, v)
+		}
+	}
 	h.vars = vars
-	h.values = map[int]any{} // the numbers are this configuration's: the full copy that follows fills them
-	h.written = map[int][]byte{}
 	h.pending = nil
 	h.mu.Unlock()
 
@@ -222,6 +262,12 @@ func (h *Host) closeAll() {
 }
 
 // collectVars finds every variable object of the configuration.
+// sameVar: a and b are the same variable of the program, in the same place.
+func sameVar(a, b Var) bool {
+	return a.Name == b.Name && a.Type == b.Type && a.Length == b.Length && a.Addr == b.Addr &&
+		(a.Bit == nil) == (b.Bit == nil) && (a.Bit == nil || *a.Bit == *b.Bit)
+}
+
 func collectVars(payload []byte, into map[int]Var) {
 	d := json.NewDecoder(bytes.NewReader(payload))
 	d.UseNumber()
@@ -275,6 +321,10 @@ func (h *Host) took(payload []byte) {
 			continue
 		}
 		h.values[r.V] = val
+		if b, ok := h.seen[r.V]; ok && bytes.Equal(b, r.Data) {
+			continue // the runtime sends its whole copy again (a configuration, the program reconnected): not a change
+		}
+		h.seen[r.V] = append([]byte(nil), r.Data...)
 		w, wrote := h.written[r.V]
 		changed = append(changed, Value{Var: r.V, Value: val, Echo: wrote && bytes.Equal(w, r.Data)})
 	}

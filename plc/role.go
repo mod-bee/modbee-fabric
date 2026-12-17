@@ -26,6 +26,12 @@ type Role interface {
 	Close()
 }
 
+// Resetter is a Role told of the program's cold starts: every variable is back at its initial value, and the values
+// that come next are those, not the program's writes (a device's values to put into the program again).
+type Resetter interface {
+	Reset()
+}
+
 // Actor is a Role with actions the IDE asks for (a GSDML or EDS file to make, a device to find).
 type Actor interface {
 	Act(ctx context.Context, action string) (string, error)
