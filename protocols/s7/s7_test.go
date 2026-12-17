@@ -143,7 +143,7 @@ func TestS7Types(t *testing.T) {
 	roundTrip(t, typed(8, "%DB1.DBW0", pb.WireType_INT32, "S5TIME", 0), int64(585000), 585000, []byte{0x25, 0x85})
 	roundTrip(t, typed(9, "%DB1.DBW0", pb.WireType_INT32, "S5TIME", 0), int64(120), 120, []byte{0x00, 0x12})
 	roundTrip(t, typed(10, "%DB1.DBD0", pb.WireType_INT32, "TIME", 0), int64(-1500), -1500, []byte{0xFF, 0xFF, 0xFA, 0x24})
-	roundTrip(t, typed(11, "%DB1.DBD0", pb.WireType_INT64, "LTIME", 0), int64(3000000000), 3000000000, nil)
+	roundTrip(t, typed(11, "%DB1.DBD0", pb.WireType_INT64, "LTIME", 0), int64(3000000000), int64(3000000000), nil)
 	roundTrip(t, typed(12, "%DB1.DBW0", pb.WireType_DATETIME, "DATE", 0), "2026-10-26", "2026-10-26", []byte{0x34, 0x87})
 	roundTrip(t, typed(13, "%DB1.DBD0", pb.WireType_STRING, "TIME_OF_DAY", 0), "08:30:15.250", "08:30:15.250", nil)
 	roundTrip(t, typed(14, "%DB1.DBD0", pb.WireType_UINT32, "TIME_OF_DAY", 0), int64(1000), 1000, []byte{0, 0, 0x03, 0xE8})

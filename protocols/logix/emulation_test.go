@@ -248,7 +248,7 @@ func TestAStructureIsJSONOfItsMembers(t *testing.T) {
 	if got := read(t, c, item(7, "Line.Motors", pb.WireType_JSON, 1)); !strings.HasPrefix(show(got), `[[{"Count"`) {
 		t.Fatalf("Line.Motors (the whole array): %s", show(got))
 	}
-	for v, why := range map[string]any{"no member": map[string]any{"Nope": 1}, "does not fit": map[string]any{"Count": []any{1, 2, 3, 1 << 40}}, "characters at most": map[string]any{"Name": strings.Repeat("x", 83)}} {
+	for v, why := range map[string]any{"no member": map[string]any{"Nope": 1}, "does not fit": map[string]any{"Count": []any{1, 2, 3, int64(1) << 40}}, "characters at most": map[string]any{"Name": strings.Repeat("x", 83)}} {
 		if e := write(t, c, item(8, "Motor", pb.WireType_JSON, 1), why); !strings.Contains(e, v) {
 			t.Fatalf("%v: %q (want %q)", why, e, v)
 		}

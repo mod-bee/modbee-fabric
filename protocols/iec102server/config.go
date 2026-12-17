@@ -92,12 +92,12 @@ type Config struct {
 	CommonAddressSize int `json:"commonAddressSize"`
 	CommonAddress     int `json:"commonAddress"`
 	// Standard, Manufacturer and Product answer the read of the product specification.
-	Standard     int `json:"standard"`
-	Manufacturer int `json:"manufacturer"`
-	Product      int `json:"product"`
+	Standard     int   `json:"standard"`
+	Manufacturer int   `json:"manufacturer"`
+	Product      int64 `json:"product"`
 	// Profile is standard or ree (the REE session: an access key opens it).
 	Profile   string   `json:"profile"`
-	AccessKey int      `json:"accessKey"`
+	AccessKey int64    `json:"accessKey"`
 	TimeZone  string   `json:"timeZone"`
 	Records   []Record `json:"records"`
 	Points    []Point  `json:"points"`
