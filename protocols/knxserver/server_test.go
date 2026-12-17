@@ -75,7 +75,21 @@ func start(t *testing.T, cfg Config) (*Server, *fakeWriter, string) {
 	}
 	t.Cleanup(s.Stop)
 	s.SetValues([]northbound.Value{{ID: "t1", V: 21.5, Q: 192}, {ID: "t2", V: true, Q: 192}, {ID: "t3", V: 7.0, Q: 192}, {ID: "t4", V: 40.0, Q: 192}})
+	settle(t, s)
 	return s, w, s.Addr().String()
+}
+
+// settle waits until the paced group writes are sent (pace.go), so a client that connects next does not get them.
+func settle(t *testing.T, s *Server) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for s.pace.waiting() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the paced group writes were not sent")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
 }
 
 func dial(t *testing.T, addr string, opts ...tunnel.Option) *client.Client {

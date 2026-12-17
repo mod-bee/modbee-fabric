@@ -6,7 +6,7 @@
 // visualisations tunnel to it (over UDP and TCP, KNX IP Secure when set), find it by a search, or meet it on the
 // routing multicast group. It is otfabric's go-knx server: a group read is answered with the tag's live value in the
 // datapoint type the gateway's KNX driver reads the same address with; a change of a tag whose row transmits is sent
-// as a group write; a client's group write goes through core's one write path before the group object takes it, and a
+// as a group write, paced (pace.go); a client's group write goes through core's one write path before the group object takes it, and a
 // write core refuses, a write to a row that is not writable, and a read of a value that is not good (or while core is
 // silent) are refused at the server (a tunnelling client gets a negative L_Data.con, a routing indication is dropped).
 package knxserver
@@ -62,11 +62,14 @@ type Server struct {
 	byGroup map[knx.GroupAddress]*served
 	byTag   map[string][]*served
 	values  map[string]northbound.Value
+	pace    *pacer // the server's own group writes, paced (pace.go)
 }
 
 // New returns a server that writes through w and logs with logf.
 func New(w Writer, logf func(string, ...any)) *Server {
-	return &Server{w: w, log: logf, st: northbound.NewStats(), values: map[string]northbound.Value{}}
+	s := &Server{w: w, log: logf, st: northbound.NewStats(), values: map[string]northbound.Value{}}
+	s.pace = newPacer(server.DefaultRoutingRate, s.transmit)
+	return s
 }
 
 // Version is the config's version the server serves.
@@ -130,7 +133,11 @@ func (s *Server) Start(ctx context.Context, listen string) error {
 	}
 	s.listen = listen
 	s.ctx, s.stop = context.WithCancel(ctx)
-	return s.startLocked()
+	if err := s.startLocked(); err != nil {
+		return err
+	}
+	go s.pace.run(s.ctx)
+	return nil
 }
 
 // Stop closes the server.
@@ -162,6 +169,7 @@ func (s *Server) startLocked() error {
 		server.WithConnectAuthorizer(s.authorizeConnect),
 		server.WithTelegramAuthorizer(s.authorizeTelegram),
 		server.WithEvents(s.event),
+		server.WithMetrics(drops{s: s}),
 	)
 	ks, err := server.New(opts...)
 	if err != nil {
@@ -281,10 +289,23 @@ func (s *Server) putLocked(sv *served, v northbound.Value, send bool) {
 		return
 	}
 	tpdu, err := apdu.GroupValueWrite(apdu.GroupValue{Data: raw, Small: sv.obj.srv.Type().Small()})
-	if err == nil {
-		err = s.ks.Send(cemi.NewGroupFrame(cemi.LDataInd, s.cfg.addr, sv.obj.srv.Group(), knx.PriorityLow, tpdu))
-	}
 	if err != nil {
+		s.Fail("%s: not sent: %v", sv.obj.pt.Path, err)
+		return
+	}
+	s.pace.put(sv.obj.srv.Group(), cemi.NewGroupFrame(cemi.LDataInd, s.cfg.addr, sv.obj.srv.Group(), knx.PriorityLow, tpdu))
+}
+
+// transmit sends a paced group write, when its row still transmits (the map may have changed while it waited).
+func (s *Server) transmit(f *cemi.LData) {
+	s.mu.Lock()
+	ks := s.ks
+	sv := s.byGroup[knx.GroupAddress(f.Destination)]
+	s.mu.Unlock()
+	if ks == nil || sv == nil || !sv.obj.pt.Transmit {
+		return
+	}
+	if err := ks.Send(f); err != nil {
 		s.Fail("%s: not sent: %v", sv.obj.pt.Path, err)
 	}
 }
