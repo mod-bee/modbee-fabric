@@ -191,7 +191,8 @@ func run(e end) error {
 		k++
 	}
 	var us []float64
-	lost := 0
+	lost, failed := 0, 0
+	firstErr := ""
 	cycle := time.Duration(*cycleMs * float64(time.Millisecond))
 	fmt.Fprintln(os.Stderr, "measuring")
 	began := time.Now()
@@ -199,7 +200,17 @@ func run(e end) error {
 		k++
 		d, ok, err := roundTrip(e, k)
 		if err != nil {
-			return err
+			// the exchange stopped (a PROFINET AR whose watchdog ran out): the sample is lost, the exchange restarts
+			// by itself
+			if failed++; failed == 1 {
+				firstErr = err.Error()
+			}
+			fmt.Fprintln(os.Stderr, "plc-io-timing:", err)
+			if failed > 50 {
+				return fmt.Errorf("the exchange failed %d times: %s", failed, firstErr)
+			}
+			ok = false
+			time.Sleep(200 * time.Millisecond)
 		}
 		if i >= *warmup {
 			if ok {
@@ -212,7 +223,7 @@ func run(e end) error {
 		time.Sleep(time.Duration(rand.Int64N(int64(2*cycle) + 1)))
 	}
 	out := map[string]any{"ok": true, "mode": *mode, "cycleMs": *cycleMs, "samples": len(us), "lost": lost, "seconds": time.Since(began).Seconds(),
-		"pollUs": float64(poll.Nanoseconds()) / 1e3}
+		"pollUs": float64(poll.Nanoseconds()) / 1e3, "failed": failed, "firstError": firstErr}
 	for k, v := range figures(us) {
 		out[k] = v
 	}
