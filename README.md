@@ -11,6 +11,10 @@ The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com
 | `internal/addresscases` | The address cases every protocol's `Validate` must agree with (`address-cases.json`, the same file as the gateway's catalog, which the platform checks) |
 | `internal/rig` | Finds the platform's test rig for the tests that need its simulators or third-party files |
 
+<!-- TODO(roles: IEC 61850 MMS client, GOOSE subscriber, IEC 61850 server, GOOSE publisher, KNXnet/IP client, KNX
+     device): add their plc/roles ids to the `plc/` row above (clients and servers) once they land; the PLC's how-tos
+     are modbee-plc runtime/linux/docs/iec61850.md and knx.md. -->
+
 ## Protocols
 
 | Protocol | Client role | Server / device role | Stack |
