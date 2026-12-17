@@ -165,6 +165,9 @@ type serverKind struct {
 	again func(s serving, n *plc.Node, t *tags) (ok bool, vars []plc.Var, writable map[string]bool, err error)
 	// files are what the IDE's actions make (an EDS, a GSDML), by action name.
 	act func(s serving, n *plc.Node, action string) (string, []byte, error)
+	// held are the values the protocol itself still holds for the program after a cold start (a BACnet client's
+	// command in a priority array), by tag: written into the program again.
+	held func(s serving) map[string]any
 }
 
 var serverKinds = map[string]serverKind{}
@@ -232,6 +235,28 @@ func (s *srvRole) Changed(vals []plc.Value) {
 	}
 	if out := s.tags.values(vals); len(out) > 0 {
 		srv.SetValues(out)
+	}
+}
+
+// Reset: the program's cold start. A value the protocol still holds for it (a command not relinquished) is written
+// again, as a client role writes a device's inputs again.
+func (s *srvRole) Reset() {
+	s.mu.Lock()
+	srv := s.srv
+	s.mu.Unlock()
+	if srv == nil || s.kind.held == nil {
+		return
+	}
+	held := s.kind.held(srv)
+	ids := make([]string, 0, len(held))
+	for id := range held {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if err := s.tags.write(id, held[id], ""); err != nil {
+			s.env.Logf("after the cold start, %s: %v", id, err)
+		}
 	}
 }
 

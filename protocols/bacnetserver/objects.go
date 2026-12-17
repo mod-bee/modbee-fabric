@@ -188,6 +188,12 @@ func number(v any) (float64, bool) {
 		return float64(x), true
 	case int:
 		return float64(x), true
+	case uint64:
+		return float64(x), true
+	case int32:
+		return float64(x), true
+	case uint32:
+		return float64(x), true
 	case bool:
 		if x {
 			return 1, true

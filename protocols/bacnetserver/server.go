@@ -682,3 +682,39 @@ func (s *Server) Status(ctx context.Context) Status {
 	}
 	return st
 }
+
+// Commanded is, by tag, the present value of each commandable object a client commands now (a slot of its priority
+// array is set), as the tag takes it: where the tag's value was set back (a PLC's cold start), the command still
+// stands and is written again.
+func (s *Server) Commanded() map[string]any {
+	s.mu.Lock()
+	points := make([]*served, 0, len(s.points))
+	for _, sv := range s.points {
+		points = append(points, sv)
+	}
+	s.mu.Unlock()
+	out := map[string]any{}
+	for _, sv := range points {
+		if !sv.p.Writable {
+			continue
+		}
+		pa, err := sv.obj.ReadProperty(context.Background(), bacnet.PropertyReference{Identifier: bacnet.PropertyPriorityArray})
+		if err != nil {
+			continue
+		}
+		set := false
+		for _, el := range pa.Elements {
+			if el.Value.Kind != bacnet.ValueNull {
+				set = true
+				break
+			}
+		}
+		if !set {
+			continue
+		}
+		if v, err := tagValueOf(sv.p, sv.obj.PresentValue()); err == nil {
+			out[sv.p.TagID] = v
+		}
+	}
+	return out
+}

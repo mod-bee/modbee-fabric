@@ -787,3 +787,27 @@ func TestInterfaceOf(t *testing.T) {
 		}
 	}
 }
+
+// Commanded is what clients command now: an object with a slot of its priority array set, not one relinquished, not a
+// value written without a priority array.
+func TestServer_Commanded(t *testing.T) {
+	r := newRig(t, plant())
+	if c := r.srv.Commanded(); len(c) != 0 {
+		t.Fatalf("nothing commanded yet: %v", c)
+	}
+	if err := r.write(setpoint, bacnet.PropertyPresentValue, bacnet.RealValue(22.5), 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.write(temp, bacnet.PropertyPresentValue, bacnet.RealValue(23.5), 0); err != nil {
+		t.Fatal(err)
+	}
+	if c := r.srv.Commanded(); len(c) != 1 || c["setpoint"] != 22.5 {
+		t.Fatalf("commanded %v", c)
+	}
+	if err := r.write(setpoint, bacnet.PropertyPresentValue, bacnet.NullValue(), 8); err != nil {
+		t.Fatal(err)
+	}
+	if c := r.srv.Commanded(); len(c) != 0 {
+		t.Fatalf("relinquished, still commanded: %v", c)
+	}
+}
