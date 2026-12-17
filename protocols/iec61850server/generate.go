@@ -129,6 +129,18 @@ func fcOfMember(c, da string, groups bool) string {
 	return "ST"
 }
 
+// SCL is the SCL file of the model a config serves: the file loaded (source "file") or the one made from the map, as
+// the server serves it (its MMS file <IED>.cid); swRev is the software revision the made file names.
+func SCL(c Config, swRev string) (string, error) {
+	if err := c.check(); err != nil {
+		return "", err
+	}
+	if c.Source == "map" {
+		return generate(c, swRev)
+	}
+	return c.SCL, nil
+}
+
 // generate is the SCL (an ICD of IEC 61850-6 Edition 2) of a model made from the map: its logical devices with LLN0
 // (Mod, Beh, Health, NamPlt), LPHD1 (the gateway as a proxy) and the points' logical nodes, the data sets with their
 // report, log, GOOSE and Sampled Values control blocks, setting groups, and the GOOSE and SV addresses.
