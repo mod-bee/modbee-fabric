@@ -168,6 +168,8 @@ type serverKind struct {
 	// held are the values the protocol itself still holds for the program after a cold start (a BACnet client's
 	// command in a priority array), by tag: written into the program again.
 	held func(s serving) map[string]any
+	// sendOnly: the protocol never writes into the program (a publisher), so its status leaves out the write counts.
+	sendOnly bool
 }
 
 var serverKinds = map[string]serverKind{}
@@ -275,7 +277,10 @@ func (s *srvRole) Status() any {
 		}
 	}
 	s.tags.mu.Lock()
-	st["variables"], st["writes"], st["writesRefused"] = len(s.tags.byID), s.tags.writes, s.tags.refused
+	st["variables"] = len(s.tags.byID)
+	if !s.kind.sendOnly {
+		st["writes"], st["writesRefused"] = s.tags.writes, s.tags.refused
+	}
 	s.tags.mu.Unlock()
 	if s.why != "" {
 		st["why"] = s.why
