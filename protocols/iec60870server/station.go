@@ -106,12 +106,18 @@ type Station struct {
 	primed   bool
 	selected map[selKey]selection
 	delay    uint16
+	// commanded: tags a command wrote, until when their next change is its return information (cause 11).
+	commanded map[string]time.Time
 }
+
+// returnWait is how long a command's write may take to reach the program and come back as the point's change: the
+// change within it is the command's return information, a later one spontaneous.
+const returnWait = 10 * time.Second
 
 // NewStation is a station that commands through core and counts in st.
 func NewStation(core Core, st *Stats, logf func(string, ...any)) *Station {
 	return &Station{core: core, st: st, logf: logf, objects: map[addrKey]*point{}, commands: map[addrKey]*point{},
-		byTag: map[string][]*point{}, values: map[string]value{}, selected: map[selKey]selection{}}
+		byTag: map[string][]*point{}, values: map[string]value{}, selected: map[selKey]selection{}, commanded: map[string]time.Time{}}
 }
 
 // SetLine is where the station's reports go from now (nil: nowhere, while its line is down).
@@ -209,28 +215,36 @@ func (s *Station) SetValues(vals []northbound.Value) bool {
 	s.mu.Lock()
 	first := !s.primed
 	s.primed, s.stale = true, false
-	var events []item
+	var events, returned []item
 	now := time.Now()
 	for _, nv := range vals {
 		v := value{v: nv.V, q: nv.Q, t: nv.T}
 		s.values[nv.ID] = v
+		to := &events // where its changes go
+		if until, ok := s.commanded[nv.ID]; ok {
+			if now.Before(until) {
+				to = &returned
+			}
+			delete(s.commanded, nv.ID) // its change, or none: only the first is the command's
+		}
 		for _, p := range s.byTag[nv.ID] {
 			r, changed := p.changed(v, false)
 			if p.sent == nil || first {
 				p.sent = &r
 				if !first {
-					events = append(events, item{p.ca, p.object(v, false, stamp(p, v, now))})
+					*to = append(*to, item{p.ca, p.object(v, false, stamp(p, v, now))})
 				}
 				continue
 			}
 			if changed {
 				p.sent = &r
-				events = append(events, item{p.ca, p.object(v, false, stamp(p, v, now))})
+				*to = append(*to, item{p.ca, p.object(v, false, stamp(p, v, now))})
 			}
 		}
 	}
 	line, layout := s.line, s.rules.Layout
 	s.mu.Unlock()
+	s.report(line, layout, asdu.CauseReturnRemote, returned)
 	s.report(line, layout, asdu.CauseSpontaneous, events)
 	return first
 }
@@ -802,9 +816,13 @@ func (s *Station) execute(p Peer, req *asdu.ASDU, pt *point, v any, pulse time.D
 	_ = p.Terminate(req)
 }
 
-// returnInfo reports a command's read-back as the point's return information (cause 11), and its new baseline.
+// returnInfo reports a command's read-back as the point's return information (cause 11), and its new baseline. A write
+// without one (it reaches the program at its next run) has the point's next change, within returnWait, reported so.
 func (s *Station) returnInfo(pt *point, res WriteResult) {
 	if res.Quality == 0 {
+		s.mu.Lock()
+		s.commanded[pt.TagID] = time.Now().Add(returnWait)
+		s.mu.Unlock()
 		return
 	}
 	back := value{v: res.Value, q: res.Quality, t: time.Now().UnixMilli()}

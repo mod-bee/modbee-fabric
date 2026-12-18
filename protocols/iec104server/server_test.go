@@ -27,6 +27,8 @@ type fakeCore struct {
 	mu     sync.Mutex
 	writes []string
 	refuse map[string]bool
+	// noReadBack: a write is only taken (as the PLC's: it reaches the program at its next run), not read back
+	noReadBack bool
 }
 
 func (f *fakeCore) Write(_ context.Context, tagID string, v any, client string) (WriteResult, error) {
@@ -36,6 +38,9 @@ func (f *fakeCore) Write(_ context.Context, tagID string, v any, client string) 
 		return WriteResult{Error: "the device refused it"}, nil
 	}
 	f.writes = append(f.writes, fmt.Sprintf("%s=%v by %s", tagID, v, client))
+	if f.noReadBack {
+		return WriteResult{OK: true}, nil
+	}
 	return WriteResult{OK: true, Value: v, Quality: 192}, nil // the device read it back as written
 }
 
