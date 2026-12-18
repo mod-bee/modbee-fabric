@@ -113,6 +113,7 @@ type harness struct {
 	rec    *ocpptest.Recorder
 	ctx    context.Context
 	items  int
+	port   int
 }
 
 func start(t *testing.T, v ocpp.Version, cfg string, rec *ocpptest.Recorder, opts ...client.Option) *harness {
@@ -127,7 +128,7 @@ func start(t *testing.T, v ocpp.Version, cfg string, rec *ocpptest.Recorder, opt
 	raw, _ := json.Marshal(m)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	h := &harness{t: t, rec: rec, ctx: ctx, dialed: make(chan struct{})}
+	h := &harness{t: t, rec: rec, ctx: ctx, dialed: make(chan struct{}), port: port}
 	go func() {
 		defer close(h.dialed)
 		c, err := New().Dial(ctx, string(raw))

@@ -213,57 +213,47 @@ func cacheKey(a addr) string {
 	return a.point
 }
 
-// Subscribe reports each point as its station says it, and polls the configuration keys and variables every period.
+// Subscribe reports each point as its station says it. A goroutine of each station's reads and reports its points, so
+// the station's message is answered at once (the listener only wakes the goroutine), and a slow read, such as a limit
+// asked of the station, holds up neither the answer nor another station. A configuration key or device model variable
+// is asked of the station every period, and reported at once when the station says it itself (NotifyEvent,
+// NotifyReport).
 func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (func(), error) {
 	type watched struct {
-		it   *pb.Item
-		a    addr
-		last *pb.Value
+		it     *pb.Item
+		a      addr
+		polled bool // a configuration key or variable: asked of the station every period
 	}
-	var mu sync.Mutex
-	byStation := map[string][]*watched{}
-	var polled []*pb.Item
+	byStation := map[string][]watched{}
 	for _, it := range items {
 		a, err := parse(it.GetAddress())
 		if err != nil {
 			continue
 		}
-		if !a.scoped && (a.point == ptConfig || a.point == ptVariable) {
-			polled = append(polled, it)
-			continue
-		}
-		byStation[a.station] = append(byStation[a.station], &watched{it: it, a: a})
+		byStation[a.station] = append(byStation[a.station], watched{it: it, a: a, polled: !a.scoped && (a.point == ptConfig || a.point == ptVariable)})
 	}
+	life, cancel := context.WithCancel(context.Background()) // the subscription's own, until its stop
 	var stops []func()
-	push := func(ws []*watched) {
-		mu.Lock()
-		var changed []*pb.Value
+	for id, ws := range byStation {
+		st := c.ep.station(id)
+		wake := make(chan struct{}, 1)
+		stops = append(stops, st.listen(func(string) {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}))
+		var polled, said []*pb.Item
 		for _, w := range ws {
-			vs, _ := c.Read(ctx, []*pb.Item{w.it})
-			if v := vs[0]; w.last == nil || !drv.SameValue(w.last, v) {
-				w.last = v
-				changed = append(changed, v)
+			if w.polled {
+				polled = append(polled, w.it)
+			} else {
+				said = append(said, w.it)
 			}
 		}
-		mu.Unlock()
-		if len(changed) > 0 {
-			report(changed)
-		}
-	}
-	for id, ws := range byStation {
-		push(ws)
-		st := c.ep.station(id)
-		stops = append(stops, st.listen(func(string) { push(ws) }))
-	}
-	life, cancel := context.WithCancel(context.Background())
-	if len(polled) > 0 {
-		period := time.Duration(max(periodMs, 1000)) * time.Millisecond
 		go func() {
 			last := map[uint32]*pb.Value{}
-			t := time.NewTicker(period)
-			defer t.Stop()
-			for {
-				vs, _ := c.Read(life, polled)
+			send := func(vs []*pb.Value) {
 				var changed []*pb.Value
 				for _, v := range vs {
 					if p := last[v.GetItemId()]; p == nil || !drv.SameValue(p, v) {
@@ -274,10 +264,46 @@ func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32,
 				if len(changed) > 0 {
 					report(changed)
 				}
+			}
+			// cached reads what the station said: its own points, and the configuration keys and variables it said
+			// since they were asked (one it has not said is left to the poll, which tells why).
+			cached := func() {
+				vs, _ := c.Read(life, said)
+				up := st.peer() != nil
+				for _, w := range ws {
+					if !w.polled {
+						continue
+					}
+					if !up {
+						vs = append(vs, drv.Bad(w.it.GetItemId(), drv.QualityNotConnected, time.Now().UnixMilli()))
+					} else if v, ok := st.get(cacheKey(w.a)); ok {
+						vs = append(vs, pbValue(w.it, v))
+					}
+				}
+				send(vs)
+			}
+			poll := func() {
+				if len(polled) > 0 {
+					vs, _ := c.Read(life, polled)
+					send(vs)
+				}
+			}
+			var tick <-chan time.Time
+			if len(polled) > 0 {
+				t := time.NewTicker(time.Duration(max(periodMs, 1000)) * time.Millisecond)
+				defer t.Stop()
+				tick = t.C
+			}
+			poll()
+			cached()
+			for {
 				select {
 				case <-life.Done():
 					return
-				case <-t.C:
+				case <-wake:
+					cached()
+				case <-tick:
+					poll()
 				}
 			}
 		}()
