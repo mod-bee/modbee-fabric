@@ -34,7 +34,8 @@ func (c *conn) options() ([]client.Option, error) {
 	if outstation < 0 || outstation > 65519 || own < 0 || own > 65519 || outstation == own {
 		return nil, errors.New("the outstation's and the master's link addresses are two different numbers, 0 to 65519")
 	}
-	startup := client.Startup{DisableUnsolicited: true}
+	// IEEE 1815-2012 5.1.1.2 Rule 1: an integrity poll at master startup, also without unsolicited reporting
+	startup := client.Startup{DisableUnsolicited: true, Integrity: true}
 	if cfg.Unsolicited == nil || *cfg.Unsolicited {
 		startup.EnableUnsolicited = []int{1, 2, 3}
 	}
@@ -45,8 +46,9 @@ func (c *conn) options() ([]client.Option, error) {
 	opts := []client.Option{
 		client.WithAddresses(link.Address(own), link.Address(outstation)), client.WithResponseTimeout(c.timeout()),
 		client.WithStartup(startup), client.WithLink(lk), client.WithAutoEventPoll(cfg.AutoEventPoll),
-		client.WithHandler(c), client.WithStateHandler(c.onState),
+		client.WithHandler(c), client.WithStateHandler(c.onState), client.WithMetrics(requests{c: c}),
 	}
+	opts = append(opts, c.polls()...)
 	switch cfg.TimeSync {
 	case "", "auto":
 	case "lan":
@@ -119,7 +121,6 @@ type transport struct {
 	addr    string
 	opts    []client.Option
 	where   string
-	silence string // what to check when nothing answers
 	release func()
 	failure func(err error, timeout time.Duration) error
 	// line is the serial port a serial line is on now, for what it saw when a poll failed (nil: not a serial line).
@@ -143,7 +144,7 @@ func (o *openedLine) note(err error) error {
 
 func transportOf(ctx context.Context, cfg *Config) (*transport, error) {
 	silence := fmt.Sprintf("are its link address (%d) and the master's (%d) the device's?", intOr(cfg.OutstationAddress, 10), intOr(cfg.MasterAddress, 1))
-	t := &transport{silence: silence, release: func() {}}
+	t := &transport{release: func() {}}
 	t.failure = func(err error, timeout time.Duration) error {
 		if errors.Is(err, dnp3.ErrTimeout) {
 			return fmt.Errorf("the outstation at %s did not answer: %s", t.where, silence)

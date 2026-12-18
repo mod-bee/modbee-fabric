@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -238,57 +239,53 @@ func connect(ctx context.Context, configJSON string) (*conn, error) {
 		return nil, tr.failure(err, cn.timeout())
 	}
 	cn.m = m
-	pctx, pcancel := context.WithTimeout(ctx, cn.timeout())
-	defer pcancel()
-	res, err := m.IntegrityPoll(pctx)
-	if err != nil {
+	// What the startup sequence's integrity poll carried is kept before Dial returns (what Browse lists, at once):
+	// the handler has it.
+	sctx, scancel := context.WithTimeout(ctx, cn.timeout())
+	defer scancel()
+	if err := m.Sync(sctx); err != nil {
 		cn.shut()
-		if errors.Is(err, dnp3.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("the outstation at %s did not answer an integrity poll: %s", cn.where, tr.silence)
-		}
-		return nil, fmt.Errorf("the integrity poll: %w", err)
-	}
-	cn.settle(res) // what Browse lists, at once
-	run, cancel := context.WithCancel(context.Background())
-	cn.cancel = cancel
-	integrity := time.Duration(max(c.IntegrityS, 10)) * time.Second
-	if c.IntegrityS == 0 {
-		integrity = 300 * time.Second
-	}
-	go cn.every(run, integrity, func(ctx context.Context) (*client.Result, error) { return m.IntegrityPoll(ctx) })
-	if ms := intOr(c.EventScanMs, 1000); ms > 0 {
-		go cn.every(run, time.Duration(ms)*time.Millisecond, cn.eventPoll)
+		return nil, fmt.Errorf("the integrity poll's values: %w", err)
 	}
 	return cn, nil
 }
 
-// eventPoll reads classes 1–3: every event, or at most the configured number of each class.
-func (c *conn) eventPoll(ctx context.Context) (*client.Result, error) {
+// polls: the integrity poll (every integrityS, at least 10 s; 300 s when unset) and the class 1–3 event poll (every
+// eventScanMs; none at 0), run by the master as its own tasks: each waits while the handler is behind, so that what
+// the outstation sends is never only in a poll's result, which nothing reads, with its events already confirmed.
+func (c *conn) polls() []client.Option {
+	integrity := time.Duration(max(c.cfg.IntegrityS, 10)) * time.Second
+	if c.cfg.IntegrityS == 0 {
+		integrity = 300 * time.Second
+	}
+	opts := []client.Option{client.WithPoll(client.Poll{Interval: integrity, Headers: app.ClassHeaders(1, 2, 3, 0)})}
+	ms := intOr(c.cfg.EventScanMs, 1000)
+	if ms <= 0 {
+		return opts
+	}
+	events := app.ClassHeaders(1, 2, 3)
 	if n := c.cfg.MaxEventsPerPoll; n > 0 {
-		return c.m.Read(ctx, app.CountOf(app.G60V2, uint32(n)), app.CountOf(app.G60V3, uint32(n)), app.CountOf(app.G60V4, uint32(n)))
+		// at most n events of each class
+		events = []app.Header{app.CountOf(app.G60V2, uint32(n)), app.CountOf(app.G60V3, uint32(n)), app.CountOf(app.G60V4, uint32(n))}
 	}
-	return c.m.EventPoll(ctx, 1, 2, 3)
+	return append(opts, client.WithPoll(client.Poll{Interval: time.Duration(ms) * time.Millisecond, Headers: events}))
 }
 
-// every runs a poll at its period until ctx ends (an outstation that does not answer one is the state handler's to
-// report).
-func (c *conn) every(ctx context.Context, period time.Duration, poll func(context.Context) (*client.Result, error)) {
-	t := time.NewTicker(period)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			pctx, cancel := context.WithTimeout(ctx, period+c.timeout())
-			_, err := poll(pctx) // the handler keeps what it carries
-			cancel()
-			c.answered(err)
-		}
-	}
+// requests: every request's outcome, the master's polls among them, is whether the outstation answers.
+type requests struct {
+	dnp3.NopMetrics
+	c *conn
 }
 
-// answered counts the polls nothing answered in a row: over UDP or a serial line nothing else tells a silent
+func (requests) OnRequest(net.Addr, uint16, app.FunctionCode) {}
+
+func (r requests) OnRequestDone(_ net.Addr, _ uint16, _ app.FunctionCode, _ time.Duration, err error) {
+	r.c.answered(err)
+}
+
+func (requests) OnRetry(net.Addr, uint16, app.FunctionCode, int, error) {}
+
+// answered counts the requests nothing answered in a row: over UDP or a serial line nothing else tells a silent
 // outstation from a busy one, so two in a row are a failed connection (drv.Watcher), which the host redials.
 func (c *conn) answered(err error) {
 	if c.line != nil {
