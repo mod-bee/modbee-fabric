@@ -234,6 +234,7 @@ type gooseStream struct {
 	status   goose.Status
 	sim      bool
 	from     string
+	ndsCom   bool // the last frame's, accepted or not (the library refuses a frame with ndsCom set)
 }
 
 type gooseConn struct {
@@ -285,21 +286,29 @@ func (g *gooseConn) onEvent(ev goose.Event) {
 		s = &gooseStream{}
 		g.streams[ref] = s
 	}
-	tell := false
+	// A message after events the queue dropped carries the state whose change may be among them.
+	tell := ev.LostBefore > 0
+	if ev.Frame != nil {
+		s.ndsCom = ev.State.NdsCom
+	}
 	switch ev.Kind {
 	case goose.EventMessage:
 		g.hear(time.Now())
-		tell = ev.NewState || s.status != goose.StatusOK || s.received.IsZero()
+		tell = tell || ev.NewState || s.status != goose.StatusOK || s.received.IsZero()
 		s.pdu, s.received, s.status, s.sim = ev.Frame.PDU, ev.Received, goose.StatusOK, ev.Frame.Simulation
 		if ev.Frame.From.IsValid() {
 			s.from = ev.Frame.From.String()
 		}
 	case goose.EventTimeout:
-		tell, s.status = s.status != goose.StatusTimeout, goose.StatusTimeout
+		tell, s.status = tell || s.status != goose.StatusTimeout, goose.StatusTimeout
 	case goose.EventInvalid:
-		tell, s.status = s.status != goose.StatusInvalid, goose.StatusInvalid
+		st := goose.StatusInvalid
+		if errors.Is(ev.Err, goose.ErrNeedsCommissioning) {
+			st = goose.StatusNeedsCommissioning
+		}
+		tell, s.status = tell || s.status != st, st
 	case goose.EventSupervision:
-		tell, s.status = s.status != ev.State.Status, ev.State.Status
+		tell, s.status = tell || s.status != ev.State.Status, ev.State.Status
 	}
 	var ls []func([]string)
 	if tell {
@@ -357,14 +366,14 @@ func (g *gooseConn) value(it *pb.Item, p streamPoint) *pb.Value {
 		q = drv.QualityNotConnected
 	case st.status == goose.StatusInvalid || st.pdu.Test:
 		q = drv.QualityBad
-	case st.pdu.NdsCom:
-		q = drv.QualityLastKnown
+	case st.status == goose.StatusNeedsCommissioning:
+		q = drv.QualityLastKnown // the publisher's messages are refused: the last accepted values are held
 	}
 	at := st.pdu.T
 	if p.field != "" {
 		v := map[string]any{"stNum": uint64(st.pdu.StNum), "sqNum": uint64(st.pdu.SqNum), "confRev": uint64(st.pdu.ConfRev),
 			"timeAllowedToLive": uint64(st.pdu.TimeAllowedToLive), "status": st.status.String(), "test": st.pdu.Test,
-			"simulation": st.sim, "ndsCom": st.pdu.NdsCom, "t": st.pdu.T.UTC(), "goID": st.pdu.GoID, "datSet": st.pdu.DatSet}[p.field]
+			"simulation": st.sim, "ndsCom": st.ndsCom, "t": st.pdu.T.UTC(), "goID": st.pdu.GoID, "datSet": st.pdu.DatSet}[p.field]
 		fq := uint32(drv.QualityGood)
 		if p.field != "status" && st.status == goose.StatusTimeout {
 			fq = drv.QualityNotConnected
