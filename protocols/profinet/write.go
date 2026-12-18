@@ -151,6 +151,7 @@ func (c *conn) send(at slotSub, buf []byte) error {
 		return err
 	}
 	c.outputs[at] = buf
+	c.changed()
 	return nil
 }
 

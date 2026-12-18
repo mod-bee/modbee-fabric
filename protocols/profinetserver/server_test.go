@@ -211,9 +211,9 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// The outputs are taken at the update time of the controller exchanging data (2 ms here), not every outputEvery: a
-// controller's output reaches core with the next cycles.
-func TestTheOutputsAreTakenAtTheControllersUpdateTime(t *testing.T) {
+// A controller's new output reaches core when its frame arrives (go-profinet's OnOutput), not at a period of ours:
+// each of five within the 2 ms cycles, and nothing is written again while the outputs stay the same.
+func TestTheOutputsAreTakenWhenAFrameChangesThem(t *testing.T) {
 	network := vnet.New(1)
 	defer network.Close()
 	dn := newNode(t, network, 10, "192.168.0.10")
@@ -228,9 +228,6 @@ func TestTheOutputsAreTakenAtTheControllersUpdateTime(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.Run(ctx)
-	if p := s.outputPeriod(); p != outputEvery {
-		t.Fatalf("no controller: outputs taken every %v, want %v", p, outputEvery)
-	}
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +260,6 @@ func TestTheOutputsAreTakenAtTheControllersUpdateTime(t *testing.T) {
 	if err := d.WaitState(wctx, controller.StateRunning); err != nil {
 		t.Fatalf("the controller did not connect: %v", err)
 	}
-	eventually(t, "outputs taken every 2 ms", func() bool { return s.outputPeriod() == 2*time.Millisecond })
 	for k := int32(1); k <= 5; k++ {
 		b := make([]byte, 4)
 		binary.BigEndian.PutUint32(b, uint32(k))
@@ -271,5 +267,10 @@ func TestTheOutputsAreTakenAtTheControllersUpdateTime(t *testing.T) {
 		eventually(t, fmt.Sprintf("setpoint %d through core", k), func() bool {
 			return strings.Contains(strings.Join(core.got(), "; "), fmt.Sprintf("setpoint=%d by plc-1", k))
 		})
+	}
+	n := len(core.got())
+	time.Sleep(100 * time.Millisecond)
+	if again := core.got()[n:]; len(again) != 0 {
+		t.Fatalf("written again with no new output: %v", again)
 	}
 }
