@@ -21,7 +21,8 @@ package snmp
 // is taken. An SNMPv3 inform is not taken: its receiver is the authoritative engine, and the gateway has no
 // snmpEngineID of its own (nor the persistent snmpEngineBoots RFC 3414 2.2.2 asks of one).
 //
-// A notification the credentials refuse is dropped and counted on the connection (trap:dropped), with why.
+// A notification no connection takes is dropped and counted (trap:dropped), with why, on the connections of its kind
+// (SNMPv3, or v1 and v2c) at its address, or on all of them there when none is of its kind.
 
 import (
 	"crypto/subtle"
@@ -351,7 +352,17 @@ func (l *listener) handle(msg []byte, from *net.UDPAddr, at time.Time) {
 		}
 	}
 	if !took {
+		// counted on the connections of the message's kind (SNMPv3, or v1 and v2c), or on every one when none is
+		var mine []*book
 		for _, b := range order {
+			if versionOK && (version == 3) == (byBook[b][0].cfg.Version == "v3") {
+				mine = append(mine, b)
+			}
+		}
+		if len(mine) == 0 {
+			mine = order
+		}
+		for _, b := range mine {
 			b.drop(why[b], at)
 			for _, s := range byBook[b] {
 				drv.Trace(s.conn, "rx", msg, "dropped: "+why[b])

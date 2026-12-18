@@ -428,3 +428,35 @@ func TestTrapAddresses(t *testing.T) {
 		t.Errorf("why the last was dropped, as text: %v", err)
 	}
 }
+
+// Two devices at one address, one SNMPv2c and one SNMPv3: a notification goes to the one it is for, and one neither
+// takes is counted on the device of its kind only.
+func TestTwoDevicesAtOneAddress(t *testing.T) {
+	port := freePort(t)
+	_, r2 := subscribed(t, Config{Version: "v2c", Community: "public", TrapPort: port}, "",
+		item(1, "trap:*", pb.WireType_UINT32), item(2, "trap:dropped", pb.WireType_UINT32))
+	_, r3 := subscribed(t, Config{Version: "v3", User: "modbee", Security: "authNoPriv", AuthProto: "SHA", AuthPass: "modbee auth pw", TrapPort: port}, "",
+		item(1, "trap:*", pb.WireType_UINT32), item(2, "trap:dropped", pb.WireType_UINT32))
+	trap := gosnmp.SnmpTrap{Variables: []gosnmp.SnmpPDU{{Name: snmpTrapOID, Type: gosnmp.ObjectIdentifier, Value: linkDown}}}
+	if _, err := sender(t, port, "127.0.0.1", gosnmp.Version2c, "public").SendTrap(trap); err != nil {
+		t.Fatal(err)
+	}
+	if v := r2.next(t, 1); u(v) != 1 {
+		t.Fatalf("the v2c device's trap: %v", v)
+	}
+	if _, err := sender(t, port, "127.0.0.1", gosnmp.Version2c, "wrong").SendTrap(trap); err != nil {
+		t.Fatal(err)
+	}
+	if v := r2.next(t, 2); u(v) != 1 {
+		t.Fatalf("the v2c device's drop: %v", v)
+	}
+	usm := &gosnmp.UsmSecurityParameters{UserName: "modbee", AuthenticationProtocol: gosnmp.SHA, AuthenticationPassphrase: "modbee auth pw"}
+	if _, err := v3sender(t, port, gosnmp.AuthNoPriv, usm, 1, 10).SendTrap(trap); err != nil {
+		t.Fatal(err)
+	}
+	if v := r3.next(t, 1); u(v) != 1 {
+		t.Fatalf("the v3 device's trap: %v", v)
+	}
+	r3.none(t, 2, 100*time.Millisecond)
+	r2.none(t, 1, 0)
+}
