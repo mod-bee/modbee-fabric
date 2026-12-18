@@ -61,7 +61,7 @@ replace github.com/otfabric/go-openadr => github.com/MatthewReed303/go-openadr v
 
 replace github.com/otfabric/go-ieee20305 => github.com/MatthewReed303/go-ieee20305 v0.18.1-0.20261209031312-1e406b976993
 
-replace github.com/otfabric/go-profinet => github.com/MatthewReed303/go-profinet v0.33.2-0.20261218013454-03f22bc8116d
+replace github.com/otfabric/go-profinet => github.com/MatthewReed303/go-profinet v0.33.2-0.20261218021106-5b63dcc2af58
 
 replace github.com/otfabric/go-ethernetip => github.com/MatthewReed303/go-ethernetip v0.17.1-0.20261209131556-92e5e0261602
 

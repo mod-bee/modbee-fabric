@@ -14,8 +14,8 @@ github.com/MatthewReed303/go-opcua v1.55.1-0.20261217175725-51940dec6fa9 h1:zL27
 github.com/MatthewReed303/go-opcua v1.55.1-0.20261217175725-51940dec6fa9/go.mod h1:QX51vs5EAkSx45UiAXpuZi0J02OEQ3C+aBPJ7PJSN94=
 github.com/MatthewReed303/go-openadr v0.14.1-0.20261209010132-7d1ad489dfa5 h1:mSM748d12BACO35KdszUMceD6WqfwWy/kijrSWvlTZU=
 github.com/MatthewReed303/go-openadr v0.14.1-0.20261209010132-7d1ad489dfa5/go.mod h1:h2Vqnzd3AolfYVzdhIwT+yKdUROxAshgfnlv0cd9S8U=
-github.com/MatthewReed303/go-profinet v0.33.2-0.20261218013454-03f22bc8116d h1:DQZesJwhbyH6FCw9IRuMtkq/uetL7ty48xF8rM9gsdk=
-github.com/MatthewReed303/go-profinet v0.33.2-0.20261218013454-03f22bc8116d/go.mod h1:eLxHQxabRs/OloPKSXKo/0OOgMjwjJUwnkQstdfE2wI=
+github.com/MatthewReed303/go-profinet v0.33.2-0.20261218021106-5b63dcc2af58 h1:rBOr2o69CUNKB05ImqfJJRn96gpkn88kVgQyyGD/WsE=
+github.com/MatthewReed303/go-profinet v0.33.2-0.20261218021106-5b63dcc2af58/go.mod h1:eLxHQxabRs/OloPKSXKo/0OOgMjwjJUwnkQstdfE2wI=
 github.com/MatthewReed303/go-serial v0.5.1-0.20261209212538-43bbaf0909fb h1:ORGkygiOv+KZKctP+nrEo0uJxR8G16LaqJnUEgCPcqQ=
 github.com/MatthewReed303/go-serial v0.5.1-0.20261209212538-43bbaf0909fb/go.mod h1:CGEz7RtffVDY/EBU8oN/ydSCjMOdtRpB0LNTc8BmSUQ=
 github.com/MatthewReed303/go-sunspec v0.18.1-0.20261208202124-656678259e8a h1:MVjiLtuHd54ujJbCqmBs2QpFQpFbb8CQ5Ig/yKX+LwU=
