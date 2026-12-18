@@ -151,6 +151,7 @@ func (s *Server) SetValues(vals []northbound.Value) {
 	type ev struct {
 		fun, inf int
 		d        iec103.DPI
+		at       time.Time // the change's time as core has it (when its value was read), else now
 	}
 	var events []ev
 	for _, nv := range vals {
@@ -165,16 +166,19 @@ func (s *Server) SetValues(vals []northbound.Value) {
 			if last, ok := s.sent[k]; (!ok || last != d) && d != 0 && v.good() {
 				s.sent[k] = d
 				if ok && !first {
-					events = append(events, ev{p.Fun, p.Inf, d})
+					at := time.Now()
+					if nv.T > 0 {
+						at = time.UnixMilli(nv.T)
+					}
+					events = append(events, ev{p.Fun, p.Inf, d, at})
 				}
 			}
 		}
 	}
 	lib := s.lib
 	if lib == nil {
-		now := time.Now()
 		for _, e := range events {
-			s.held = append(s.held, held{e.fun, e.inf, e.d, now})
+			s.held = append(s.held, held{e.fun, e.inf, e.d, e.at})
 		}
 		if over := len(s.held) - heldMax; over > 0 {
 			s.held = s.held[over:]
@@ -186,7 +190,7 @@ func (s *Server) SetValues(vals []northbound.Value) {
 		return
 	}
 	for _, e := range events {
-		if err := lib.Event(iec103.CauseSpontaneous, iec103.FunctionType(e.fun), iec103.InfoNumber(e.inf), e.d); err != nil {
+		if err := lib.Send(timeTagged(lib, e.fun, e.inf, e.d, e.at), server.Class1); err != nil {
 			s.Fail("an event was not queued: %v", err)
 		}
 	}
@@ -310,13 +314,18 @@ func (s *Server) release() {
 		return
 	}
 	for _, h := range hs {
-		ts := lib.Now()
-		ts.Time = ts.Time.Add(h.at.Sub(time.Now()))
-		a := iec103.New(iec103.CauseSpontaneous, lib.CommonAddr(), iec103.FunctionType(h.fun), iec103.InfoNumber(h.inf), iec103.TimeTagged{DPI: h.dpi, Time: ts})
-		if err := lib.Send(a, server.Class1); err != nil {
+		if err := lib.Send(timeTagged(lib, h.fun, h.inf, h.dpi, h.at), server.Class1); err != nil {
 			s.Fail("a held event was not queued: %v", err)
 		}
 	}
+}
+
+// timeTagged is a spontaneous time-tagged message (ASDU 1) of a change made at at, on the equipment's clock (which
+// the controlling system's clock synchronisation sets).
+func timeTagged(lib *server.Server, fun, inf int, dpi iec103.DPI, at time.Time) *iec103.ASDU {
+	ts := lib.Now()
+	ts.Time = ts.Time.Add(at.Sub(time.Now()))
+	return iec103.New(iec103.CauseSpontaneous, lib.CommonAddr(), iec103.FunctionType(fun), iec103.InfoNumber(inf), iec103.TimeTagged{DPI: dpi, Time: ts})
 }
 
 // refuse tells whether a general command has no writable indication at its function type and information number
