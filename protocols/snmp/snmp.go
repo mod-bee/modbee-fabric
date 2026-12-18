@@ -5,7 +5,9 @@
 // networked devices of a plant — on gosnmp (BSD-2). SNMP v1, v2c (a community) and v3 (a user, with
 // authentication and privacy). A point is an object instance by its numeric OID (1.3.6.1.2.1.1.3.0 is sysUpTime.0),
 // read with GET (many in one request) and written with SET; Browse walks the agent's tree one level at a time,
-// naming the well-known MIB-2 objects (there are no MIB files on a gateway).
+// naming the well-known MIB-2 objects (there are no MIB files on a gateway). The traps and informs the agent sends are
+// taken as they come (trap.go): a point trap:<trap OID> counts them, trap:<trap OID>/<OID> is a variable binding of the
+// newest, trap:dropped counts those its credentials refused.
 package snmp
 
 import (
@@ -14,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
@@ -60,6 +64,17 @@ type Config struct {
 	ContextName string `json:"contextName"`
 	TimeoutMs   int    `json:"timeoutMs"`
 	Retries     int    `json:"retries"`
+	// TrapPort: the UDP port the agent's notifications come to (162); TrapCommunity: their community, when it is not
+	// the community the gateway reads with (v1, v2c).
+	TrapPort      int    `json:"trapPort"`
+	TrapCommunity string `json:"trapCommunity"`
+}
+
+func (c Config) trapPort() int {
+	if c.TrapPort > 0 && c.TrapPort < 65536 {
+		return c.TrapPort
+	}
+	return defaultTrapPort
 }
 
 var authProtocols = map[string]gosnmp.SnmpV3AuthProtocol{
@@ -166,6 +181,15 @@ func oid(address string) (string, error) {
 var wireTypes = map[pb.WireType]bool{pb.WireType_INT32: true, pb.WireType_UINT32: true, pb.WireType_UINT64: true, pb.WireType_STRING: true}
 
 func (Protocol) Validate(it *pb.Item) (string, error) {
+	if p, normalized, ok, err := trapAddress(it.GetAddress()); ok {
+		if err == nil {
+			err = p.validate(it.GetWireType())
+		}
+		if err == nil && drv.Count(it) > 1 {
+			err = errors.New("a trap point is one value")
+		}
+		return normalized, err
+	}
 	o, err := oid(it.GetAddress())
 	if err != nil {
 		return "", err
@@ -206,7 +230,30 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 		return nil, fmt.Errorf("the agent at %s refused a read of sysUpTime (%s): check the community's rights", c.Host, r.Error)
 	}
 	g.Context = context.Background()
-	return &conn{g: g, cfg: c}, nil
+	from, err := addressesOf(ctx, c.Host)
+	if err != nil {
+		_ = g.Conn.Close()
+		return nil, err
+	}
+	id := drv.ConnectionOf(ctx)
+	return &conn{g: g, cfg: c, id: id, from: from, book: bookFor(id), failed: make(chan error, 1)}, nil
+}
+
+// addressesOf is the agent's addresses, the sources its notifications are taken from.
+func addressesOf(ctx context.Context, host string) (map[netip.Addr]bool, error) {
+	out := map[netip.Addr]bool{}
+	if a, err := netip.ParseAddr(host); err == nil {
+		out[a.Unmap()] = true
+		return out, nil
+	}
+	as, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, fmt.Errorf("the agent's host %s: %w", host, err)
+	}
+	for _, a := range as {
+		out[a.Unmap()] = true
+	}
+	return out, nil
 }
 
 // explain says what an agent's silence or refusal most likely means.
@@ -230,6 +277,12 @@ type conn struct {
 	mu  sync.Mutex // a gosnmp client runs one request at a time
 	g   *gosnmp.GoSNMP
 	cfg Config
+	id  string // the connection (drv.ConnectionOf), for Trace and its book
+	// from: the agent's addresses (its notifications come from one); book: what its notifications set
+	from   map[netip.Addr]bool
+	book   *book
+	failed chan error
+	once   sync.Once
 }
 
 func (c *conn) Close() error { return c.g.Conn.Close() }
@@ -273,6 +326,16 @@ func (c *conn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) 
 		oids := make([]string, 0, len(batch))
 		at := map[string][]int{}
 		for i, it := range batch {
+			if p, _, ok, err := trapAddress(it.GetAddress()); ok {
+				// what the notifications set, as they last set it
+				if err == nil && c.book != nil {
+					out[start+i] = c.book.value(it, p, now)
+				}
+				if out[start+i] == nil {
+					out[start+i] = drv.Bad(it.GetItemId(), drv.QualityBad, now)
+				}
+				continue
+			}
 			o, err := oid(it.GetAddress())
 			if err != nil {
 				out[start+i] = drv.Bad(it.GetItemId(), drv.QualityBad, now)
@@ -375,6 +438,10 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		it := w.GetItem()
 		st := &pb.WriteStatus{ItemId: it.GetItemId()}
 		out[i] = st
+		if _, _, ok, _ := trapAddress(it.GetAddress()); ok {
+			st.Error = "a trap point is set by the agent's notifications, not written"
+			continue
+		}
 		o, err := oid(it.GetAddress())
 		if err != nil {
 			st.Error = err.Error()
