@@ -32,6 +32,13 @@ type Resetter interface {
 	Reset()
 }
 
+// Runner is a Role that follows the PLC program's RUN and STOP (a PROFINET controller's outputs: substitute values
+// while the program stops). A role is in RUN until told otherwise: Running(false) comes before the first Apply of a
+// role made while the program stops, and Running at each change.
+type Runner interface {
+	Running(run bool)
+}
+
 // Actor is a Role with actions the IDE asks for (a GSDML or EDS file to make, a device to find).
 type Actor interface {
 	Act(ctx context.Context, action string) (string, error)

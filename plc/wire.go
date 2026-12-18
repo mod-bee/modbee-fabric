@@ -17,15 +17,16 @@ import (
 
 // Frame kinds.
 const (
-	KindConfig     byte = 1 // runtime -> program: JSON
-	KindValues     byte = 2 // runtime -> program: u32 count, then per value u32 variable, u16 length, bytes
-	KindWrites     byte = 3 // program -> runtime: the same layout
-	KindStatus     byte = 4 // program -> runtime: JSON
-	KindLog        byte = 5 // program -> runtime: a line of text
-	KindHello      byte = 6 // program -> runtime: JSON {"version", "protocols"}
-	KindAction     byte = 7 // runtime -> program: JSON {"id", "action"}
-	KindActionDone byte = 8 // program -> runtime: JSON {"id", "ok", "why"}
-	KindReset      byte = 9 // runtime -> program: u8 task; a cold start set every variable to its initial value (that task's copy comes next)
+	KindConfig     byte = 1  // runtime -> program: JSON
+	KindValues     byte = 2  // runtime -> program: u32 count, then per value u32 variable, u16 length, bytes
+	KindWrites     byte = 3  // program -> runtime: the same layout
+	KindStatus     byte = 4  // program -> runtime: JSON
+	KindLog        byte = 5  // program -> runtime: a line of text
+	KindHello      byte = 6  // program -> runtime: JSON {"version", "protocols"}
+	KindAction     byte = 7  // runtime -> program: JSON {"id", "action"}
+	KindActionDone byte = 8  // program -> runtime: JSON {"id", "ok", "why"}
+	KindReset      byte = 9  // runtime -> program: u8 task; a cold start set every variable to its initial value (that task's copy comes next)
+	KindState      byte = 10 // runtime -> program: u8 1 the PLC program runs (RUN), 0 it does not (STOP, a fault, none); after each configuration and on each change
 )
 
 // MaxFrame is the largest frame either side takes.

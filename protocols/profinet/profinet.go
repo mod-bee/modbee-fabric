@@ -89,6 +89,9 @@ func (p *Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error
 		return nil, fmt.Errorf("device %s: %w", c.StationName, err)
 	}
 	cn.dev = d
+	if drv.AppStopped(ctx) {
+		d.SetRun(false) // the application stops: its outputs bad from the first frame (SetRun)
+	}
 	wctx, cancel := context.WithTimeout(ctx, c.connectTimeout())
 	defer cancel()
 	if err := d.WaitState(wctx, controller.StateRunning); err != nil {
@@ -171,6 +174,11 @@ func (c *conn) state(from, to controller.State, err error) {
 
 // Failed: the device stopped exchanging data (drv.Watcher).
 func (c *conn) Failed() <-chan error { return c.failed }
+
+// SetRun: the application (the PLC program) went to RUN or STOP. In STOP the output frames say so (ProviderState STOP)
+// and every output is bad (IOPS), so the device applies its substitute values, as an IO controller's application stop
+// does; the outputs given are kept and go again on RUN.
+func (c *conn) SetRun(run bool) { c.dev.SetRun(run) }
 
 func (c *conn) alarm(e controller.AlarmEvent) {
 	a := alarmOf(e.Notification, e.Received)

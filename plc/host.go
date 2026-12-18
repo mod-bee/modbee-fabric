@@ -41,6 +41,7 @@ type Host struct {
 	nodes map[string]*running // by node id: the host's goroutine only
 	objs  *objects
 	ctx   context.Context // Run's
+	stop  bool            // the PLC program is not in RUN (KindState): the host's goroutine only
 }
 
 type running struct {
@@ -121,6 +122,10 @@ func (h *Host) Run(ctx context.Context) error {
 				if len(e.payload) == 1 {
 					h.reset(int(e.payload[0]))
 				}
+			case KindState:
+				if len(e.payload) == 1 {
+					h.running(e.payload[0] != 0)
+				}
 			}
 		}
 	}
@@ -152,6 +157,21 @@ func (h *Host) reset(task int) {
 	h.objs.reset(task)
 	for _, r := range rs {
 		r.Reset()
+	}
+}
+
+// running: the PLC program went to RUN (true) or out of it; every role that follows it is told.
+func (h *Host) running(run bool) {
+	h.stop = !run
+	ids := make([]string, 0, len(h.nodes))
+	for id := range h.nodes {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if r, ok := h.nodes[id].role.(Runner); ok {
+			r.Running(run)
+		}
 	}
 }
 
@@ -243,6 +263,7 @@ func (h *Host) configure(ctx context.Context, payload []byte) {
 func (h *Host) start(ctx context.Context, r *running) {
 	n := r.node
 	r.err, r.disabled = "", false
+	fresh := false
 	if r.role == nil {
 		f, ok := factory(n.Type)
 		if !ok {
@@ -256,8 +277,12 @@ func (h *Host) start(ctx context.Context, r *running) {
 		r.env = &env{h: h}
 		h.objs.newRole(n.ID)
 		r.role = f(r.env)
+		fresh = true
 	}
 	r.env.set(n.ID, n.Name)
+	if rr, ok := r.role.(Runner); ok && fresh && h.stop {
+		rr.Running(false) // a new role while the program stops (made again by xEnable, xConfirmError, a new node)
+	}
 	if err := r.role.Apply(r.ctx, n); err != nil {
 		r.err = err.Error()
 		h.Logf("%s: %v", n.Name, err)

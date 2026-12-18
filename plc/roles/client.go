@@ -118,6 +118,9 @@ type client struct {
 	devOf   map[uint32]*device
 	nextID  uint32
 	problem []string
+	// stop: the PLC program is not in RUN (Running); keep: the node's substituteOnStop is false, so the devices'
+	// connections are not told (a PROFINET controller's outputs keep flowing)
+	stop, keep bool
 
 	subMu sync.Mutex
 	sub   *stream[pb.SubscriptionCtl, pb.ValueBatch]
@@ -283,6 +286,12 @@ func (c *client) build(ctx context.Context, host *localHost, d *plc.Node, proble
 func (c *client) Apply(ctx context.Context, n *plc.Node) error {
 	host := drivers()
 	var problems []string
+	var set struct {
+		SubstituteOnStop *bool `json:"substituteOnStop"`
+	}
+	if err := n.SettingsInto(&set); err != nil {
+		problems = append(problems, err.Error())
+	}
 	next := map[string]*device{}
 	var order []string
 	for _, d := range n.Children {
@@ -342,10 +351,21 @@ func (c *client) Apply(ctx context.Context, n *plc.Node) error {
 		}
 	}
 	c.problem = problems
+	c.keep = set.SubstituteOnStop != nil && !*set.SubstituteOnStop
+	run := !c.stop || c.keep
+	ids := make([]string, 0, len(c.devices))
+	for id := range c.devices {
+		ids = append(ids, id)
+	}
 	c.mu.Unlock()
 
 	for _, old := range gone {
 		c.closeDevice(host, old)
+		host.h.SetRun(old.id, true) // forgotten (a device of the same id is told again below)
+	}
+	// before a new device is opened: dialled while the program stops, it starts so
+	for _, id := range ids {
+		host.h.SetRun(id, run)
 	}
 	for _, d := range fresh {
 		c.openDevice(host, d)
@@ -779,6 +799,23 @@ func (c *client) input(v int) (any, bool) {
 		}
 	}
 	return val, has
+}
+
+// Running: the PLC program went to RUN or out of it. The devices' connections follow it (plc.Runner, driver.Runner: a
+// PROFINET device applies its substitute values while the program stops) unless the node's substituteOnStop is false.
+func (c *client) Running(run bool) {
+	c.mu.Lock()
+	c.stop = !run
+	run = run || c.keep
+	ids := make([]string, 0, len(c.devices))
+	for id := range c.devices {
+		ids = append(ids, id)
+	}
+	c.mu.Unlock()
+	host := drivers()
+	for _, id := range ids {
+		host.h.SetRun(id, run)
+	}
 }
 
 func (c *client) Status() any {
