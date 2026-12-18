@@ -30,26 +30,41 @@ func TestValidateTakesTheCatalogsNodeIDsAndRefusesPlainText(t *testing.T) {
 	}
 }
 
-func TestTheWatchReportsALostConnectionOnceAndNeverItsOwnClose(t *testing.T) {
+// A connection lost is told as lost and back while the client recovers it (Recoverer), each change once; only a client
+// that gave up (Closed) is a failed connection, once, and never its own close.
+func TestTheWatchTellsALossAndAFailure(t *testing.T) {
 	w := newWatch()
-	w.state(opcua.Connecting) // while dialling: not a failure
+	w.state(opcua.Connecting) // while dialling: nothing
 	w.state(opcua.Connected)
 	w.up.Store(true)
 	w.state(opcua.Connected)
-	select {
-	case err := <-w.failed:
-		t.Fatalf("failed while connected: %v", err)
-	default:
+	if len(w.failed) != 0 || len(w.recov) != 0 {
+		t.Fatal("told something while connected")
+	}
+	w.state(opcua.Disconnected)
+	w.state(opcua.Reconnecting)
+	if err := <-w.recov; err == nil || !strings.Contains(err.Error(), "lost") {
+		t.Fatalf("want a loss, got %v", err)
+	}
+	if len(w.recov) != 0 || len(w.failed) != 0 {
+		t.Fatal("a loss told twice, or as a failure")
+	}
+	w.state(opcua.Connected)
+	if err := <-w.recov; err != nil {
+		t.Fatalf("want back, got %v", err)
 	}
 	w.state(opcua.Reconnecting)
-	w.state(opcua.Disconnected)
-	if err := <-w.failed; err == nil || !strings.Contains(err.Error(), "lost") {
-		t.Fatalf("want a lost connection, got %v", err)
+	w.state(opcua.Connected) // lost and back before anyone looked: only the latest waits
+	if err := <-w.recov; err != nil || len(w.recov) != 0 {
+		t.Fatalf("the latest is back, got %v", err)
 	}
-	select {
-	case err := <-w.failed:
-		t.Fatalf("reported twice: %v", err)
-	default:
+	w.state(opcua.Closed)
+	w.state(opcua.Closed)
+	if err := <-w.failed; err == nil {
+		t.Fatal("want a failure")
+	}
+	if len(w.failed) != 0 {
+		t.Fatal("failed twice")
 	}
 	c := newWatch()
 	c.up.Store(true)

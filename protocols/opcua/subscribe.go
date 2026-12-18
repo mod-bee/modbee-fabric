@@ -267,6 +267,15 @@ func (c *conn) notifications(ctx context.Context, ch <-chan *opcua.PublishNotifi
 						vals = append(vals, toValue(m.itemID, mi.Value))
 					}
 				}
+			case *ua.StatusChangeNotification:
+				// the server ended the subscription (Bad_Timeout: no Publish reached it in time; Part 4 7.25.4): its
+				// points are not followed until the client has made it again, whose first notification has them all
+				if q := quality(x.Status); q != drv.QualityGood {
+					now := time.Now().UnixMilli()
+					for _, m := range handles {
+						vals = append(vals, drv.Bad(m.itemID, q, now))
+					}
+				}
 			case *ua.EventNotificationList:
 				for _, ev := range x.Events {
 					m, ok := handles[ev.ClientHandle]

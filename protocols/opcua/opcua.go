@@ -168,22 +168,50 @@ func pemDER(s, kind string) ([]byte, error) {
 	return b.Bytes, nil
 }
 
-// watch turns the client's own state into the SDK's Watcher: a points-by-subscription connection is never read, so a
-// server that went away (its channel closed, the client reconnecting) would otherwise stay UP. Once connected, any
-// state but Connected is a failed connection: the host shows it, closes this client and redials with its backoff.
+// watch turns the client's own state into the SDK's Watcher and Recoverer. A connection lost is recovered by the client
+// itself (AutoReconnect): a new secure channel, the session restored or made again, the subscriptions transferred, the
+// notifications sent meanwhile republished, those that cannot be recreated. Meanwhile it is lost (Recovering: the host
+// shows it, keeps the subscriptions, and reads the points again once it is back); only a client that gave up (Closed,
+// as after a refused connection) is a failed connection, which the host closes and dials again with its backoff.
 type watch struct {
 	up, closing atomic.Bool
 	once        sync.Once
 	failed      chan error
+	mu          sync.Mutex
+	lost        bool
+	recov       chan error // the latest loss, or nil once back
 }
 
-func newWatch() *watch { return &watch{failed: make(chan error, 1)} }
+func newWatch() *watch { return &watch{failed: make(chan error, 1), recov: make(chan error, 1)} }
 
 func (w *watch) state(s opcua.ConnState) {
-	if !w.up.Load() || w.closing.Load() || s == opcua.Connected {
+	if !w.up.Load() || w.closing.Load() {
 		return
 	}
-	w.once.Do(func() { w.failed <- fmt.Errorf("the server's connection was lost (%v)", s) })
+	switch s {
+	case opcua.Closed:
+		w.once.Do(func() { w.failed <- errors.New("the server's connection was lost and could not be recovered") })
+	case opcua.Connected:
+		w.tell(nil)
+	case opcua.Disconnected, opcua.Reconnecting:
+		w.tell(fmt.Errorf("the server's connection was lost (%v): recovering the session and its subscriptions", s))
+	}
+}
+
+// tell passes a loss (err) or a return (nil) on, when it changes; only the latest waits. It never blocks: the client
+// calls state from its own goroutine.
+func (w *watch) tell(err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.lost == (err != nil) {
+		return
+	}
+	w.lost = err != nil
+	select {
+	case <-w.recov:
+	default:
+	}
+	w.recov <- err
 }
 
 type conn struct {
@@ -229,6 +257,9 @@ func (c *conn) readLimits(ctx context.Context) {
 }
 
 func (c *conn) Failed() <-chan error { return c.w.failed }
+
+// Recovering: the server's connection lost and being recovered by the client, and back (drv.Recoverer).
+func (c *conn) Recovering() <-chan error { return c.w.recov }
 
 func (c *conn) Close() error {
 	c.w.closing.Store(true)
@@ -358,9 +389,13 @@ func goValue(v any) any {
 }
 
 func toValue(itemID uint32, dv *ua.DataValue) *pb.Value {
+	// the source's time; without it the server's (Part 4 7.11), the client's only when the server gives neither
 	ts := time.Now().UnixMilli()
-	if !dv.SourceTimestamp.IsZero() {
+	switch {
+	case !dv.SourceTimestamp.IsZero():
 		ts = dv.SourceTimestamp.UnixMilli()
+	case !dv.ServerTimestamp.IsZero():
+		ts = dv.ServerTimestamp.UnixMilli()
 	}
 	if dv.Value == nil || quality(dv.Status) == drv.QualityBad {
 		return drv.Bad(itemID, quality(dv.Status), ts)
