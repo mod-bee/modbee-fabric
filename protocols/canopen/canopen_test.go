@@ -454,3 +454,77 @@ func TestPositionedPdoPoints(t *testing.T) {
 		}
 	}
 }
+
+// A PDO whose configuration cannot be read when it is subscribed (the node not configured yet, or silent) does not hold
+// up the subscription: it is reported bad at once and followed once it can be, here after the node's boot-up.
+func TestAPdoNotYetReadableIsBadThenFollowed(t *testing.T) {
+	c, n := rig(t, "canopen-later")
+	vals := make(chan *pb.Value, 64)
+	begun := time.Now()
+	stop, err := c.Subscribe(context.Background(), []*pb.Item{
+		item(1, "TRANSMIT_PDO_5:5:UNSIGNED16", pb.WireType_UINT16), // node 5 has no 0x1804 yet
+		item(2, "TRANSMIT_PDO_5:9:UNSIGNED16", pb.WireType_UINT16), // node 9 is silent: its SDO times out (500 ms)
+	}, 50, func(v []*pb.Value) {
+		for _, x := range v {
+			vals <- x
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if d := time.Since(begun); d > 200*time.Millisecond {
+		t.Fatalf("Subscribe took %v: it waited for the PDO configurations", d)
+	}
+	next := func(id uint32, what string) *pb.Value {
+		t.Helper()
+		for deadline := time.After(3 * time.Second); ; {
+			select {
+			case v := <-vals:
+				if v.GetItemId() == id {
+					return v
+				}
+			case <-deadline:
+				t.Fatalf("no report of item %d (%s)", id, what)
+			}
+		}
+	}
+	if v := next(1, "bad"); v.GetQuality() != drv.QualityBad {
+		t.Fatalf("first report %v, want bad", v)
+	}
+
+	n.mu.Lock()
+	n.od[[2]int{0x1804, 1}] = []byte{0x95, 0x01, 0, 0} // COB-ID 0x195
+	n.od[[2]int{0x1804, 2}] = []byte{0xFF}
+	n.od[[2]int{0x1A04, 0}] = []byte{1}
+	n.od[[2]int{0x1A04, 1}] = []byte{0x10, 0x00, 0x00, 0x20} // 0x2000/0, 16 bits
+	n.mu.Unlock()
+	n.send(0x705, 0x00) // boot-up
+	sent := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			n.send(0x195, 0x34, 0x12)
+			select {
+			case <-sent:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	})
+	defer func() { close(sent); wg.Wait() }()
+	for deadline := time.After(800 * time.Millisecond); ; { // before the 1 s retry: the boot-up tried it again
+		select {
+		case v := <-vals:
+			if v.GetItemId() != 1 || v.GetQuality() != drv.QualityGood {
+				continue
+			}
+			if got, _ := drv.FromValue(v); got != uint64(0x1234) {
+				t.Fatalf("followed PDO read %v", got)
+			}
+			return
+		case <-deadline:
+			t.Fatal("the PDO was not followed after the node's boot-up")
+		}
+	}
+}

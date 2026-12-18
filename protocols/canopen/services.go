@@ -45,6 +45,8 @@ func (c *conn) onEvent(e master.Event) {
 		}
 	case master.EventBootUp:
 		c.mu.Lock()
+		close(c.bootUp) // the PDOs not yet followed are tried again
+		c.bootUp = make(chan struct{})
 		var stale []pdoKey
 		for k := range c.pdos {
 			if k.node == n {
@@ -215,7 +217,7 @@ func (c *conn) sent(f *canbus.Frame) {
 	if f.IsExtended() {
 		key |= 1 << 31
 	}
-	c.deliver(key, data)
+	c.deliver(key, data, time.Now())
 }
 
 // setBoot registers the boot procedure of the nodes the EDS describes (every node when it names none): at each

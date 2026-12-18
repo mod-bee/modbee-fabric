@@ -205,7 +205,7 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 		last: map[string]heard{}, followed: map[string]bool{}, byFrame: map[uint32][]point{}, frames: map[uint32][]byte{},
 		clients: map[[2]int]*sdo.Client{}, pdos: map[pdoKey]pdo.Config{}, rpdo: map[pdoKey][][]byte{},
 		guarded: map[int]bool{}, monitored: map[int]bool{}, booted: map[int]string{}, arrived: make(chan struct{}),
-		listeners: map[int]func(string, heard){}, failed: make(chan error, 1), done: make(chan struct{})}
+		listeners: map[int]func(string, heard){}, bootUp: make(chan struct{}), failed: make(chan error, 1), done: make(chan struct{})}
 	if err := cn.start(); err != nil {
 		cn.closeServices()
 		_ = b.Close()
@@ -358,6 +358,7 @@ type conn struct {
 	booted    map[int]string // each node's last boot procedure: "done" or why it failed
 	assigned  []lss.Assignment
 	arrived   chan struct{}
+	bootUp    chan struct{} // closed (and made again) at a node's boot-up: PDOs not yet followed are tried again
 	listeners map[int]func(string, heard)
 	next      int
 	lssMu     sync.Mutex // one LSS exchange at a time
@@ -469,8 +470,8 @@ func (p point) event() bool {
 // follow keeps the frames and messages of these event points from now on: a PDO's frames (its COB-ID the predefined
 // one of PDOs 1 to 4 positioned by byte, else the node's own, read over SDO), a node's heartbeat (supervised when the
 // connection says so), the NMT service, a guarded node's answers. A PDO whose configuration cannot be read is not
-// followed: it reads bad, and the next read tries again.
-func (c *conn) follow(ctx context.Context, ps []point) {
+// followed: it reads bad, and the next read tries again; it is among those returned.
+func (c *conn) follow(ctx context.Context, ps []point) (missing []point) {
 	for _, p := range ps {
 		c.mu.Lock()
 		done := c.followed[p.address()]
@@ -483,6 +484,7 @@ func (c *conn) follow(ctx context.Context, ps []point) {
 		case kindPDO, kindPDOObject:
 			cob, err := c.cobOf(ctx, p)
 			if err != nil {
+				missing = append(missing, p)
 				continue
 			}
 			key = frameKey(cob)
@@ -511,25 +513,44 @@ func (c *conn) follow(ctx context.Context, ps []point) {
 		}
 		c.mu.Unlock()
 	}
+	return missing
 }
 
-// receive passes each data frame on the bus on (deliver).
+// receive passes each data frame on the bus on (deliver), with the time the transport received it. A full queue keeps
+// the newest frames (canbus DropOldest), which the library counts (Subscription.Dropped).
 func (c *conn) receive() {
-	for f := range c.sub.Frames() {
-		if f.IsRemote() || f.IsError() {
-			continue
+	take := func() {
+		for f, ok := c.sub.TryReceive(); ok; f, ok = c.sub.TryReceive() {
+			if f.IsRemote() || f.IsError() {
+				continue
+			}
+			key := uint32(f.ID)
+			if f.IsExtended() {
+				key |= 1 << 31
+			}
+			at := f.Timestamp
+			if at.IsZero() {
+				at = time.Now()
+			}
+			c.deliver(key, slices.Clone(f.Data[:f.Len]), at)
 		}
-		key := uint32(f.ID)
-		if f.IsExtended() {
-			key |= 1 << 31
+	}
+	for {
+		select {
+		case <-c.sub.Ready():
+			take()
+		case <-c.sub.Done():
+			take()
+			return
+		case <-c.done:
+			return
 		}
-		c.deliver(key, slices.Clone(f.Data[:f.Len]))
 	}
 }
 
 // deliver passes a frame to the points that follow its identifier: a heartbeat to its node's, an NMT command to its
 // target's (one to all nodes to every one) and to the NMT point of no node, a PDO to its values and objects.
-func (c *conn) deliver(key uint32, data []byte) {
+func (c *conn) deliver(key uint32, data []byte, now time.Time) {
 	c.mu.Lock()
 	ps := slices.Clone(c.byFrame[key])
 	if key > 0x700 && key <= 0x77F {
@@ -539,7 +560,6 @@ func (c *conn) deliver(key uint32, data []byte) {
 		c.frames[key] = data
 	}
 	c.mu.Unlock()
-	now := time.Now()
 	for _, p := range ps {
 		h := heard{data: data, at: now}
 		switch p.kind {
@@ -923,7 +943,6 @@ func (c *conn) Cyclic() bool { return true }
 // stale when it falls silent for longer than staleMs; a point that is asked for read at the period.
 func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, send func([]*pb.Value)) (func(), error) {
 	ps, errs, events := c.points(items)
-	c.follow(ctx, events)
 	byTag := map[string][]int{}
 	var asked []int
 	for i := range items {
@@ -961,6 +980,9 @@ func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32,
 		send(now)
 	}
 	stop := make(chan struct{})
+	// the event points are followed on a goroutine of their own (a PDO's configuration is read over SDO, one node
+	// after another): the scan class does not wait for them
+	go c.followAll(ctx, events, items, ps, periodMs, stop, send)
 	if len(asked) > 0 {
 		go c.poll(ctx, items, ps, asked, periodMs, stop, send)
 	}
@@ -974,6 +996,45 @@ func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32,
 		delete(c.listeners, key)
 		c.mu.Unlock()
 	}, nil
+}
+
+// followAll follows a subscription's event points. A PDO whose configuration cannot be read (the node silent, or not
+// yet configured) is reported bad, and tried again at the period and at each boot-up, until it is followed.
+func (c *conn) followAll(ctx context.Context, events []point, items []*pb.Item, ps []point, periodMs uint32, stop chan struct{}, send func([]*pb.Value)) {
+	missing := c.follow(ctx, events)
+	retry := max(time.Duration(periodMs)*time.Millisecond, time.Second)
+	for len(missing) > 0 {
+		gone := map[string]bool{}
+		for _, p := range missing {
+			gone[p.address()] = true
+		}
+		var bad []*pb.Value
+		for i, p := range ps {
+			if gone[p.address()] {
+				bad = append(bad, drv.Bad(items[i].GetItemId(), drv.QualityBad, time.Now().UnixMilli()))
+			}
+		}
+		send(bad)
+		c.mu.Lock()
+		boot := c.bootUp
+		c.mu.Unlock()
+		t := time.NewTimer(retry)
+		select {
+		case <-stop:
+			t.Stop()
+			return
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-c.done:
+			t.Stop()
+			return
+		case <-boot:
+		case <-t.C:
+		}
+		t.Stop()
+		missing = c.follow(ctx, missing)
+	}
 }
 
 // poll reads the subscription's asked-for points every period (the host reports only what changed).
