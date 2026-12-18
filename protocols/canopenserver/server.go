@@ -203,14 +203,15 @@ func (s *Server) Stop() {
 	s.closeLocked()
 }
 
-// Up says whether the bus is still there; a failed one is closed (Start opens it again).
+// Up says whether the bus is still there; a failed one is closed (Start opens it again). Its transport reporting it
+// down counts (an slcan adapter's stream ended: the bus goes on, backing off, and is never done).
 func (s *Server) Up() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.bus == nil {
 		return false
 	}
-	failed := false
+	failed := s.bus.State() == canbus.StateDown
 	select {
 	case <-s.bus.Done():
 		failed = true
