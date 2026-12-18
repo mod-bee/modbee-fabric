@@ -463,3 +463,19 @@ func (c *conn) keepFaults(fun uint8, faults []iec103.RecordedFault) {
 	c.Keep(addr{kind: kindDisturbances, fun: fun}.key(), iec60870.Report{Value: int64(len(faults)), Quality: drv.QualityGood, At: now,
 		Fields: map[string]any{"functionType": int64(fun), "faults": list}})
 }
+
+// Command: how a write acts (driver.Commander). A function (an interrogation, a clock synchronization; a BOOL only
+// says to run it) runs when written; a point's write is a general command (ASDU 20). A generic entry's actual value
+// is a setting the relay keeps.
+func (Protocol) Command(it *pb.Item) drv.Command {
+	a, err := parse(it.GetAddress())
+	switch {
+	case err != nil:
+		return drv.NotCommand
+	case a.kind == kindFunction:
+		return drv.Trigger
+	case a.kind == kindPoint:
+		return drv.Control
+	}
+	return drv.NotCommand
+}

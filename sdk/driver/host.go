@@ -108,6 +108,19 @@ func (h *Host) ValidateAddress(_ context.Context, c *pb.AddressCheck) (*pb.Addre
 	return &pb.AddressResult{Ok: true, Normalized: norm}, nil
 }
 
+// CommandOf is how a write of an item of protocol t acts (Commander); NotCommand for a protocol that is not a
+// Commander or that this host does not have.
+func (h *Host) CommandOf(t string, it *pb.Item) Command {
+	p, err := h.protocol(t)
+	if err != nil {
+		return NotCommand
+	}
+	if c, ok := p.(Commander); ok {
+		return c.Command(it)
+	}
+	return NotCommand
+}
+
 // Test dials the connection on its own (it need not be open), asks what it is and measures the round trip.
 func (h *Host) Test(ctx context.Context, spec *pb.ConnectionSpec) (*pb.TestResult, error) {
 	p, err := h.protocol(spec.GetType())

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
@@ -277,4 +278,17 @@ func (a address) writable() bool {
 		return a.field != "mac"
 	}
 	return false
+}
+
+// Command: how a write acts (driver.Commander). The station's DCP writes act on the device: signal (its LED flashes;
+// a BOOL only says to) and a new name or IP suite. Outputs, records and I&M fields are values the device keeps.
+func (Protocol) Command(it *pb.Item) drv.Command {
+	a, err := parse(it.GetAddress())
+	if err != nil || a.kind != kindStation {
+		return drv.NotCommand
+	}
+	if a.field == "signal" {
+		return drv.Trigger
+	}
+	return drv.Control
 }

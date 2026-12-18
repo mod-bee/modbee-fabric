@@ -14,6 +14,9 @@ import (
 	"github.com/otfabric/go-opcua"
 	"github.com/otfabric/go-opcua/id"
 	"github.com/otfabric/go-opcua/ua"
+
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
+	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
 // A point's own options (its tag's `options`): what of the node it is, and how it is monitored. Its mode: "value"
@@ -318,4 +321,27 @@ func queryField(f string) (*ua.RelativePath, ua.AttributeID, error) {
 		}
 	}
 	return rp, a, nil
+}
+
+// Command: how a write acts (driver.Commander). A method point calls its method, an events point sends a condition
+// its command (acknowledge, confirm, shelve …) and a history point updates the history, each with the value written;
+// a value point's write sets the node's value.
+func (*Protocol) Command(it *pb.Item) drv.Command {
+	o, err := parseOptions(it.GetOptionsJson())
+	if err != nil {
+		return drv.NotCommand
+	}
+	switch o.Mode {
+	case modeMethod, modeEvents, modeHistory:
+		return drv.Control
+	}
+	return drv.NotCommand
+}
+
+// Command: a PubSub action point calls its Action with the value written (driver.Commander); a field is only read.
+func (*PubSub) Command(it *pb.Item) drv.Command {
+	if strings.HasPrefix(it.GetAddress(), "action:") {
+		return drv.Control
+	}
+	return drv.NotCommand
 }

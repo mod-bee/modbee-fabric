@@ -18,6 +18,28 @@ type Protocol interface {
 	Dial(ctx context.Context, configJSON string) (Conn, error)
 }
 
+// Command is how a write of an item acts on its device (Commander).
+type Command uint8
+
+const (
+	// NotCommand: a write sets a value the device keeps (a register, a property, a setpoint, an output).
+	NotCommand Command = iota
+	// Control: the value written is a command the device carries out once (on or off, open or close, a time to set,
+	// a name to take, a node to boot); a value of its own each time.
+	Control
+	// Trigger: a write runs a function, and a BOOL written only says to run it (an interrogation, a poll, a freeze, a
+	// reset of counters); another type carries what to run it with.
+	Trigger
+)
+
+// Commander is a Protocol some of whose items act when written instead of setting a value the device keeps. A host
+// that keeps an output image (the PLC's client roles, which send the program's values) sends such an item only when
+// the program changes it: never its start value, never again after a reconnect; a Trigger's BOOL only when it turns
+// TRUE.
+type Commander interface {
+	Command(it *pb.Item) Command
+}
+
 // Conn is one open connection to a device.
 type Conn interface {
 	// Identity: what the device says it is, for Test (may be "" when the protocol cannot say).

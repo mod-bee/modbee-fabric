@@ -11,6 +11,7 @@ import (
 
 	iec "github.com/otfabric/go-iec61850"
 
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
@@ -168,4 +169,27 @@ func (a address) key() string {
 		return "setting-group:" + a.ld + "/" + a.name
 	}
 	return "server:" + a.name
+}
+
+// Command: how a write acts (driver.Commander). A control ([CO]) is operated, a file renamed, a setting group made
+// active or taken to edit: each acts with the value written; a file's deletion and the confirmation of an edited
+// setting group run when written TRUE (FALSE does nothing). A data attribute's write (a setting, an edited setting
+// group's value) and a data set's set a value the server keeps.
+func (Protocol) Command(it *pb.Item) drv.Command {
+	a, err := parse(it.GetAddress())
+	if err != nil {
+		return drv.NotCommand
+	}
+	switch a.kind {
+	case kindDeleteFile:
+		return drv.Trigger
+	case kindSettingGroup:
+		if a.name == "confirm" {
+			return drv.Trigger
+		}
+		return drv.Control
+	case kindControl, kindRenameFile:
+		return drv.Control
+	}
+	return drv.NotCommand
 }

@@ -457,3 +457,25 @@ var (
 	errReadOnly  = errors.New("this point is read, not written")
 	errWriteOnly = errors.New("this point is written, not read")
 )
+
+// Command: how a write acts (driver.Commander). SYNC is sent when written (a BOOL only says to); TIME, an NMT
+// command, a node's STORE/RESTORE/CONFIGURE/BOOT, a program download, an LSS operation and a drive's STATE command
+// (ENABLE, QUICK_STOP, FAULT_RESET …) act with the value written. SDO and PDO values, a PDO's configuration and a
+// drive's mode and targets are values the node keeps.
+func (Protocol) Command(it *pb.Item) drv.Command {
+	p, err := tagOf(it)
+	if err != nil {
+		return drv.NotCommand
+	}
+	switch p.kind {
+	case kindSync:
+		return drv.Trigger
+	case kindTime, kindNMT, kindNode, kindProgram, kindLSS:
+		return drv.Control
+	case kindDrive:
+		if p.what == "STATE" {
+			return drv.Control
+		}
+	}
+	return drv.NotCommand
+}

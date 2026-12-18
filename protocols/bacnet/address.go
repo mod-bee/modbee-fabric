@@ -353,3 +353,14 @@ func propName(p gobacnet.PropertyIdentifier) string {
 	}
 	return strconv.Itoa(int(p))
 }
+
+// Command: a service point that takes a write acts on the device (driver.Commander): CreateObject or DeleteObject,
+// an acknowledgement, a file's contents, a time synchronization, a restart, communication control, a text message,
+// a broadcast table. A property's write sets a value the device keeps.
+func (Protocol) Command(it *pb.Item) drv.Command {
+	p, err := parse(it)
+	if err != nil || p.service == "" || !services[p.service].write {
+		return drv.NotCommand
+	}
+	return drv.Control
+}
