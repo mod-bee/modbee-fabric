@@ -251,6 +251,9 @@ func openIO(ctx context.Context, cl *client.Client, host string, cfg scanner.IOC
 	l := &ioLink{sc: sc, release: release, out: make([]byte, cfg.OutputSize), run: !cfg.Idle, listeners: map[int]chan struct{}{}}
 	cfg.Output = slices.Clone(l.out)
 	cfg.OnInput = func([]byte, bool, uint64) { l.changed() }
+	// a state the connection goes to (timed out, connecting again, connected) is reported at once, as an input is: the
+	// I/O points are not connected from its timeout on, not from the subscription's next period
+	cfg.OnState = func(ethernetip.State, error) { l.changed() }
 	l.cfg = cfg
 	if l.io, err = sc.Open(ctx, cfg); err != nil {
 		_ = sc.Close(ctx)
@@ -322,11 +325,10 @@ func (c *conn) ioOpen(ctx context.Context) (*ioLink, error) {
 // firstInput waits, for a few packet intervals at most, for the inputs the device sends once the connection is open:
 // a point read as the connection opens reads them, not "not connected".
 func (l *ioLink) firstInput(ctx context.Context) {
-	wait := max(4*l.io.Info().TORPI, time.Second)
-	deadline := time.NewTimer(wait)
+	arrived, stop := l.listen() // OnInput's signal: no polling of the image
+	defer stop()
+	deadline := time.NewTimer(max(4*l.io.Info().TORPI, time.Second))
 	defer deadline.Stop()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
 	for {
 		if _, _, at := l.io.Input(); !at.IsZero() {
 			return
@@ -336,7 +338,7 @@ func (l *ioLink) firstInput(ctx context.Context) {
 			return
 		case <-deadline.C:
 			return
-		case <-tick.C:
+		case <-arrived:
 		}
 	}
 }

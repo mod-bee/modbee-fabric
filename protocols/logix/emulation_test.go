@@ -495,3 +495,44 @@ func certificates(t *testing.T) (string, tls.Certificate) {
 	must(t, err)
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})), tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
+
+// A target that falls silent: the I/O points are not connected from the connection's timeout on (OnState), not from
+// the subscription's next period (10 s).
+func TestATimedOutIOConnectionIsReportedAtOnce(t *testing.T) {
+	ioAddress = "127.0.0.1:0"
+	tg := startTarget(t)
+	c := tg.dial(t, map[string]any{"controller": "device", "io": "exclusive-owner", "inputInstance": 100, "inputSize": 8, "outputInstance": 150,
+		"outputSize": 8, "configInstance": 151, "rpiMs": 10})
+	got := make(chan *pb.Value, 256)
+	stop, err := c.(drv.Subscriber).Subscribe(context.Background(), []*pb.Item{item(1, "I:0", pb.WireType_INT32, 1)}, 10000,
+		func(vals []*pb.Value) {
+			for _, v := range vals {
+				got <- v
+			}
+		})
+	must(t, err)
+	defer stop()
+	for good := false; !good; {
+		select {
+		case v := <-got:
+			good = v.GetQuality() == drv.QualityGood
+		case <-time.After(5 * time.Second):
+			t.Fatal("no good input")
+		}
+	}
+	_ = tg.srv.Close()
+	silent := time.Now()
+	for {
+		select {
+		case v := <-got:
+			if v.GetQuality() == drv.QualityNotConnected {
+				if took := time.Since(silent); took > 2*time.Second {
+					t.Fatalf("not connected %v after the target fell silent", took)
+				}
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the timed-out connection not reported within 5 s (the period is 10 s)")
+		}
+	}
+}
