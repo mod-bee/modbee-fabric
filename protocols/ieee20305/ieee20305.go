@@ -88,6 +88,7 @@ type conn struct {
 	mirror   map[string]float64
 	lastErr  error
 	failures int
+	changed  chan struct{} // closed (and made again) at each transition of an event or the default control
 
 	failed  chan error
 	once    sync.Once
@@ -135,17 +136,26 @@ func dial(ctx context.Context, cfg Config, log *slog.Logger) (*conn, error) {
 		return nil, err
 	}
 	x := &conn{cfg: cfg, c: c, id: client.IdentityOf(pair.Leaf), log: log, start: time.Now(), prices: map[string]float64{},
-		der: map[derResource]map[string]any{}, mirror: map[string]float64{}, failed: make(chan error, 1)}
+		der: map[derResource]map[string]any{}, mirror: map[string]float64{}, failed: make(chan error, 1), changed: make(chan struct{})}
 	ac := agent.Config{
 		Client: c, Identity: x.id, Metrics: polls{x},
-		OnDERControl:        func(context.Context, schedule.Transition) error { return nil },
-		OnDefaultDERControl: func(_ context.Context, d any) error { x.mu.Lock(); x.defaults = d; x.mu.Unlock(); return nil },
-		OnEndDeviceControl:  func(context.Context, schedule.Transition) error { return nil },
-		OnTextMessage:       func(context.Context, schedule.Transition) error { return nil },
+		// each start, end, cancel or supersede is passed on to the subscriptions at once (the agent calls these at
+		// the event's own time): a control shorter than a scan's period is reported too
+		OnDERControl: func(context.Context, schedule.Transition) error { x.wake(); return nil },
+		OnDefaultDERControl: func(_ context.Context, d any) error {
+			x.mu.Lock()
+			x.defaults = d
+			x.mu.Unlock()
+			x.wake()
+			return nil
+		},
+		OnEndDeviceControl: func(context.Context, schedule.Transition) error { x.wake(); return nil },
+		OnTextMessage:      func(context.Context, schedule.Transition) error { x.wake(); return nil },
 		OnTimeTariffInterval: func(ctx context.Context, t schedule.Transition) error {
 			if t.To == schedule.Active {
 				x.price(ctx, t.Event.Value)
 			}
+			x.wake()
 			return nil
 		},
 	}
@@ -257,6 +267,39 @@ func explain(err error, cfg Config, id client.Identity) error {
 func (x *conn) Failed() <-chan error { return x.failed }
 
 func (x *conn) fail(err error) { x.once.Do(func() { x.failed <- err }) }
+
+// wake tells the subscriptions that an event or the default control changed.
+func (x *conn) wake() {
+	x.mu.Lock()
+	close(x.changed)
+	x.changed = make(chan struct{})
+	x.mu.Unlock()
+}
+
+// Subscribe reports the items at once, at each transition of an event or the default control as it happens, and at
+// the period for what the agent reads from the server meanwhile (the host reports only what changed).
+func (x *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (func(), error) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		t := time.NewTicker(max(time.Duration(periodMs)*time.Millisecond, 50*time.Millisecond))
+		defer t.Stop()
+		for {
+			x.mu.Lock()
+			changed := x.changed
+			x.mu.Unlock()
+			if vals, err := x.Read(ctx, items); err == nil {
+				report(vals)
+			} // an error is the connection's failure, which Failed tells
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			case <-t.C:
+			}
+		}
+	}()
+	return cancel, nil
+}
 
 func (x *conn) Close() error {
 	x.closeMu.Do(func() {

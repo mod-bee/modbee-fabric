@@ -51,8 +51,9 @@ func (r *rig) count(prefix string) int {
 }
 
 // startServer runs go-ieee20305's own server with one device provisioned (PIN 111115), a DER program of primacy 1
-// whose default control limits to 80 % and whose control, active now for an hour, to 50 %, and a DER for the device.
-func startServer(t *testing.T) *rig {
+// whose default control limits to 80 % and whose control, active now for an hour, to 50 %, and a DER for the device;
+// control, if given, changes the control.
+func startServer(t *testing.T, control ...func(*sep.DERControl)) *rig {
 	t.Helper()
 	ctx := context.Background()
 	ca, caKey, err := security.TestCA("rig CA")
@@ -137,6 +138,9 @@ func startServer(t *testing.T) *rig {
 	ctl.CreationTime = sep.TimeType(now.Unix())
 	ctl.Interval = sep.DateTimeInterval{Start: sep.TimeType(now.Unix()), Duration: 3600}
 	ctl.ReplyTo, ctl.ResponseRequired = &replyTo, &flags
+	for _, f := range control {
+		f(ctl)
+	}
 	if _, err := a.Create(ctx, program+"/derc", ctl, ""); err != nil {
 		t.Fatal(err)
 	}
