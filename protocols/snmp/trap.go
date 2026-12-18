@@ -588,8 +588,8 @@ func (b *book) drop(why string, at time.Time) {
 	b.why, b.dropAt = short(why), at.UnixMilli()
 }
 
-// maxWhy is the longest reason trap:dropped reads as: a STRING of the default length, 80 characters, holds every one
-// (a value longer than its STRING variable is not written).
+// maxWhy is the longest reason trap:dropped reads as: a STRING of the default length, 80 characters, holds all of one
+// (a longer value is cut to its STRING variable, which would lose the counter's name at its end).
 const maxWhy = 80
 
 // short is a reason cut to maxWhy bytes, at a character, with "..." when cut (an error's words can be longer).

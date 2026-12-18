@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Type is an IEC 61131-3 elementary type a protocol carries: its name as the project declares it.
@@ -96,8 +97,8 @@ func Decode(t Type, b []byte) (any, error) {
 }
 
 // Encode is the bytes of a value for a variable of type t (length: a STRING's most characters), from any Go value a
-// protocol has: bool, integers, floats, time.Duration, strings (numbers in them parsed), json.Number. A value out of the
-// type's range is refused, never cut.
+// protocol has: bool, integers, floats, time.Duration, strings (numbers in them parsed), json.Number. A number out of the
+// type's range is refused, never cut; a string longer than its STRING is cut to it, as the program's assignment does.
 func Encode(t Type, length int, v any) ([]byte, error) {
 	switch t {
 	case BOOL:
@@ -114,10 +115,7 @@ func Encode(t Type, length int, v any) ([]byte, error) {
 		if b, ok := v.([]byte); ok {
 			s = string(b)
 		}
-		if length > 0 && len(s) > length {
-			return nil, fmt.Errorf("STRING(%d): %d characters", length, len(s))
-		}
-		return []byte(s), nil
+		return []byte(cut(s, length)), nil
 	case TIME:
 		var ns int64
 		switch x := v.(type) {
@@ -294,4 +292,19 @@ func toUint(v any) (uint64, error) {
 		return 0, fmt.Errorf("%d is negative", i)
 	}
 	return uint64(i), nil
+}
+
+// cut is s in at most length bytes (0: no limit), its first ones as the runtime keeps them when a STRING is assigned a
+// longer one (IEC 61131-3 6.6.1.2.2 leaves it to the implementer); UTF-8 text is cut before a character, not in it.
+func cut(s string, length int) string {
+	if length <= 0 || len(s) <= length {
+		return s
+	}
+	n := length
+	if utf8.ValidString(s) {
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+	}
+	return s[:n]
 }

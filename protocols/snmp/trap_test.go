@@ -373,7 +373,7 @@ func TestV3InformDropped(t *testing.T) {
 	if _, err := g.SendTrap(gosnmp.SnmpTrap{IsInform: true, Variables: []gosnmp.SnmpPDU{{Name: snmpTrapOID, Type: gosnmp.ObjectIdentifier, Value: linkDown}}}); err == nil {
 		t.Fatal("an SNMPv3 inform was answered")
 	}
-	// as a STRING of the default length (80) holds it: a longer value is not written into the program
+	// all of it in a STRING of the default length (80)
 	if v := r.next(t, 1); !strings.Contains(v.GetS(), "inform") || len(v.GetS()) > 80 {
 		t.Fatalf("why: %q", v.GetS())
 	}
