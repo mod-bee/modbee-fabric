@@ -24,7 +24,8 @@ import (
 // configuration assemblies written into the variables. Also Logix tags (read and written by name, as a Logix
 // controller's are) and attributes of the controller's own CIP objects.
 func init() {
-	registerServer("ethernetip-adapter", serverKind{start: eipStart, again: eipAgain})
+	registerServer("ethernetip-adapter", serverKind{start: eipStart, again: eipAgain,
+		held: func(s serving) map[string]any { return s.(*eipServing).Held() }})
 }
 
 type eipSettings struct {
@@ -234,6 +235,10 @@ func eipStart(ctx context.Context, n *plc.Node, t *tags, logf func(string, ...an
 	if err := s.SetConfig(cfg); err != nil {
 		return nil, nil, nil, err
 	}
+	// the scanners in the node's object: an I/O connection open, RUN or idle (its outputs held then), why one was lost
+	s.OnScanner(func(c ethernetipserver.ScannerState) {
+		plc.ReportState(t.env, "", ioDeviceState(c.Connections, c.Run, c.Lost))
+	})
 	// the server lives until it is stopped, not until the configuration's context ends
 	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	if err := s.Start(sctx, set.Port, set.IOPort); err != nil {

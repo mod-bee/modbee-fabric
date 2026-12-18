@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"net"
@@ -713,4 +714,66 @@ func TestObjectAttributes(t *testing.T) {
 	if _, err := compile(bad); err == nil {
 		t.Fatal("two tags at one attribute")
 	}
+}
+
+// The scanners as the program sees them: an I/O connection open and running; idle (program mode) with its outputs
+// held; the outputs last taken are the program's again after its cold start; a connection that ends without a
+// Forward_Close (its packets stopped) is a loss, until a connection is open again.
+func TestTheScannerIsFollowed(t *testing.T) {
+	core := &fakeCore{}
+	s, addr := start(t, testConfig(), core, "")
+	var mu sync.Mutex
+	var seen []ScannerState
+	s.OnScanner(func(c ScannerState) { mu.Lock(); seen = append(seen, c); mu.Unlock() })
+	last := func() ScannerState { mu.Lock(); defer mu.Unlock(); return seen[len(seen)-1] }
+	eventually := func(what string, ok func(ScannerState) bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); !ok(last()); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: %+v", what, last())
+			}
+		}
+	}
+	if c := last(); c.Connections != 0 || c.Run || c.Lost != "" {
+		t.Fatalf("before a scanner: %+v", c)
+	}
+	open := func() (*client.Client, *scanner.IO) {
+		c := dial(t, addr)
+		sc, err := scanner.New(c, scanner.WithLocalAddr("127.0.0.1:0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make([]byte, 8)
+		binary.LittleEndian.PutUint16(out, 77)
+		io, err := sc.Open(ctx5(t), scanner.IOConfig{ConfigInstance: 151, ConfigData: binary.LittleEndian.AppendUint32(nil, 5000),
+			OutputInstance: 150, InputInstance: 100, OutputSize: 8, InputSize: 16, RPI: 10 * time.Millisecond, Output: out})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, io
+	}
+	c, io := open()
+	eventually("open and running", func(c ScannerState) bool { return c.Connections == 1 && c.Run && c.Lost == "" })
+	waitWrites(t, core, 3)
+	io.SetRun(false)
+	eventually("idle", func(c ScannerState) bool { return c.Connections == 1 && !c.Run })
+	if h := s.Held(); fmt.Sprint(h["setpoint"]) != "77" || fmt.Sprint(h["limit"]) != "5000" {
+		t.Fatalf("held %v", h)
+	}
+	io.SetRun(true)
+	eventually("running again", func(c ScannerState) bool { return c.Run })
+
+	// the scanner goes without a Forward_Close: its session gone, its packets stop
+	_ = c.Close()
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = io.Close(cctx)
+	eventually("lost", func(c ScannerState) bool { return c.Connections == 0 && !c.Run && c.Lost != "" })
+	t.Logf("lost: %s", last().Lost)
+	if fmt.Sprint(s.Held()["setpoint"]) != "77" {
+		t.Fatalf("held after the loss %v", s.Held())
+	}
+	_, io2 := open()
+	defer func() { _ = io2.Close(context.Background()) }()
+	eventually("open again", func(c ScannerState) bool { return c.Connections == 1 && c.Run && c.Lost == "" })
 }

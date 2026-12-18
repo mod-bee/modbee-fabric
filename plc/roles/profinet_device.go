@@ -18,7 +18,8 @@ import (
 // sent to the controller every cycle and its outputs written into the program. The GSDML file the controller's
 // engineering tool takes is made from the list. Raw Ethernet: the fabric program needs CAP_NET_RAW.
 func init() {
-	registerServer("profinet-device", serverKind{start: pnStart, again: pnAgain, act: pnAct})
+	registerServer("profinet-device", serverKind{start: pnStart, again: pnAgain, act: pnAct,
+		held: func(s serving) map[string]any { return s.(*pnServing).Held() }})
 }
 
 type pnSettings struct {
@@ -128,6 +129,10 @@ func pnStart(ctx context.Context, n *plc.Node, t *tags, logf func(string, ...any
 		port.Close()
 		return nil, nil, nil, err
 	}
+	// the controller in the node's object: connected, RUN or STOP (its outputs held then), why it was lost
+	s.OnController(func(c profinetserver.ControllerState) {
+		plc.ReportState(t.env, "", ioDeviceState(c.Controllers, c.Run, c.Lost))
+	})
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	ps := &pnServing{Server: s, port: port, iface: set.Interface, gsdml: path, cancel: cancel, done: make(chan struct{})}
 	go func() {

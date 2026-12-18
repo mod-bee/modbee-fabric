@@ -148,6 +148,15 @@ func wireName(t plc.Type) string {
 	return strings.ToLower(wireOf(t).String())
 }
 
+// ioDeviceState is the state of an I/O device's node (an MB_IO_DEVICE: a PROFINET device, an EtherNet/IP adapter):
+// it runs; xConnected and uiClients its controllers; xRun whether one runs (in STOP or idle the outputs it gave last
+// are held in the program); its error why the last connection was lost other than by the controller, until one is
+// connected again.
+func ioDeviceState(controllers int, run bool, lost string) plc.NodeState {
+	return plc.NodeState{State: plc.StateRunning, Error: lost, Connected: plc.Bool(controllers > 0), Clients: plc.Int(controllers),
+		Run: plc.Bool(controllers > 0 && run)}
+}
+
 // serving is a protocol's server while it runs.
 type serving interface {
 	SetValues([]northbound.Value)

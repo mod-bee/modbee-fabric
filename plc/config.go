@@ -34,6 +34,9 @@ type Node struct {
 	Settings json.RawMessage `json:"settings"`
 	// Lists: each list's rows by list id (a field that names a variable is a Var object, null when the IDE found none).
 	Lists map[string][]json.RawMessage `json:"lists"`
+	// Object: the members of the node's IEC object (PLC1.Network.PN_Device: xRunning, eState, xConnected...) that the
+	// program has, by member name; the host writes its state into them (object.go).
+	Object map[string]*Var `json:"object,omitempty"`
 	// Children: the devices under a protocol (filled from Parent).
 	Children []*Node `json:"-"`
 }
