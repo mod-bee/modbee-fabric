@@ -52,8 +52,8 @@
     "refuse": ["analog-input", "ai:65536", "relay:1", "ai-0", "ai:x", "attribute:0", "attribute:254", "attribute:65536.1", "attribute:01", "file:", "file: x", "freeze:binary-input", "freeze:counter:65536", "assign-class:bce", "assign-class:ai:", "integrity", "freeze", "attribute:00.5", "iin:16", "iin:01", "internal-indication:100"]
   },
   "snmp": {
-    "accept": ["1.3.6.1.2.1.1.3.0", ".1.3.6.1.2.1.1.3.0", "1.3", "0.0", "2.999.4294967295", "1.3.6.1.4.1.318.1.1.1.2.2.1.0"],
-    "refuse": ["sysUpTime.0", "3.6.1", "1", "1.3.", "1..3", "1.03.6", "1.3.6.12345678901", "1.3.6 .1", "iso.3.6.1"]
+    "accept": ["1.3.6.1.2.1.1.3.0", ".1.3.6.1.2.1.1.3.0", "1.3", "0.0", "2.999.4294967295", "1.3.6.1.4.1.318.1.1.1.2.2.1.0", "trap:1.3.6.1.6.3.1.1.5.3", "trap:.1.3.6.1.6.3.1.1.5.3", "trap:*", "trap:dropped", "trap:1.3.6.1.6.3.1.1.5.3/1.3.6.1.2.1.2.2.1.1", "trap:*/1.3.6.1.6.3.1.1.4.1.0", "trap:1.3.6.1.4.1.9.0.1/.1.3.6.1.2.1.1.5.0"],
+    "refuse": ["sysUpTime.0", "3.6.1", "1", "1.3.", "1..3", "1.03.6", "1.3.6.12345678901", "1.3.6 .1", "iso.3.6.1", "trap:", "trap:linkDown", "trap:1", "trap:1.3./1.3", "trap:*/", "trap:1.3.6.1.6.3.1.1.5.3/", "trap:dropped/1.3", "trap:**", "trap:1.3/1.3/1.3"]
   },
   "serial": {
     "accept": ["line", "field:3", "slice:1:2", "regex:T=([-0-9.]+)C", "regex:a|b", "ask:W\\r|line", "ask:W\\r|field:3", "when:^ST,|field:3", "ask:W\\r|when:^ST|slice:5:9", "ask:SP?\\r|regex:SP=(.+)", "send:SP {value}\\r", "send:SP {value}\\r|expect:^OK", "send:SP {value}\\r|init:0|expect:^OK SP=", "send:X\\x02{value}\\x03|init:", "when:a\\x7Cb|line", "line ", " line", "modem:dtr", "modem:rts", "modem:cts", "modem:dsr", "modem:ri", "modem:dcd", "scan", "when:^]C1|scan", " scan"],
