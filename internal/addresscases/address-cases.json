@@ -118,5 +118,9 @@
   "ieee20305": {
     "accept": ["der/opModExpLimW", "der/default/opModMaxLimW", "der/active", "der/event", "drlc/active", "drlc/dutyCycle", "pricing/price", "pricing/touTier", "pricing/event", "message/text", "message/active", "device/lfdi", "device/sfdi", "device/registered", "device/polls", "der/status/genConnectStatus", "der/settings/setMaxW", "der/capability/rtgMaxW", "der/availability/statWAvail", "mirror/power", "mirror/energy-export"],
     "refuse": ["", "der", "der/", "der/a/b/c", "Der/active", "message/x", "device/name", "mirror/x", "mirror/", "pricing", "drlc/", "der/status/", "der/default/", "x/active", "der/opModExpLimW/"]
+  },
+  "beebus": {
+    "accept": ["5/topic/temperature", "5/topic/#12", "1/topic/#32767", "254/topic/pump 2 fault", "5/topic/a/b", "5/hreg/40", "5/hreg/0", "5/ireg/65535", "5/coil/3", "5/ists/7", " 5/topic/temperature ", "local/topic/#1", "local/topic/#1/setpoint", "local/topic/#300/line speed", "local/hreg/100", "local/coil/0", "local/ists/9", "local/ireg/30", "$bus/members", "$bus/rotationMs", "$bus/state", "$bus/nodes", "$bus/crcErrors", "$node/5/alive", "$node/254/topics", "$node/1/hopMs"],
+    "refuse": ["", "0/topic/x", "255/topic/x", "05/topic/x", "5/topic/", "5/topic/#0", "5/topic/#32768", "5/topic/#012", "5/topic/te*mp", "5/topic/te?mp", "5/topic/#abc", "5/topic/ x", "5/topic//x", "5/hreg/65536", "5/hreg/01", "5/HREG/40", "5/holding/40", "5/hreg", "local/topic/temperature", "local/topic/#0", "local/topic/#1/", "local/hreg/-1", "local/5/hreg", "$bus/nope", "$bus/", "$node/0/alive", "$node/5/nope", "$node/5", "topic/x", "5/topic/#12/x"]
   }
 }
