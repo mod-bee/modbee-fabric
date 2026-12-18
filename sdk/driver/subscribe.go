@@ -221,6 +221,7 @@ func (s *subscription) runClass(ctx context.Context, class string, periodMs uint
 	}()
 	var stopNative func()
 	nativeGen := -1
+	reread := false // the native subscription's connection was lost and recovers: read its items once it is back
 	slow := false
 	defer func() {
 		if stopNative != nil {
@@ -232,9 +233,24 @@ func (s *subscription) runClass(ctx context.Context, class string, periodMs uint
 		l, err := s.host.link(s.conn)
 		if err == nil {
 			moved = l.changes()
-			conn, gen := l.current()
+			conn, gen, lost := l.held()
 			if sub, ok := conn.(Subscriber); ok && conn != nil {
-				if gen != nativeGen {
+				switch {
+				case lost:
+					// recovering on its own (Recoverer): its subscriptions are kept, its items not connected until
+					// it is back, and read then
+					gathered.send()
+					s.report(allBad(items, QualityNotConnected, time.Now().UnixMilli()))
+					reread = gen == nativeGen
+				case gen == nativeGen && reread:
+					reread = false
+					rctx, cancel := context.WithTimeout(ctx, time.Duration(max(periodMs*3, 5000))*time.Millisecond)
+					vals := l.readSet(rctx, rs, gathered.add)
+					cancel()
+					gathered.send()
+					s.report(vals)
+				case gen != nativeGen:
+					reread = false
 					if stopNative != nil {
 						stopNative()
 						stopNative = nil

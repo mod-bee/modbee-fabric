@@ -89,6 +89,16 @@ type Runner interface {
 	SetRun(run bool)
 }
 
+// Recoverer is a Watcher that recovers on its own from the loss of its device (an OPC UA client restores its session
+// and its subscriptions, with the notifications sent meanwhile): Recovering yields the loss, with why, and nil once the
+// connection is back. Meanwhile the host shows the link RECONNECTING and the items of its native subscriptions
+// NOT_CONNECTED, reads and writes nothing through it, and keeps it and its subscriptions; once it is back, the link is UP
+// and the items are read once (what did not change meanwhile is not notified again). Failed still ends it.
+type Recoverer interface {
+	Watcher
+	Recovering() <-chan error
+}
+
 // Watcher is a Conn that can tell on its own that it has failed (a station silent past its idle time, a client that
 // lost its session): the host closes it and redials, as it does after a failed read. Without it a connection read only
 // through native subscriptions would never be found dead.

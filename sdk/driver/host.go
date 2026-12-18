@@ -411,6 +411,7 @@ type link struct {
 	conn    Conn
 	appStop bool          // its application is in STOP (Host.SetRun)
 	gen     int           // bumps on every new connection (native subscriptions follow it)
+	lost    bool          // its connection recovers on its own (Recoverer): nothing goes through it meanwhile
 	moved   chan struct{} // closed when the connection comes or goes (changes), made again at the next
 	st      pb.LinkState
 	reason  string
@@ -429,10 +430,34 @@ func (l *link) state() pb.LinkState {
 	return l.st
 }
 
+// current is the connection to read and write through: none while it recovers (Recoverer).
 func (l *link) current() (Conn, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.lost {
+		return nil, l.gen
+	}
 	return l.conn, l.gen
+}
+
+// held is the connection, also while it recovers, which lost says: its native subscriptions are kept meanwhile.
+func (l *link) held() (c Conn, gen int, lost bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.conn, l.gen, l.lost
+}
+
+// recovering moves a connection that recovers on its own (Recoverer) to lost, with why, or back (err nil).
+func (l *link) recovering(err error) {
+	l.mu.Lock()
+	l.lost = err != nil
+	l.moveLocked()
+	l.mu.Unlock()
+	if err != nil {
+		l.set(pb.LinkState_RECONNECTING, err.Error(), err)
+		return
+	}
+	l.set(pb.LinkState_UP, "", nil)
 }
 
 // changes returns a channel closed when the link's connection next comes or goes: a scan class waits for it beside
@@ -523,22 +548,33 @@ func (l *link) run() {
 		}
 		l.mu.Unlock()
 		l.set(pb.LinkState_UP, "", nil)
-		var failed <-chan error
+		var failed, recovering <-chan error
 		if w, ok := c.(Watcher); ok {
 			failed = w.Failed()
 		}
-		select {
-		case <-l.ctx.Done():
-		case <-l.kick:
-		case err := <-failed:
-			if err != nil {
-				l.mu.Lock()
-				l.reason, l.cause = err.Error(), err
-				l.mu.Unlock()
+		if r, ok := c.(Recoverer); ok {
+			recovering = r.Recovering()
+		}
+	held:
+		for {
+			select {
+			case <-l.ctx.Done():
+				break held
+			case <-l.kick:
+				break held
+			case err := <-failed:
+				if err != nil {
+					l.mu.Lock()
+					l.reason, l.cause = err.Error(), err
+					l.mu.Unlock()
+				}
+				break held
+			case err := <-recovering:
+				l.recovering(err)
 			}
 		}
 		l.mu.Lock()
-		l.conn = nil
+		l.conn, l.lost = nil, false
 		l.moveLocked()
 		l.mu.Unlock()
 		if l.ctx.Err() == nil {
