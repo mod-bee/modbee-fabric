@@ -160,7 +160,7 @@ func (p SV) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &svConn{cfg: c, streams: map[string]*svStream{}, layouts: map[string]*sv.ControlBlock{}, hearing: newHearing()}
+	s := &svConn{cfg: c, streams: map[string]*svStream{}, listeners: map[int]func(string){}, layouts: map[string]*sv.ControlBlock{}, hearing: newHearing()}
 	sub, err := sv.NewSubscriber(t, sv.SubscriberConfig{AcceptSimulation: c.AcceptSimulation})
 	if err != nil {
 		_ = t.Close()
@@ -194,6 +194,9 @@ func (p SV) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 	}
 	rctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	for _, ss := range s.subs {
+		go s.watch(rctx, ss)
+	}
 	go func() {
 		err := sub.Run(rctx)
 		if rctx.Err() == nil {
@@ -230,16 +233,6 @@ type svStream struct {
 	confRev  uint32
 	sim      bool
 	members  []string
-	since    time.Time // the first sample, and the samples since
-	samples  uint64
-}
-
-// rate: the samples per second heard since the first (0 until a tenth of a second has passed).
-func (st *svStream) rate() float64 {
-	if d := st.last.Sub(st.since).Seconds(); d >= 0.1 && st.samples > 1 {
-		return float64(st.samples-1) / d
-	}
-	return 0
 }
 
 type svConn struct {
@@ -249,8 +242,10 @@ type svConn struct {
 	cancel  context.CancelFunc
 	layouts map[string]*sv.ControlBlock // by svID, from the SCL file
 
-	mu      sync.Mutex
-	streams map[string]*svStream
+	mu        sync.Mutex
+	streams   map[string]*svStream
+	listeners map[int]func(svID string)
+	next      int
 
 	*hearing
 }
@@ -340,7 +335,7 @@ func (s *svConn) onSample(smp *sv.Sample) {
 		if st != nil && wrap == 0 {
 			w = st.window
 		}
-		st = &svStream{window: w, rings: make([][]float64, len(vals)), since: smp.Received}
+		st = &svStream{window: w, rings: make([][]float64, len(vals))}
 		for i := range st.rings {
 			st.rings[i] = make([]float64, w)
 		}
@@ -352,7 +347,6 @@ func (s *svConn) onSample(smp *sv.Sample) {
 	st.next = (st.next + 1) % st.window
 	st.filled = min(st.filled+1, st.window)
 	st.quals, st.members = quals, members
-	st.samples++
 	st.last, st.smpCnt, st.smpSynch, st.confRev, st.sim = smp.Received, a.SmpCnt, a.SmpSynch, a.ConfRev, smp.Frame != nil && smp.Frame.Simulation
 }
 
@@ -418,14 +412,14 @@ func (s *svConn) value(it *pb.Item, p svPoint) *pb.Value {
 	if st == nil {
 		return drv.Bad(it.GetItemId(), drv.QualityNotConnected, nowMs())
 	}
-	down := s.stopped(&snap)
+	stats, _ := s.stats(p.svID)
+	down := s.stopped(&snap) || stats.Status == sv.StatusTimeout
 	if p.field != "" && p.field != "#" {
-		stats, _ := s.stats(p.svID)
 		status := stats.Status.String()
 		if down {
 			status = sv.StatusTimeout.String()
 		}
-		v := map[string]any{"smpCnt": uint64(snap.smpCnt), "rate": snap.rate(), "lost": stats.Lost, "status": status, "smpSynch": uint64(snap.smpSynch),
+		v := map[string]any{"smpCnt": uint64(snap.smpCnt), "rate": stats.Rate, "lost": stats.Lost, "status": status, "smpSynch": uint64(snap.smpSynch),
 			"confRev": uint64(snap.confRev), "asdus": stats.ASDUs, "simulation": snap.sim}[p.field]
 		q := uint32(drv.QualityGood)
 		if down && p.field != "status" {
@@ -486,8 +480,12 @@ func (s *svConn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error
 		for {
 			s.mu.Lock()
 			st := s.streams[p.svID]
-			full := st != nil && st.filled == st.window && (p.field != "rate" || st.rate() > 0)
+			full := st != nil && st.filled == st.window
 			s.mu.Unlock()
+			if full && p.field == "rate" {
+				stats, _ := s.stats(p.svID)
+				full = stats.Rate > 0
+			}
 			if full || time.Now().After(deadline) || ctx.Err() != nil {
 				break
 			}
@@ -498,15 +496,85 @@ func (s *svConn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error
 	return out, nil
 }
 
-// Subscribe reports the streams' points at the period (a stream is a continuous waveform: each period's value).
+// watch tells the subscriptions of a stream's events that change what its points read: it timed out or came back,
+// its smpSynch or confRev changed, an ASDU was refused.
+func (s *svConn) watch(ctx context.Context, ss *sv.Subscription) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ss.Events():
+			if !ok {
+				return
+			}
+			switch ev.Kind {
+			case sv.EventTimeout, sv.EventRestored, sv.EventSynch, sv.EventConfRev, sv.EventInvalid:
+				s.mu.Lock()
+				ls := make([]func(string), 0, len(s.listeners))
+				for _, l := range s.listeners {
+					ls = append(ls, l)
+				}
+				s.mu.Unlock()
+				for _, l := range ls {
+					l(ev.Stream.SvID)
+				}
+			}
+		}
+	}
+}
+
+// Subscribe reports the streams' points at the period (a stream is a continuous waveform: each period's value), and
+// a stream's points at once when it times out, comes back, or its smpSynch or confRev changes.
 func (s *svConn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (func(), error) {
+	type sub struct {
+		it *pb.Item
+		p  svPoint
+	}
+	var all []sub
+	bySV := map[string][]sub{}
+	for _, it := range items {
+		p, err := parseSV(it.GetAddress())
+		if err != nil {
+			report([]*pb.Value{drv.Bad(it.GetItemId(), drv.QualityBad, nowMs())})
+			continue
+		}
+		all = append(all, sub{it, p})
+		bySV[p.svID] = append(bySV[p.svID], sub{it, p})
+	}
+	// values: a channel over less than a period of a stream just heard waits for the next report.
+	values := func(subs []sub) {
+		out := make([]*pb.Value, 0, len(subs))
+		for _, x := range subs {
+			if x.p.field == "" || x.p.field == "#" {
+				s.mu.Lock()
+				st := s.streams[x.p.svID]
+				part := st != nil && st.filled < st.window
+				s.mu.Unlock()
+				if part {
+					continue
+				}
+			}
+			out = append(out, s.value(x.it, x.p))
+		}
+		if len(out) > 0 {
+			report(out)
+		}
+	}
 	sctx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	id := s.next
+	s.next++
+	s.listeners[id] = func(svID string) {
+		if sctx.Err() == nil {
+			values(bySV[svID])
+		}
+	}
+	s.mu.Unlock()
 	go func() {
 		t := time.NewTicker(time.Duration(max(periodMs, 100)) * time.Millisecond)
 		defer t.Stop()
 		for {
-			vals, _ := s.Read(sctx, items)
-			report(vals)
+			values(all)
 			select {
 			case <-sctx.Done():
 				return
@@ -514,7 +582,12 @@ func (s *svConn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint3
 			}
 		}
 	}()
-	return cancel, nil
+	return func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.listeners, id)
+		s.mu.Unlock()
+	}, nil
 }
 
 func (s *svConn) Write(_ context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
