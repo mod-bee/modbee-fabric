@@ -195,7 +195,13 @@ func TestTheSettingsAreChecked(t *testing.T) {
 // onBus dials onto go-canbus's in-process bus instead of an interface, with a device (a port of its own) on it.
 func onBus(t *testing.T, config map[string]any) (*conn, *virtual.Bus, *virtual.Port) {
 	t.Helper()
-	vb := virtual.New(virtual.Config{Name: "gateway-can"})
+	return onBusWith(t, config, virtual.Config{Name: "gateway-can"})
+}
+
+// onBusWith is onBus on a virtual bus of these settings.
+func onBusWith(t *testing.T, config map[string]any, vc virtual.Config) (*conn, *virtual.Bus, *virtual.Port) {
+	t.Helper()
+	vb := virtual.New(vc)
 	t.Cleanup(func() { _ = vb.Close() })
 	saved := canlink.Transports
 	canlink.Transports.SocketCAN = func(_ string, frames string) (canbus.Transport, error) {

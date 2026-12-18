@@ -392,7 +392,9 @@ func (c *conn) gone() error {
 }
 
 // watch fails the connection when the bus ends or its transport reports it down (an slcan adapter's stream ended), or
-// a SocketCAN interface goes away or down (a socket on a removed interface is not told).
+// a SocketCAN interface goes away or down (a socket on a removed interface is not told). Both are looked at each
+// second: the bus tells a state change only to its Metrics, which would queue a copy of every frame received, and the
+// kernel does not tell a socket that its interface went down.
 func (c *conn) watch() {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()

@@ -189,7 +189,9 @@ func (c *conn) gone() error {
 }
 
 // watch fails the connection when the bus ends or its transport reports it down (an slcan adapter's stream ended), or
-// a SocketCAN interface goes away or down (a socket on a removed interface is not told).
+// a SocketCAN interface goes away or down (a socket on a removed interface is not told). Both are looked at each
+// second: the bus tells a state change only to its Metrics, which would queue a copy of every frame received, and the
+// kernel does not tell a socket that its interface went down.
 func (c *conn) watch() {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
@@ -229,13 +231,12 @@ func (c *conn) receive() {
 		if err != nil {
 			return
 		}
-		now := time.Now()
 		var k key
 		var fr frame
 		switch {
 		case isXL:
 			k = key{id: uint32(x.Priority), xl: true, vcid: x.VCID}
-			fr = frame{data: x.Data, at: now, sdt: x.SDT, af: x.AF}
+			fr = frame{data: x.Data, at: received(x.Timestamp), sdt: x.SDT, af: x.AF}
 		case f.IsError():
 			if info, ok := canbus.ParseError(&f); ok && info.CountersValid {
 				c.mu.Lock()
@@ -247,7 +248,7 @@ func (c *conn) receive() {
 			continue
 		default:
 			k = key{id: uint32(f.ID), ext: f.IsExtended()}
-			fr = frame{data: slices.Clone(f.Payload()), at: now, fd: f.IsFD(), brs: f.Flags&canbus.FlagBRS != 0}
+			fr = frame{data: slices.Clone(f.Payload()), at: received(f.Timestamp), fd: f.IsFD(), brs: f.Flags&canbus.FlagBRS != 0}
 		}
 		c.mu.Lock()
 		_, known := c.last[source{k: k}]
@@ -257,6 +258,15 @@ func (c *conn) receive() {
 			c.onFrame(source{k: k}, fr)
 		}
 	}
+}
+
+// received is a frame's time: the transport's (the kernel's SO_TIMESTAMPNS, wall-clock time, for SocketCAN), else now
+// (slcan gives none).
+func received(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Now()
+	}
+	return t
 }
 
 // Identity: what the gateway is on.
