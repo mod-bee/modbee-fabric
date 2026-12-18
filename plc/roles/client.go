@@ -528,6 +528,26 @@ func (c *client) closeDevice(host *localHost, d *device) {
 	defer cancel()
 	_, _ = host.Close(ctx, &pb.ConnectionRef{ConnectionId: d.id})
 	c.setConnected(d, false)
+	c.reportDevice(d, pb.LinkState_OFF, "")
+}
+
+// reportDevice gives the device's IEC object (MB_DEVICE: eState, xRunning, xError, sLastError, xConnected) its
+// connection's state: running while it is up, an error (its reason) while the driver host dials it again or it is
+// down, stopped when it is closed.
+func (c *client) reportDevice(d *device, st pb.LinkState, reason string) {
+	s := plc.NodeState{Connected: plc.Bool(st == pb.LinkState_UP)}
+	switch st {
+	case pb.LinkState_UP:
+		s.State = plc.StateRunning
+	case pb.LinkState_OFF:
+		s.State = plc.StateStopped
+	default:
+		s.State, s.Error = plc.StateError, reason
+		if s.Error == "" {
+			s.Error = "not connected"
+		}
+	}
+	plc.ReportState(c.env, d.id, s)
 }
 
 // hold keeps a device's connection open (the driver host dials and redials it) and follows its state.
@@ -549,6 +569,7 @@ func (c *client) hold(ctx context.Context, host *localHost, d *device) {
 				c.mu.Unlock()
 				up := ev.GetState() == pb.LinkState_UP
 				c.setConnected(d, up)
+				c.reportDevice(d, ev.GetState(), own(ev.GetReason()))
 				if up && was != pb.LinkState_UP {
 					c.env.Logf("%s: connected", d.name)
 					c.resend(d)
@@ -560,6 +581,7 @@ func (c *client) hold(ctx context.Context, host *localHost, d *device) {
 			c.mu.Lock()
 			d.state, d.reason = pb.LinkState_DOWN, own(err.Error())
 			c.mu.Unlock()
+			c.reportDevice(d, pb.LinkState_DOWN, own(err.Error()))
 		}
 		select {
 		case <-ctx.Done():
