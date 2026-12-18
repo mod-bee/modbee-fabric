@@ -87,15 +87,27 @@ func TestTheVTN(t *testing.T) {
 	s.SetValues([]northbound.Value{{ID: "t1", V: 0.42, Q: 192}})
 	until(t, "the new price", func() bool { return read(price) == 0.42 })
 
+	// Nothing changes: the gateway does not read the VTN through.
+	time.Sleep(200 * time.Millisecond)
+	idle := s.passes.Load()
+	time.Sleep(2500 * time.Millisecond)
+	if n := s.passes.Load() - idle; n != 0 {
+		t.Fatalf("%d passes over the VTN with nothing changed", n)
+	}
 	res, err := ven.Write(context.Background(), []*pb.WriteItem{{Item: &pb.Item{ItemId: 3, Address: "report/tariff/USAGE", WireType: pb.WireType_FLOAT64, BitIndex: -1},
 		Value: &pb.Value{V: &pb.Value_D{D: 7.5}}}})
 	if err != nil || !res[0].GetOk() {
 		t.Fatalf("report %v %v", res, err)
 	}
+	// A report is written to its tag as the VEN sends it.
+	sent := time.Now()
 	until(t, "the report written to its tag", func() bool {
 		w := core.wrote()
 		return len(w) == 1 && w[0] == "t2=7.5 by site-a"
 	})
+	if took := time.Since(sent); took > 300*time.Millisecond {
+		t.Errorf("the report reached its tag after %v", took)
+	}
 
 	s.SetValues([]northbound.Value{{ID: "t1", V: nil, Q: 512}})
 	until(t, "the event ended", func() bool { return read(active) == false })

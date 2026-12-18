@@ -18,7 +18,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mod-bee/modbee-fabric/protocols/northbound"
@@ -91,6 +93,8 @@ type Server struct {
 	core  Core
 	log   *slog.Logger
 	stats *northbound.Stats
+	// passes counts the loop's passes (each reads the VTN through and publishes)
+	passes atomic.Int64
 
 	mu      sync.Mutex
 	cfg     Config
@@ -163,7 +167,8 @@ func (s *Server) Start(addr string, cfg Config, storePath string) error {
 		}
 		store, outbox = file, file
 	}
-	sc := server.Config{Store: store, Validator: issuer, TokenHandler: issuer, TokenURL: s.publicURL(cfg) + "/auth/token", Logger: s.log}
+	sc := server.Config{Store: store, Validator: issuer, TokenHandler: issuer, TokenURL: s.publicURL(cfg) + "/auth/token", Logger: s.log,
+		OnRequestDone: s.requestDone}
 	if cfg.Webhooks {
 		sc.Webhooks = webhook.NewSender(webhook.SenderConfig{AllowInsecure: cfg.InsecureWebhooks, Logger: s.log})
 		sc.Outbox = outbox
@@ -292,6 +297,17 @@ func (s *Server) SetValues(vs []northbound.Value) {
 	}
 }
 
+// requestDone: another client changed the VTN (a VEN sent a report, or changed its VEN object): the reports are read,
+// and what the gateway publishes put right, at once.
+func (s *Server) requestDone(r server.RequestReport) {
+	method, _, _ := strings.Cut(r.Operation, " ")
+	if r.Outcome != server.OutcomeAnswered || r.Status < 200 || r.Status > 299 || r.ClientID == s.blID ||
+		method == http.MethodGet || method == http.MethodHead || strings.Contains(r.Operation, "/auth/") {
+		return
+	}
+	s.poke()
+}
+
 func (s *Server) poke() {
 	select {
 	case s.kick <- struct{}{}:
@@ -299,16 +315,21 @@ func (s *Server) poke() {
 	}
 }
 
-// loop publishes the programs and their live events when the config or a value changes, and reads the reports
-// VENs sent every second.
+// loop publishes the programs and their live events, and reads the reports VENs sent, when the config or a value
+// changes and when another client changes the VTN; one that failed is tried again every second.
 func (s *Server) loop(ctx context.Context) {
 	defer close(s.done)
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	retry := time.NewTicker(time.Second)
+	defer retry.Stop()
 	for {
+		s.passes.Add(1)
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err := errors.Join(s.publish(rctx), s.reports(rctx))
 		cancel()
+		var again <-chan time.Time
+		if err != nil {
+			again = retry.C
+		}
 		s.mu.Lock()
 		if err != nil && ctx.Err() == nil {
 			if msg := err.Error(); msg != s.lastErr {
@@ -322,7 +343,7 @@ func (s *Server) loop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-again:
 		case <-s.kick:
 		}
 	}
