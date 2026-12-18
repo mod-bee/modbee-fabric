@@ -34,6 +34,8 @@ type testStation struct {
 	tests    int
 	frozen   int
 	files    map[[2]uint32][]byte
+	gis      int           // interrogations asked
+	slowGI   time.Duration // an interrogation's points are sent this long after it is confirmed
 }
 
 var stationTime = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
@@ -157,15 +159,30 @@ func (ts *testStation) port() int {
 func (ts *testStation) interrogation(s *server.Session, req *asdu.ASDU) {
 	_ = s.Confirm(req)
 	ts.mu.Lock()
+	ts.gis++
+	slow := ts.slowGI
 	var objs []asdu.InformationObject
 	for _, o := range ts.points {
 		objs = append(objs, o)
 	}
 	ts.mu.Unlock()
-	for _, o := range objs {
-		_ = s.Send(s.Context(), asdu.New(asdu.CauseInterrogatedStation, 47, o))
+	answer := func() {
+		for _, o := range objs {
+			_ = s.Send(s.Context(), asdu.New(asdu.CauseInterrogatedStation, 47, o))
+		}
+		_ = s.Terminate(req)
 	}
-	_ = s.Terminate(req)
+	if slow > 0 {
+		go func() { time.Sleep(slow); answer() }()
+		return
+	}
+	answer()
+}
+
+func (ts *testStation) interrogations() int {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return ts.gis
 }
 
 func (ts *testStation) counters(s *server.Session, req *asdu.ASDU) {

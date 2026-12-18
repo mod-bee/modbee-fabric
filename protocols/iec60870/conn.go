@@ -151,8 +151,8 @@ type Options struct {
 
 // Conn is the controlling station of IEC 101 and IEC 104: it keeps the last report of each point (spontaneous, cyclic or
 // interrogated) with its quality flags and time tag, passes every report to the subscriptions, writes points as
-// commands, runs the station functions, and interrogates on its own: after Start, after each subscription and each
-// station's end of initialisation.
+// commands, runs the station functions, and interrogates on its own: after Start, at each station's end of
+// initialisation, as often as the settings ask, and for a subscription while none has completed on the connection.
 type Conn struct {
 	*Store
 	st  Station
@@ -162,7 +162,9 @@ type Conn struct {
 	mu  sync.Mutex
 	cas map[asdu.CommonAddr]bool // the stations heard from
 
-	interrogating atomic.Int32 // interrogations under way
+	interrogating atomic.Int32 // interrogations under way (begin, end)
+	imu           sync.Mutex
+	idle          chan struct{} // closed, and made again, each time the last interrogation under way ends
 
 	failed    chan error
 	once      sync.Once
@@ -174,7 +176,8 @@ type Conn struct {
 
 // NewConn is a connection's controlling station, before its station is attached.
 func NewConn(cfg App, o Options) *Conn {
-	return &Conn{Store: NewStore(), cfg: cfg, opt: o, cas: map[asdu.CommonAddr]bool{}, failed: make(chan error, 1), done: make(chan struct{})}
+	return &Conn{Store: NewStore(), cfg: cfg, opt: o, cas: map[asdu.CommonAddr]bool{}, failed: make(chan error, 1), done: make(chan struct{}),
+		idle: make(chan struct{})}
 }
 
 // Attach gives the connection its station.
@@ -184,7 +187,7 @@ func (c *Conn) Attach(st Station) { c.st = st }
 // counters as the settings ask.
 func (c *Conn) Start() {
 	c.ready.Store(true)
-	c.interrogating.Add(1)
+	c.begin()
 	go c.run()
 }
 
@@ -365,11 +368,16 @@ func (r *readPlan) Read(ctx context.Context) ([]*pb.Value, error) {
 // asked for with a read command (C_RD_NA_1), and waited for until the deadline.
 func (c *Conn) readPoint(ctx context.Context, it *pb.Item, a addr, deadline time.Time) *pb.Value {
 	k, asked := a.key(), false
+	reported, stop := c.awaiting(k)
+	defer stop()
+	t := time.NewTimer(time.Until(deadline))
+	defer t.Stop()
 	for {
 		if r, ok := c.Last(k); ok {
 			return ValueOf(it, r)
 		}
-		if !asked && c.interrogating.Load() == 0 {
+		idle, quiet := c.quiet()
+		if !asked && quiet {
 			asked = true
 			rctx, cancel := context.WithDeadline(ctx, deadline)
 			// The answer reaches OnASDU. A refusal is no answer: a point a station only sends (a protection event)
@@ -378,10 +386,56 @@ func (c *Conn) readPoint(ctx context.Context, it *pb.Item, a addr, deadline time
 			cancel()
 			continue
 		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			return drv.Bad(it.GetItemId(), drv.QualityBad, NowMs()) // not reported yet
+		if asked {
+			idle = nil // asked: only its report, or the deadline
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-reported:
+		case <-idle:
+		case <-t.C:
+			return drv.Bad(it.GetItemId(), drv.QualityBad, NowMs()) // not reported yet
+		case <-ctx.Done():
+			return drv.Bad(it.GetItemId(), drv.QualityBad, NowMs())
+		}
+	}
+}
+
+// awaiting tells each report kept under the key, until stop.
+func (c *Conn) awaiting(k string) (reported <-chan struct{}, stop func()) {
+	ch := make(chan struct{}, 1)
+	return ch, c.Listen(func(key string, _ Report) {
+		if key == k {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+	})
+}
+
+// reportedType is the type the station reports a point as: at once when it has reported it, else when an interrogation
+// under way reports it, or ends, or at the deadline (0: not reported).
+func (c *Conn) reportedType(k string, deadline time.Time) asdu.TypeID {
+	reported, stop := c.awaiting(k)
+	defer stop()
+	t := time.NewTimer(time.Until(deadline))
+	defer t.Stop()
+	for {
+		if r, ok := c.Last(k); ok {
+			return r.Type
+		}
+		idle, quiet := c.quiet()
+		if quiet {
+			return 0
+		}
+		select {
+		case <-reported:
+		case <-idle:
+		case <-t.C:
+			return 0
+		case <-c.done:
+			return 0
+		}
 	}
 }
 
@@ -401,7 +455,20 @@ func (c *Conn) Subscribe(ctx context.Context, items []*pb.Item, _ uint32, send f
 		}
 		return a.key(), true
 	}, send)
-	go c.interrogate(c.broadcast())
+	// The points are the connection's interrogations' (on connecting, at a station's end of initialisation, as often as
+	// the settings ask) and the reports since, which the store keeps: a subscription interrogates only while none has
+	// completed on the connection (the one on connecting failed).
+	go func() {
+		c.settled(time.Now().Add(longRequest))
+		select {
+		case <-c.done:
+			return
+		default:
+		}
+		if _, done := c.Last(addr{kind: kindFunction, ca: asdu.Broadcast, fn: fnInterrogation}.key()); !done && !c.Down() {
+			c.interrogate(c.broadcast())
+		}
+	}()
 	for _, f := range files {
 		go c.fetch(f)
 	}

@@ -389,10 +389,7 @@ func (c *Conn) command(ctx context.Context, it *pb.Item, a addr, o opts, v any) 
 	kind := o.command
 	var reported asdu.TypeID
 	if kind == "" || parameterKind[kind] != 0 {
-		c.settled(time.Now().Add(c.cfg.timeout())) // the type the station reports the point as
-		c.mu.Lock()
-		reported = c.last[a.key()].Type
-		c.mu.Unlock()
+		reported = c.reportedType(a.key(), time.Now().Add(c.cfg.timeout()))
 	}
 	if kind == "" {
 		var err error
@@ -477,6 +474,11 @@ func (c *Conn) function(ctx context.Context, it *pb.Item, a addr, o opts, v any)
 		}
 		ictx, cancel := context.WithTimeout(ctx, longRequest)
 		defer cancel()
+		// One under way would refuse it (an identical request pending): it is asked once that one has ended.
+		deadline, _ := ictx.Deadline()
+		c.settled(deadline)
+		c.begin()
+		defer c.end()
 		if _, err := c.st.Interrogate(ictx, ca, qoi); err != nil {
 			return err
 		}

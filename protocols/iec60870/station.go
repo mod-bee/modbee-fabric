@@ -24,7 +24,7 @@ const longRequest = 60 * time.Second
 // then each of these again as often as they ask.
 func (c *Conn) run() {
 	c.interrogate(c.broadcast())
-	c.interrogating.Add(-1)
+	c.end()
 	if c.cfg.ClockSync == "connect" || c.cfg.ClockSync == "periodic" {
 		c.syncClocks()
 	}
@@ -82,8 +82,8 @@ func (c *Conn) stations() []asdu.CommonAddr {
 
 // interrogate asks a station (or every one) for all its points; the answers arrive as reports.
 func (c *Conn) interrogate(ca asdu.CommonAddr) {
-	c.interrogating.Add(1)
-	defer c.interrogating.Add(-1)
+	c.begin()
+	defer c.end()
 	ctx, cancel := context.WithTimeout(context.Background(), longRequest)
 	defer cancel()
 	if _, err := c.st.Interrogate(ctx, ca, asdu.QOIStation); err == nil {
@@ -91,10 +91,42 @@ func (c *Conn) interrogate(ca asdu.CommonAddr) {
 	}
 }
 
+// begin and end bracket an interrogation (its answers arrive as reports until it ends).
+func (c *Conn) begin() { c.interrogating.Add(1) }
+
+func (c *Conn) end() {
+	if c.interrogating.Add(-1) == 0 {
+		c.imu.Lock()
+		close(c.idle)
+		c.idle = make(chan struct{})
+		c.imu.Unlock()
+	}
+}
+
+// quiet says whether no interrogation is under way; idle is closed when the last one under way ends.
+func (c *Conn) quiet() (idle <-chan struct{}, quiet bool) {
+	c.imu.Lock()
+	idle = c.idle
+	c.imu.Unlock()
+	return idle, c.interrogating.Load() <= 0
+}
+
 // settled waits while an interrogation is under way (its answers are still arriving), until the deadline.
 func (c *Conn) settled(deadline time.Time) {
-	for c.interrogating.Load() > 0 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+	t := time.NewTimer(time.Until(deadline))
+	defer t.Stop()
+	for {
+		idle, quiet := c.quiet()
+		if quiet {
+			return
+		}
+		select {
+		case <-idle:
+		case <-t.C:
+			return
+		case <-c.done:
+			return
+		}
 	}
 }
 
@@ -193,11 +225,8 @@ func (c *Conn) restarted(ca asdu.CommonAddr) {
 // fileChanged: a station announced a file in its directory; one a subscription follows is downloaded again.
 func (c *Conn) fileChanged(ca asdu.CommonAddr, e asdu.FileDirectoryEntry) {
 	a := addr{kind: kindFile, ca: ca, ioa: e.IOA, name: e.Name}
-	c.mu.Lock()
-	following := len(c.listeners) > 0
-	_, known := c.last[a.key()]
-	c.mu.Unlock()
-	if following && known {
+	_, known := c.Last(a.key())
+	if c.Listening() && known {
 		c.fetch(a)
 	}
 }
