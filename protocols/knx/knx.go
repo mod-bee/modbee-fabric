@@ -458,7 +458,7 @@ func newConn(pc bus, cfg Config) *conn {
 	c := &conn{ctx: ctx, cancel: cancel, pc: pc, cfg: cfg, state: map[knx.GroupAddress]*groupState{},
 		listeners: map[int]func(knx.GroupAddress){}, queue: make(chan busRead, 4096),
 		gap: time.Duration(float64(time.Second) / cfg.ReadsPerSecond), failed: make(chan error, 1), done: make(chan struct{})}
-	pc.OnTelegram(func(ga knx.GroupAddress, data []byte) { c.onValue(ga, data, time.Now()) })
+	pc.OnTelegram(c.onValue) // stamped with the time the library received the telegram
 	return c
 }
 

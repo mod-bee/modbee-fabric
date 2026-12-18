@@ -25,7 +25,7 @@ type fakeBus struct {
 	answers map[knx.GroupAddress][]byte
 	reads   []time.Time
 	readOf  map[knx.GroupAddress]int
-	fn      func(knx.GroupAddress, []byte)
+	fn      func(knx.GroupAddress, []byte, time.Time)
 	done    chan struct{}
 }
 
@@ -69,10 +69,10 @@ func (b *fakeBus) Read(_ context.Context, g knx.GroupAddress) ([]byte, error) {
 
 func (b *fakeBus) Write(context.Context, knx.GroupAddress, apdu.GroupValue) error { return nil }
 
-func (b *fakeBus) OnTelegram(fn func(knx.GroupAddress, []byte)) { b.fn = fn }
+func (b *fakeBus) OnTelegram(fn func(knx.GroupAddress, []byte, time.Time)) { b.fn = fn }
 
 // telegram is a device's write on the bus.
-func (b *fakeBus) telegram(t testing.TB, a string, data []byte) { b.fn(ga(t, a), data) }
+func (b *fakeBus) telegram(t testing.TB, a string, data []byte) { b.fn(ga(t, a), data, time.Now()) }
 
 func (b *fakeBus) count(t testing.TB, a string) int {
 	b.mu.Lock()

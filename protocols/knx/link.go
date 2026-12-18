@@ -30,8 +30,8 @@ type bus interface {
 	Read(ctx context.Context, ga knx.GroupAddress) ([]byte, error)
 	// Write sends a group's value; it returns once the link confirmed it.
 	Write(ctx context.Context, ga knx.GroupAddress, v apdu.GroupValue) error
-	// OnTelegram calls fn for every write and response on the bus, from one goroutine.
-	OnTelegram(fn func(ga knx.GroupAddress, data []byte))
+	// OnTelegram calls fn for every write and response on the bus, from one goroutine, with when it was received.
+	OnTelegram(fn func(ga knx.GroupAddress, data []byte, at time.Time))
 	// Done is closed when the link is gone; Err says why.
 	Done() <-chan struct{}
 	Err() error
@@ -93,10 +93,10 @@ func (b *linkBus) Write(ctx context.Context, ga knx.GroupAddress, v apdu.GroupVa
 	return b.cl.GroupWrite(ctx, ga, v)
 }
 
-func (b *linkBus) OnTelegram(fn func(knx.GroupAddress, []byte)) {
+func (b *linkBus) OnTelegram(fn func(knx.GroupAddress, []byte, time.Time)) {
 	b.cl.OnTelegram(func(t client.Telegram) {
 		if t.Service == apdu.GroupValueWriteService || t.Service == apdu.GroupValueResponseService {
-			fn(t.Group, t.Value.Data)
+			fn(t.Group, t.Value.Data, t.Time)
 		}
 	})
 }
