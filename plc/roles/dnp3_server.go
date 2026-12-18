@@ -74,7 +74,7 @@ func (s *dnp3Serving) view() any { return s.Status() }
 func (s *dnp3Serving) Stop()     { s.Close() }
 
 func dnp3Config(n *plc.Node) (dnp3Settings, dnp3server.Config, []plc.Var, map[string]bool, error) {
-	set := dnp3Settings{Port: 20000, Transport: "tcp", Address: 10, EventLimit: 100}
+	set := dnp3Settings{Port: 20000, Transport: "tcp", Address: 10, EventLimit: 100, Unsolicited: true}
 	if err := n.SettingsInto(&set); err != nil {
 		return set, dnp3server.Config{}, nil, nil, err
 	}
@@ -101,7 +101,8 @@ func dnp3Config(n *plc.Node) (dnp3Settings, dnp3server.Config, []plc.Var, map[st
 	}
 	cfg := dnp3server.Config{Version: 1, Transport: set.Transport, Serial: line, Address: set.Address, Masters: set.Masters, Allow: set.Allow,
 		SelfAddress: set.SelfAddress, LinkConfirmed: set.LinkConfirmed, TimeSyncMinutes: set.TimeSyncMinutes, EventLimit: set.EventLimit,
-		Unsolicited: dnp3server.Unsolicited{Enabled: set.Unsolicited, Classes: []int{1, 2, 3}, Retries: 3},
+		// unsolicited supported, each class reported once the master enables it (IEEE 1815-2012 5.1.1.1.1 Rule 3)
+		Unsolicited: dnp3server.Unsolicited{Enabled: set.Unsolicited, Retries: 3},
 		Identity:    dnp3server.Identity{Name: "ModBee PLC"}}
 	for i, r := range rows {
 		v := base[i].Variable
