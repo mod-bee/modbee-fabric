@@ -16,7 +16,9 @@ import (
 func TestEveryMessageReachesItsPointAsItArrives(t *testing.T) {
 	c, dev := rig(t, Config{SerialPort: "x", StaleMs: 60_000})
 	r := subscribe(t, c, 60_000, item(1, "when:^ST,|field:3", pb.WireType_FLOAT64))
-	go func() { _, _ = io.WriteString(dev, "ST,GS,+0001.500,kg\r\nUS,GS,+0009.000,kg\r\nST,GS,+0002.500,kg\r\nST,GS,+0003.500,kg\r\n") }()
+	go func() {
+		_, _ = io.WriteString(dev, "ST,GS,+0001.500,kg\r\nUS,GS,+0009.000,kg\r\nST,GS,+0002.500,kg\r\nST,GS,+0003.500,kg\r\n")
+	}()
 	// The first read may come after a message and say it again: the same value, which the host does not report twice.
 	weights := func() []any {
 		var out []any
