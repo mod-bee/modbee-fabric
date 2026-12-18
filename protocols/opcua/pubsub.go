@@ -230,7 +230,7 @@ func (p *PubSub) Dial(ctx context.Context, configJSON string) (drv.Conn, error) 
 		opts = append(opts, pubsub.WithKeySource(c.SecurityGroupID, ks))
 	}
 	pc := &pubsubConn{cfg: c, keys: keys, local: newLocalValues(), actions: actions{meta: map[string]*pubsub.ActionMetaData{}}, last: map[string]*ua.DataValue{}, seen: map[string]*seenWriter{}, subs: map[int]*pubsubSub{},
-		failed: make(chan error, 1), heard: make(chan struct{})}
+		failed: make(chan error, 1), heard: make(chan struct{}), silence: silence}
 	opts = append(opts, pubsub.WithDataSetHandler(pc.received), pubsub.WithEventHandler(pc.event(silence)), pubsub.WithTransportConfig(func(_ *ua.PubSubConnectionDataType, tc *transport.Config) {
 		tc.Username, tc.Password = c.Username, c.Password
 		if strings.HasSuffix(strings.SplitN(c.Address, ":", 2)[0], "s") {
@@ -318,12 +318,19 @@ type seenWriter struct {
 	pub           string
 	group, writer uint16
 	fields        []string
+	// heard is when it last sent; quiet: not for the MessageReceiveTimeout, its timer saw (each message re-arms it).
+	heard time.Time
+	quiet bool
+	timer *time.Timer
 }
 
 type pubsubSub struct {
 	items  []*pb.Item
 	refs   []*fieldRef
 	report func([]*pb.Value)
+	// from is the writer each point's last value came from, and last that value.
+	from []string
+	last []*ua.DataValue
 }
 
 type pubsubConn struct {
@@ -337,6 +344,7 @@ type pubsubConn struct {
 	seen     map[string]*seenWriter
 	subs     map[int]*pubsubSub
 	nextID   int
+	silence  time.Duration // the MessageReceiveTimeout: a writer silent this long has its fields' values the last known
 	failed   chan error
 	failOnce sync.Once
 	// transportErr: why the transport last failed, for a dial that does not get it open.
@@ -353,11 +361,16 @@ func (c *pubsubConn) received(ds *pubsub.ReceivedDataSet) {
 	// Heard once what it carried is kept: a dial that returns on it finds the writer and its fields.
 	defer c.heardOne.Do(func() { close(c.heard) })
 	c.mu.Lock()
-	w := c.seen[writerKey(ds)]
+	key := writerKey(ds)
+	w := c.seen[key]
 	if w == nil {
 		w = &seenWriter{pub: ds.PublisherID.String(), group: ds.WriterGroupID, writer: ds.DataSetWriterID}
-		c.seen[writerKey(ds)] = w
+		c.seen[key] = w
+		w.timer = time.AfterFunc(c.silence, func() { c.silent(key) })
+	} else {
+		w.timer.Reset(c.silence)
 	}
+	w.heard, w.quiet = time.Now(), false
 	w.fields = w.fields[:0]
 	for _, f := range ds.Fields {
 		name := f.Name
@@ -378,7 +391,9 @@ func (c *pubsubConn) received(ds *pubsub.ReceivedDataSet) {
 				continue
 			}
 			if dv, ok := ref.matches(ds); ok {
-				vals = append(vals, fieldValue(s.items[i].GetItemId(), dv, ds.Timestamp))
+				v := fieldValue(s.items[i].GetItemId(), dv, ds.Timestamp)
+				s.from[i], s.last[i] = key, dv
+				vals = append(vals, v)
 			}
 		}
 		if len(vals) > 0 {
@@ -395,6 +410,52 @@ func (c *pubsubConn) received(ds *pubsub.ReceivedDataSet) {
 	for _, o := range outs {
 		o.r(o.vals)
 	}
+}
+
+// silent: a writer sent nothing for the MessageReceiveTimeout while others went on (the reader, which hears them all,
+// stays up). The points whose value it sent keep that value as the last known (Part 14's LastUsableValue, Uncertain),
+// until it is heard again.
+func (c *pubsubConn) silent(key string) {
+	c.mu.Lock()
+	w := c.seen[key]
+	if w == nil || w.quiet {
+		c.mu.Unlock()
+		return
+	}
+	if rest := c.silence - time.Since(w.heard); rest > 0 { // heard as the timer fired
+		w.timer.Reset(rest)
+		c.mu.Unlock()
+		return
+	}
+	w.quiet = true
+	type out struct {
+		r    func([]*pb.Value)
+		vals []*pb.Value
+	}
+	var outs []out
+	for _, s := range c.subs {
+		var vals []*pb.Value
+		for i := range s.items {
+			if s.from[i] == key && s.last[i] != nil {
+				vals = append(vals, lastKnown(fieldValue(s.items[i].GetItemId(), s.last[i], time.Time{})))
+			}
+		}
+		if len(vals) > 0 {
+			outs = append(outs, out{s.report, vals})
+		}
+	}
+	c.mu.Unlock()
+	for _, o := range outs {
+		o.r(o.vals)
+	}
+}
+
+// lastKnown is a value as the last known: a good one's quality says so, a bad one stays bad.
+func lastKnown(v *pb.Value) *pb.Value {
+	if v.GetQuality() == drv.QualityGood {
+		v.Quality = drv.QualityLastKnown
+	}
+	return v
 }
 
 func fieldValue(itemID uint32, dv *ua.DataValue, at time.Time) *pb.Value {
@@ -421,10 +482,11 @@ func (c *pubsubConn) Read(_ context.Context, items []*pb.Item) ([]*pb.Value, err
 			continue
 		}
 		var dv *ua.DataValue
+		var from string
 		if ref, err := parseField(it.GetAddress()); err == nil {
 			for k, v := range c.last {
 				if fieldMatchesKey(ref, k) {
-					dv = v
+					dv, from = v, k
 					break
 				}
 			}
@@ -434,6 +496,9 @@ func (c *pubsubConn) Read(_ context.Context, items []*pb.Item) ([]*pb.Value, err
 			continue
 		}
 		out[i] = toValue(it.GetItemId(), dv)
+		if w := c.seen[strings.Join(strings.SplitN(from, "/", 4)[:3], "/")]; w != nil && w.quiet {
+			out[i] = lastKnown(out[i])
+		}
 	}
 	return out, nil
 }
@@ -482,7 +547,7 @@ func (c *pubsubConn) Cyclic() bool { return true }
 
 // Subscribe reports each point's field as its DataSets arrive.
 func (c *pubsubConn) Subscribe(_ context.Context, items []*pb.Item, _ uint32, report func([]*pb.Value)) (func(), error) {
-	s := &pubsubSub{items: items, report: report}
+	s := &pubsubSub{items: items, report: report, from: make([]string, len(items)), last: make([]*ua.DataValue, len(items))}
 	var stops []func()
 	for _, it := range items {
 		if strings.HasPrefix(it.GetAddress(), "action:") {
@@ -543,6 +608,13 @@ func (c *pubsubConn) Browse(_ context.Context, req *pb.BrowseRequest, send func(
 func (c *pubsubConn) Failed() <-chan error { return c.failed }
 
 func (c *pubsubConn) Close() error {
+	c.mu.Lock()
+	for _, w := range c.seen {
+		if w.timer != nil {
+			w.timer.Stop()
+		}
+	}
+	c.mu.Unlock()
 	err := c.ps.Close()
 	if c.keys != nil {
 		_ = c.keys.Close()
