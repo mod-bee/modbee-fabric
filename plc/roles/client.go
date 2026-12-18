@@ -19,8 +19,9 @@ import (
 )
 
 // The client roles: the PLC reads and writes other devices (an OPC UA server, a Logix PLC, PROFINET IO devices, BACnet
-// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs, KNX group addresses) and reads
-// the GOOSE messages and Sampled Values streams of IEC 61850 devices, through the gateway's drivers. One role per protocol
+// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs, KNX group addresses, SNMP
+// agents and their traps) and reads the GOOSE messages and Sampled Values streams of IEC 61850 devices, through the
+// gateway's drivers. One role per protocol
 // node; each device under it is one connection, its points rows of the list "points": a program variable, the device's
 // address in the driver's own grammar, read, write or both, and how often it is read. Values read go into the program
 // before the next run of the node's task; a variable a write row names goes to the device when the program changes it
@@ -40,6 +41,7 @@ func init() {
 		"iec61850-goose-subscriber": "iec-61850-goose",
 		"iec61850-sv-subscriber":    "iec-61850-sv",
 		"knx-client":                "knx",
+		"snmp-client":               "snmp",
 	} {
 		plc.Register(id, func(env plc.Env) plc.Role { return newClient(env, typ) })
 	}
@@ -442,13 +444,10 @@ func (c *client) receive(host *localHost, s *stream[pb.SubscriptionCtl, pb.Value
 	}
 }
 
-// values puts what the driver read into the program.
+// values puts what the driver read into the program, a report's values together (plc.WriteAll: a trap's count and its
+// variable bindings, a frame's inputs, before the same run of their task).
 func (c *client) values(vals []*pb.Value) {
-	type w struct {
-		v   int
-		val any
-	}
-	var out []w
+	var out []plc.Value
 	var notes []string
 	c.mu.Lock()
 	for _, v := range vals {
@@ -470,16 +469,14 @@ func (c *client) values(vals []*pb.Value) {
 		}
 		p.values++
 		p.last, p.has = fromPB(v), true
-		out = append(out, w{p.v.V, p.last})
+		out = append(out, plc.Value{Var: p.v.V, Value: p.last})
 	}
 	c.mu.Unlock()
 	for _, n := range notes {
 		c.env.Logf("%s", n)
 	}
-	for _, x := range out {
-		if err := c.env.Write(x.v, x.val); err != nil {
-			c.env.Logf("%v", err)
-		}
+	if err := plc.WriteAll(c.env, out); err != nil {
+		c.env.Logf("%v", err)
 	}
 }
 
@@ -643,21 +640,15 @@ func (c *client) Reset() {
 // restore puts a device's inputs into the program again: the newest value of each point
 // that only reads (both: and of each that reads and writes).
 func (c *client) restore(d *device, both bool) {
-	type w struct {
-		v   int
-		val any
-	}
-	var out []w
+	var out []plc.Value
 	c.mu.Lock()
 	for _, p := range d.points {
 		if (p.access == "read" || both && p.access == "readwrite") && p.has {
-			out = append(out, w{p.v.V, p.last})
+			out = append(out, plc.Value{Var: p.v.V, Value: p.last})
 		}
 	}
 	c.mu.Unlock()
-	for _, x := range out {
-		_ = c.env.Write(x.v, x.val)
-	}
+	_ = plc.WriteAll(c.env, out)
 }
 
 // resend queues the program's values of a device's write points again (the connection came back), and of its
