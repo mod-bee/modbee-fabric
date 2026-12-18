@@ -59,7 +59,7 @@ const (
 )
 
 // The settings of a device every client protocol has, beside its driver's own (which go to the driver as they are).
-var deviceKeys = map[string]bool{"scanMs": true, "connected": true}
+var deviceKeys = map[string]bool{"scanMs": true}
 
 // The fields of a point row the role reads; every other field is one of the driver's point options (options_json).
 var rowKeys = map[string]bool{"variable": true, "address": true, "access": true, "scanMs": true, "bit": true, "byteOrder": true,
@@ -86,14 +86,13 @@ func (p *point) reads() bool  { return p.access != "write" }
 func (p *point) writes() bool { return p.access != "read" }
 
 type device struct {
-	id, name  string
-	node      *plc.Node // its node: its IEC object's xEnable (plc.Enabled)
-	off       bool      // the program stopped it (its object's xEnable FALSE): not opened
-	sig       string
-	spec      *pb.ConnectionSpec
-	points    []*point
-	connected *plc.Var
-	cancel    context.CancelFunc
+	id, name string
+	node     *plc.Node // its node: its IEC object's xEnable (plc.Enabled)
+	off      bool      // the program stopped it (its object's xEnable FALSE): not opened
+	sig      string
+	spec     *pb.ConnectionSpec
+	points   []*point
+	cancel   context.CancelFunc
 
 	state       pb.LinkState
 	reason      string
@@ -196,11 +195,6 @@ func (c *client) build(ctx context.Context, host *localHost, d *plc.Node, proble
 			var n uint32
 			if json.Unmarshal(v, &n) == nil && n > 0 {
 				scan = n
-			}
-		case "connected":
-			var x plc.Var
-			if string(v) != "null" && json.Unmarshal(v, &x) == nil && x.Name != "" {
-				dev.connected = &x
 			}
 		default:
 			if !deviceKeys[k] {
@@ -332,7 +326,7 @@ func (c *client) Apply(ctx context.Context, n *plc.Node) error {
 				p.v = nd.points[i].v
 				p.primed = false
 			}
-			old.name, old.connected, old.node = nd.name, nd.connected, nd.node
+			old.name, old.node = nd.name, nd.node
 			kept = append(kept, old)
 			continue
 		}
@@ -540,7 +534,6 @@ func (c *client) closeDevice(host *localHost, d *device) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, _ = host.Close(ctx, &pb.ConnectionRef{ConnectionId: d.id})
-	c.setConnected(d, false)
 	c.reportDevice(d, pb.LinkState_OFF, "")
 }
 
@@ -609,7 +602,6 @@ func (c *client) hold(ctx context.Context, host *localHost, d *device) {
 				}
 				c.mu.Unlock()
 				up := ev.GetState() == pb.LinkState_UP
-				c.setConnected(d, up)
 				c.reportDevice(d, ev.GetState(), own(ev.GetReason()))
 				if up && was != pb.LinkState_UP {
 					c.env.Logf("%s: connected", d.name)
@@ -648,7 +640,7 @@ func (c *client) Reset() {
 	}
 }
 
-// restore puts a device's inputs into the program again: the connection's state, and the newest value of each point
+// restore puts a device's inputs into the program again: the newest value of each point
 // that only reads (both: and of each that reads and writes).
 func (c *client) restore(d *device, both bool) {
 	type w struct {
@@ -657,9 +649,6 @@ func (c *client) restore(d *device, both bool) {
 	}
 	var out []w
 	c.mu.Lock()
-	if d.connected != nil {
-		out = append(out, w{d.connected.V, d.state == pb.LinkState_UP})
-	}
 	for _, p := range d.points {
 		if (p.access == "read" || both && p.access == "readwrite") && p.has {
 			out = append(out, w{p.v.V, p.last})
@@ -668,17 +657,6 @@ func (c *client) restore(d *device, both bool) {
 	c.mu.Unlock()
 	for _, x := range out {
 		_ = c.env.Write(x.v, x.val)
-	}
-}
-
-func (c *client) setConnected(d *device, up bool) {
-	c.mu.Lock()
-	v := d.connected
-	c.mu.Unlock()
-	if v != nil {
-		if err := c.env.Write(v.V, up); err != nil {
-			c.env.Logf("%s: %s: %v", d.name, v.Name, err)
-		}
 	}
 }
 
@@ -840,8 +818,7 @@ func (c *client) Changed(vals []plc.Value) {
 	}
 }
 
-// input is the device's value of a variable that is only an input (a point that reads, a connection's state), if it
-// has one (c.mu held).
+// input is the device's value of a variable that is only an input (a point that reads), if it has one (c.mu held).
 func (c *client) input(v int) (any, bool) {
 	var val any
 	has := false
@@ -851,14 +828,6 @@ func (c *client) input(v int) (any, bool) {
 		}
 		if p.has {
 			val, has = p.last, true
-		}
-	}
-	for _, d := range c.devices {
-		if d.connected != nil && d.connected.V == v {
-			if len(c.byVar[v]) > 0 {
-				return nil, false // a connection's state and a point in one variable: neither is restored
-			}
-			return d.state == pb.LinkState_UP, true
 		}
 	}
 	return val, has
