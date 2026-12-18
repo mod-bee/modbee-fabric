@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,7 +58,7 @@ type Server struct {
 	overSC   atomic.Bool
 	identity string
 	points   map[bacnet.ObjectIdentifier]*served
-	byTag    map[string]*served
+	byTag    map[string][]*served               // the objects of each tag
 	others   map[bacnet.ObjectIdentifier]string // Notification Class, Trend Logs, Structured Views: their signatures
 	values   map[string]northbound.Value
 	stale    bool
@@ -178,7 +179,7 @@ func (s *Server) start(c Config) error {
 	if err != nil {
 		return err
 	}
-	s.dev, s.points, s.byTag, s.others = dev, map[bacnet.ObjectIdentifier]*served{}, map[string]*served{}, map[bacnet.ObjectIdentifier]string{}
+	s.dev, s.points, s.byTag, s.others = dev, map[bacnet.ObjectIdentifier]*served{}, map[string][]*served{}, map[bacnet.ObjectIdentifier]string{}
 	s.reconcile(c)
 	var tr bip.Transport
 	if c.datalink() == datalinkSC {
@@ -397,7 +398,10 @@ func (s *Server) reconcile(c Config) {
 		if keep[id] != sv.sig {
 			_ = s.dev.Remove(id)
 			delete(s.points, id)
-			delete(s.byTag, sv.p.TagID)
+			s.byTag[sv.p.TagID] = slices.DeleteFunc(s.byTag[sv.p.TagID], func(x *served) bool { return x == sv })
+			if len(s.byTag[sv.p.TagID]) == 0 {
+				delete(s.byTag, sv.p.TagID)
+			}
 		}
 	}
 	for id, sig := range s.others {
@@ -427,7 +431,8 @@ func (s *Server) reconcile(c Config) {
 			continue
 		}
 		sv := &served{p: *e.row, obj: o.(valued), sig: e.sig}
-		s.points[e.id], s.byTag[e.row.TagID] = sv, sv
+		s.points[e.id] = sv
+		s.byTag[e.row.TagID] = append(s.byTag[e.row.TagID], sv)
 		s.show(sv)
 	}
 	if len(failed) > 0 {
@@ -464,7 +469,8 @@ func (s *Server) show(sv *served) {
 	sv.obj.SetReliability(rel)
 }
 
-// SetValues takes core's live values of the served tags.
+// SetValues takes core's live values of the served tags: the objects of these tags show them; after core was away,
+// every object shows its tag's value again.
 func (s *Server) SetValues(vals []northbound.Value) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -473,11 +479,17 @@ func (s *Server) SetValues(vals []northbound.Value) {
 	for _, v := range vals {
 		s.values[v.ID] = v
 	}
-	for _, sv := range s.points {
-		if wasStale {
+	if wasStale {
+		for _, sv := range s.points {
 			sv.seen = nil
+			s.show(sv)
 		}
-		s.show(sv)
+		return
+	}
+	for _, v := range vals {
+		for _, sv := range s.byTag[v.ID] {
+			s.show(sv)
+		}
 	}
 }
 

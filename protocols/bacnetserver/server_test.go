@@ -174,7 +174,7 @@ func loopback() (bip.Transport, error) {
 	return bip.ListenUDP(bip.UDPConfig{LocalAddr: "127.0.0.1:0"})
 }
 
-func newRig(t *testing.T, cfg Config) *rig {
+func newRig(t testing.TB, cfg Config) *rig {
 	t.Helper()
 	f := &fakeCore{cfg: cfg, values: plantValues(), refuse: map[string]map[string]any{}}
 	hs := httptest.NewServer(f)
