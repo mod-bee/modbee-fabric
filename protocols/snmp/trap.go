@@ -34,6 +34,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gosnmp/gosnmp"
 
@@ -420,7 +421,7 @@ func (b *book) take(c Config, version int, msg []byte, at time.Time) (*notice, *
 	switch version {
 	case 0, 1:
 		if v3 {
-			return nil, nil, fmt.Sprintf("an SNMPv%s notification: the device is set up for SNMPv3", map[int]string{0: "1", 1: "2c"}[version])
+			return nil, nil, fmt.Sprintf("an SNMPv%s notification to an SNMPv3 device", map[int]string{0: "1", 1: "2c"}[version])
 		}
 		var err error
 		if p, err = (&gosnmp.GoSNMP{}).UnmarshalTrap(msg, false); err != nil {
@@ -431,11 +432,11 @@ func (b *book) take(c Config, version int, msg []byte, at time.Time) (*notice, *
 			want = c.Community
 		}
 		if subtle.ConstantTimeCompare([]byte(p.Community), []byte(want)) != 1 {
-			return nil, nil, "a community that is not the device's (snmpInBadCommunityNames)"
+			return nil, nil, "not the device's community (snmpInBadCommunityNames)"
 		}
 	case 3:
 		if !v3 {
-			return nil, nil, "an SNMPv3 notification: the device is set up for SNMP " + orDefault(c.Version, "v2c")
+			return nil, nil, "an SNMPv3 notification to an SNMP " + orDefault(c.Version, "v2c") + " device"
 		}
 		var why string
 		if p, why = b.user(c, msg, at); p == nil {
@@ -457,11 +458,11 @@ func (b *book) take(c Config, version int, msg []byte, at time.Time) (*notice, *
 		// "The first two variable bindings … are sysUpTime.0 and snmpTrapOID.0 respectively" (RFC 3416 4.2.6, 4.2.7)
 		if len(p.Variables) < 2 || strings.TrimPrefix(p.Variables[0].Name, ".") != sysUpTime ||
 			strings.TrimPrefix(p.Variables[1].Name, ".") != snmpTrapOID || p.Variables[1].Type != gosnmp.ObjectIdentifier {
-			return nil, nil, "a notification without sysUpTime.0 and snmpTrapOID.0 first"
+			return nil, nil, "not sysUpTime.0 and snmpTrapOID.0 first"
 		}
 		n.vars = p.Variables
 	case p.Version == gosnmp.Version3 && p.PDUType == gosnmp.InformRequest:
-		return nil, nil, "an SNMPv3 inform: SNMPv3 traps are taken, not informs (an inform goes to the receiver's own SNMP engine ID, and there is none)"
+		return nil, nil, "an SNMPv3 inform: SNMPv3 traps are taken, not informs (no local engine ID)"
 	default:
 		return nil, nil, fmt.Sprintf("a %v PDU, not a notification", p.PDUType)
 	}
@@ -489,7 +490,7 @@ func (b *book) user(c Config, msg []byte, at time.Time) (*gosnmp.SnmpPacket, str
 	r := &gosnmp.GoSNMP{Version: gosnmp.Version3, SecurityModel: gosnmp.UserSecurityModel, MsgFlags: g.MsgFlags, SecurityParameters: tmpl}
 	p, err := r.UnmarshalTrap(cp, true)
 	if err != nil {
-		return nil, explainUSM(err, c.User)
+		return nil, explainUSM(err)
 	}
 	got, ok := p.SecurityParameters.(*gosnmp.UsmSecurityParameters)
 	if !ok {
@@ -497,7 +498,7 @@ func (b *book) user(c Config, msg []byte, at time.Time) (*gosnmp.SnmpPacket, str
 	}
 	if got.UserName == "" && got.AuthoritativeEngineID == "" {
 		// an engine ID discovery (RFC 3414 4), the first step of an SNMPv3 inform
-		return nil, "an SNMPv3 engine ID discovery (an SNMPv3 inform's first step): SNMPv3 traps are taken, not informs (an inform goes to the receiver's own SNMP engine ID, and there is none)"
+		return nil, "an SNMPv3 inform's engine ID discovery: SNMPv3 informs are not taken"
 	}
 	if p.MsgFlags&gosnmp.AuthPriv < g.MsgFlags&gosnmp.AuthPriv {
 		return nil, fmt.Sprintf("security level %s, below the device's %s", p.MsgFlags&gosnmp.AuthPriv, g.MsgFlags&gosnmp.AuthPriv)
@@ -505,8 +506,7 @@ func (b *book) user(c Config, msg []byte, at time.Time) (*gosnmp.SnmpPacket, str
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if p.MsgFlags&gosnmp.AuthNoPriv != 0 && !b.timely(got.AuthoritativeEngineID, got.AuthoritativeEngineBoots, got.AuthoritativeEngineTime, at) {
-		return nil, fmt.Sprintf("outside the time window of engine %X (boots %d, time %d): an old or replayed message (usmStatsNotInTimeWindows)",
-			[]byte(got.AuthoritativeEngineID), got.AuthoritativeEngineBoots, got.AuthoritativeEngineTime)
+		return nil, fmt.Sprintf("outside the time window: boots %d, time %d (usmStatsNotInTimeWindows)", got.AuthoritativeEngineBoots, got.AuthoritativeEngineTime)
 	}
 	if b.usmFor == string(creds) {
 		b.usm = got.Copy().(*gosnmp.UsmSecurityParameters) // its keys are localized for this engine now
@@ -515,17 +515,17 @@ func (b *book) user(c Config, msg []byte, at time.Time) (*gosnmp.SnmpPacket, str
 }
 
 // explainUSM words gosnmp's refusal of an SNMPv3 message as RFC 3414's counters name it.
-func explainUSM(err error, user string) string {
+func explainUSM(err error) string {
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "unknown user name"):
-		return fmt.Sprintf("a user that is not the device's %q (usmStatsUnknownUserNames)", user)
+		return "not the device's user (usmStatsUnknownUserNames)"
 	case strings.Contains(msg, "not authentic"):
-		return "the authentication password or protocol is not the device's user's (usmStatsWrongDigests)"
+		return "wrong authentication password or protocol (usmStatsWrongDigests)"
 	case strings.Contains(msg, "requires authentication"):
-		return "an unauthenticated message for a user set up with authentication"
+		return "unauthenticated, for a user with authentication"
 	case strings.Contains(msg, "decrypt"), strings.Contains(msg, "privacy"):
-		return fmt.Sprintf("its privacy does not match the device's user (usmStatsDecryptionErrors): %v", err)
+		return "wrong privacy password or protocol (usmStatsDecryptionErrors)"
 	}
 	return fmt.Sprintf("not an SNMPv3 message of the device's user: %v", err)
 }
@@ -585,7 +585,23 @@ func (b *book) drop(why string, at time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dropped++
-	b.why, b.dropAt = why, at.UnixMilli()
+	b.why, b.dropAt = short(why), at.UnixMilli()
+}
+
+// maxWhy is the longest reason trap:dropped reads as: a STRING of the default length, 80 characters, holds every one
+// (a value longer than its STRING variable is not written).
+const maxWhy = 80
+
+// short is a reason cut to maxWhy bytes, at a character, with "..." when cut (an error's words can be longer).
+func short(s string) string {
+	if len(s) <= maxWhy {
+		return s
+	}
+	n := maxWhy - 3
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
 }
 
 // deliver reports a notification's points: the counts of its trap and of every trap, and its variable bindings.

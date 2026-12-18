@@ -279,7 +279,7 @@ func TestTrapCommunityAndSource(t *testing.T) {
 	if v := r.next(t, 2); u(v) != 1 {
 		t.Fatalf("dropped: %v", v)
 	}
-	if v := r.next(t, 3); !strings.Contains(v.GetS(), "community") {
+	if v := r.next(t, 3); !strings.Contains(v.GetS(), "community") || len(v.GetS()) > maxWhy {
 		t.Fatalf("why: %v", v)
 	}
 	if _, err := sender(t, port, "127.0.0.2", gosnmp.Version2c, "traps").SendTrap(trap); err != nil {
@@ -348,7 +348,7 @@ func TestV3Trap(t *testing.T) {
 		if v := r.next(t, 3); u(v) != uint64(i+1) {
 			t.Fatalf("%s: dropped %v", d.name, v)
 		}
-		if v := r.next(t, 4); !strings.Contains(v.GetS(), d.why) {
+		if v := r.next(t, 4); !strings.Contains(v.GetS(), d.why) || len(v.GetS()) > maxWhy {
 			t.Fatalf("%s: why %q", d.name, v.GetS())
 		}
 	}
@@ -373,7 +373,8 @@ func TestV3InformDropped(t *testing.T) {
 	if _, err := g.SendTrap(gosnmp.SnmpTrap{IsInform: true, Variables: []gosnmp.SnmpPDU{{Name: snmpTrapOID, Type: gosnmp.ObjectIdentifier, Value: linkDown}}}); err == nil {
 		t.Fatal("an SNMPv3 inform was answered")
 	}
-	if v := r.next(t, 1); !strings.Contains(v.GetS(), "inform") {
+	// as a STRING of the default length (80) holds it: a longer value is not written into the program
+	if v := r.next(t, 1); !strings.Contains(v.GetS(), "inform") || len(v.GetS()) > 80 {
 		t.Fatalf("why: %q", v.GetS())
 	}
 }
@@ -459,4 +460,17 @@ func TestTwoDevicesAtOneAddress(t *testing.T) {
 	}
 	r3.none(t, 2, 100*time.Millisecond)
 	r2.none(t, 1, 0)
+}
+
+func TestShortReasons(t *testing.T) {
+	for in, want := range map[string]string{
+		"ok":                            "ok",
+		strings.Repeat("a", 80):         strings.Repeat("a", 80),
+		strings.Repeat("a", 81):         strings.Repeat("a", 77) + "...",
+		strings.Repeat("a", 76) + "ééa": strings.Repeat("a", 76) + "...",
+	} {
+		if got := short(in); got != want || len(got) > maxWhy {
+			t.Errorf("short(%q) = %q", in, got)
+		}
+	}
 }
