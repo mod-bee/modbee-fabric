@@ -465,3 +465,43 @@ func TestBothRolesOnOneInterface(t *testing.T) {
 	eventually(t, "the gateway's IO device's input", func() bool { in, _, ok := d.Input(1, 1); return ok && bytes.Equal(in, []byte{0x42}) })
 	echo(0x22)
 }
+
+// The application's STOP (driver.Runner): the output frames say STOP and the outputs are bad, so the device applies
+// its substitute values; RUN sends the outputs given again. A connection dialled while the application stops starts so.
+func TestApplicationStop(t *testing.T) {
+	r := newRig(t)
+	c := r.dial(t)
+	st, err := c.Write(context.Background(), []*pb.WriteItem{{Item: item(1, "2.1/out/0", pb.WireType_UINT8), Value: &pb.Value{V: &pb.Value_U{U: 0xA5}}}})
+	if err != nil || !st[0].GetOk() {
+		t.Fatalf("write: %v %v", st, err)
+	}
+	seen := func(what string, run bool, iops uint8) {
+		t.Helper()
+		eventually(t, what, func() bool {
+			ars := r.dev.ARs()
+			out, s, _ := r.dev.Output(2, 1)
+			return len(ars) == 1 && ars[0].OutputStatus.Valid() && ars[0].OutputStatus.Running() == run && s == iops && (!run || bytes.Equal(out, []byte{0xA5}))
+		})
+	}
+	seen("RUN", true, pnio.IOxSGood)
+	c.SetRun(false)
+	seen("STOP", false, pnio.IOxSBad)
+	c.SetRun(true)
+	seen("RUN again", true, pnio.IOxSGood)
+	_ = c.Close()
+	eventually(t, "released", func() bool { return len(r.dev.ARs()) == 0 })
+
+	ctx, cancel := context.WithTimeout(drv.WithAppStopped(context.Background()), 20*time.Second)
+	defer cancel()
+	d, err := r.proto.Dial(ctx, r.config(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	eventually(t, "dialled in STOP", func() bool {
+		ars := r.dev.ARs()
+		_, s, _ := r.dev.Output(2, 1)
+		// frames came (valid, primary), saying STOP
+		return len(ars) == 1 && ars[0].OutputStatus.Valid() && !ars[0].OutputStatus.Running() && s == pnio.IOxSBad
+	})
+}

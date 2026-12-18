@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ type stateful struct {
 	mu     sync.Mutex
 	fail   bool
 	closed bool
+	told   []string // "apply", "run", "stop" in their order (Runner)
 }
 
 func (s *stateful) Apply(_ context.Context, n *Node) error {
@@ -26,14 +28,27 @@ func (s *stateful) Apply(_ context.Context, n *Node) error {
 		Fail bool `json:"fail"`
 	}
 	_ = n.SettingsInto(&set)
+	s.mu.Lock()
+	s.told = append(s.told, "apply")
+	s.mu.Unlock()
 	if set.Fail {
 		return errors.New("the port is taken")
 	}
 	return nil
 }
 func (s *stateful) Changed([]Value) {}
-func (s *stateful) Status() any     { return nil }
-func (s *stateful) Close()          { s.mu.Lock(); s.closed = true; s.mu.Unlock() }
+func (s *stateful) Running(run bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.told = append(s.told, map[bool]string{true: "run", false: "stop"}[run])
+}
+func (s *stateful) history() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.told, " ")
+}
+func (s *stateful) Status() any { return nil }
+func (s *stateful) Close()      { s.mu.Lock(); s.closed = true; s.mu.Unlock() }
 
 var (
 	statefulMu sync.Mutex
@@ -261,4 +276,73 @@ func TestNodeObjectInputs(t *testing.T) {
 	if _, n := newest(); n != made+2 {
 		t.Fatalf("a confirmation without an error restarted the node (%d roles)", n)
 	}
+}
+
+// The PLC program's RUN and STOP (KindState) reach the roles that follow it; a role made while the program stops is
+// told before its first Apply.
+func TestTheProgramsRunAndStop(t *testing.T) {
+	a, b := net.Pipe()
+	h := NewHost(a, "test", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = h.Run(ctx) }()
+	rt := &runtimeSide{t: t, c: b, frames: make(chan frame, 256)}
+	go func() {
+		defer close(rt.frames)
+		for {
+			k, p, err := ReadFrame(b)
+			if err != nil {
+				return
+			}
+			rt.frames <- frame{k, p}
+		}
+	}()
+	defer b.Close()
+	rt.next(KindHello)
+	newest := func() *stateful {
+		statefulMu.Lock()
+		defer statefulMu.Unlock()
+		if len(statefuls) == 0 {
+			return nil
+		}
+		return statefuls[len(statefuls)-1]
+	}
+	told := func(s *stateful, want string) {
+		t.Helper()
+		for end := time.Now().Add(2 * time.Second); s.history() != want; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("told %q, want %q", s.history(), want)
+			}
+		}
+	}
+	set := func(v int, on bool) {
+		d, _ := Encode(BOOL, 0, on)
+		rt.send(KindValues, EncodeValues([]Raw{{V: v, Data: d}}))
+	}
+	before := newest()
+	rt.send(KindConfig, []byte(fmt.Sprintf(objectConfig, "")))
+	for end := time.Now().Add(2 * time.Second); newest() == before; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no role made")
+		}
+	}
+	first := newest()
+	told(first, "apply")
+	rt.send(KindState, []byte{1})
+	told(first, "apply run")
+	rt.send(KindState, []byte{0})
+	told(first, "apply run stop")
+	// made again while the program stops (xEnable FALSE, then TRUE): STOP before its first Apply
+	set(17, true)
+	set(17, false)
+	set(17, true)
+	for end := time.Now().Add(2 * time.Second); newest() == first; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("not made again")
+		}
+	}
+	second := newest()
+	told(second, "stop apply")
+	rt.send(KindState, []byte{1})
+	told(second, "stop apply run")
 }

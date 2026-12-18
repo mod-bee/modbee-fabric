@@ -81,6 +81,14 @@ type Cyclic interface {
 	Cyclic() bool
 }
 
+// Runner is a Conn that follows the RUN and STOP of the application it serves (a PLC program): a PROFINET IO
+// controller's outputs, which in STOP its devices replace with their substitute values. The host tells a connection
+// dialled while the application stops through Dial's context (AppStopped), and every connection of its at each change
+// (Host.SetRun). A connection is in RUN until told otherwise.
+type Runner interface {
+	SetRun(run bool)
+}
+
 // Watcher is a Conn that can tell on its own that it has failed (a station silent past its idle time, a client that
 // lost its session): the host closes it and redials, as it does after a failed read. Without it a connection read only
 // through native subscriptions would never be found dead.

@@ -27,6 +27,8 @@ type Host struct {
 
 	mu    sync.Mutex
 	links map[string]*link
+	// stopped are the connections whose application is in STOP (SetRun): a link made for one again starts so.
+	stopped map[string]bool
 	// closing are the links that left links and have not yet ended (retire): a stopping host waits for them too.
 	closing map[*link]struct{}
 }
@@ -39,7 +41,7 @@ func NewHost(family, version string, protocols ...Protocol) *Host {
 // NewHostWith is a host that dials as r says (what r leaves unset is the default).
 func NewHostWith(family, version string, r Reconnect, protocols ...Protocol) *Host {
 	h := &Host{family: family, version: version, started: time.Now(), protocols: map[string]Protocol{}, links: map[string]*link{},
-		closing: map[*link]struct{}{}, gate: newDialGate(r)}
+		closing: map[*link]struct{}{}, stopped: map[string]bool{}, gate: newDialGate(r)}
 	for _, p := range protocols {
 		h.protocols[p.Info().GetType()] = p
 	}
@@ -185,6 +187,9 @@ func (h *Host) Open(spec *pb.ConnectionSpec, stream SendStream[pb.LinkEvent]) er
 		return err
 	}
 	l := newLink(spec, p, h.gate)
+	h.mu.Lock()
+	l.appStop = h.stopped[spec.GetConnectionId()]
+	h.mu.Unlock()
 	go l.run()
 	h.mu.Lock()
 	old := h.links[spec.GetConnectionId()]
@@ -297,6 +302,37 @@ func withConnection(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, connectionKey{}, id)
 }
 
+// AppStopped: the application of the connection a Dial is made for is in STOP (Host.SetRun), so the connection starts
+// so (a Runner's outputs as in STOP from the first frame).
+func AppStopped(ctx context.Context) bool {
+	stop, _ := ctx.Value(stoppedKey{}).(bool)
+	return stop
+}
+
+type stoppedKey struct{}
+
+// WithAppStopped is ctx for a Dial while the application stops, as the host makes it (a caller that dials itself: a
+// test, another host).
+func WithAppStopped(ctx context.Context) context.Context {
+	return context.WithValue(ctx, stoppedKey{}, true)
+}
+
+// SetRun tells a connection, and those opened for its id later, that its application went to RUN (true) or STOP: a
+// Runner follows it. In-process callers only (driver.proto has no such call).
+func (h *Host) SetRun(id string, run bool) {
+	h.mu.Lock()
+	if run {
+		delete(h.stopped, id)
+	} else {
+		h.stopped[id] = true
+	}
+	l := h.links[id]
+	h.mu.Unlock()
+	if l != nil {
+		l.setRun(run)
+	}
+}
+
 // Diagnostics streams a connection's trace — the host's notes on each dial, read and write, and the driver's frames —
 // while the lease lasts or until the caller stops.
 func (h *Host) Diagnostics(req *pb.DiagRequest, stream SendStream[pb.DiagEvent]) error {
@@ -371,13 +407,14 @@ type link struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu     sync.Mutex
-	conn   Conn
-	gen    int           // bumps on every new connection (native subscriptions follow it)
-	moved  chan struct{} // closed when the connection comes or goes (changes), made again at the next
-	st     pb.LinkState
-	reason string
-	cause  error // what the reason says, for its message key
+	mu      sync.Mutex
+	conn    Conn
+	appStop bool          // its application is in STOP (Host.SetRun)
+	gen     int           // bumps on every new connection (native subscriptions follow it)
+	moved   chan struct{} // closed when the connection comes or goes (changes), made again at the next
+	st      pb.LinkState
+	reason  string
+	cause   error // what the reason says, for its message key
 }
 
 func newLink(spec *pb.ConnectionSpec, p Protocol, g *dialGate) *link {
@@ -453,7 +490,10 @@ func (l *link) run() {
 	b := backoff{base: cfg.BackoffBase, cap: cfg.BackoffCap, jitter: l.gate.jitter}
 	wasUp := false
 	for l.ctx.Err() == nil {
-		c, err := l.dial()
+		l.mu.Lock()
+		stopped := l.appStop
+		l.mu.Unlock()
+		c, err := l.dial(stopped)
 		if l.ctx.Err() != nil {
 			if err == nil {
 				closeWithin(c, closeTimeout)
@@ -478,6 +518,9 @@ func (l *link) run() {
 		l.conn = c
 		l.gen++
 		l.moveLocked()
+		if r, ok := c.(Runner); ok && l.appStop != stopped {
+			r.SetRun(!l.appStop) // changed while it was dialled
+		}
 		l.mu.Unlock()
 		l.set(pb.LinkState_UP, "", nil)
 		var failed <-chan error
@@ -516,7 +559,18 @@ func (l *link) run() {
 const waitingToDial = "waiting to dial: the gateway is dialling other devices"
 
 // dial dials the device in one of the host's dial slots, waiting RECONNECTING while every slot is taken.
-func (l *link) dial() (Conn, error) {
+// setRun: the application's RUN or STOP, for the connection now and those dialled next. The connection is told under
+// l.mu, so that it ends in the newest state when a dial ends meanwhile.
+func (l *link) setRun(run bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.appStop = !run
+	if r, ok := l.conn.(Runner); ok {
+		r.SetRun(run)
+	}
+}
+
+func (l *link) dial(stopped bool) (Conn, error) {
 	if !l.gate.tryAcquire() {
 		reason, cause := l.lastReason()
 		if reason == "" {
@@ -528,7 +582,11 @@ func (l *link) dial() (Conn, error) {
 		}
 	}
 	defer l.gate.release()
-	dctx, cancel := context.WithTimeout(withConnection(l.ctx, l.spec.GetConnectionId()), l.gate.cfg.DialTimeout)
+	ctx := withConnection(l.ctx, l.spec.GetConnectionId())
+	if stopped {
+		ctx = WithAppStopped(ctx)
+	}
+	dctx, cancel := context.WithTimeout(ctx, l.gate.cfg.DialTimeout)
 	defer cancel()
 	Trace(l.spec.GetConnectionId(), "", nil, "dialing")
 	return l.proto.Dial(dctx, l.spec.GetConfigJson())
