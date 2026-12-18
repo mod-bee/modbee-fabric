@@ -21,10 +21,10 @@ const longRequest = 60 * time.Second
 
 // run is what the connection does on its own: on connecting a general interrogation of every station, then its clock
 // as the settings ask and its counters (read as they stand, unless the settings read them periodically their own way);
-// then each of these again as often as they ask.
+// then each of these again as often as they ask. What it does on connecting counts as one interrogation under way
+// (Start began it): a read, a write's command or a browse waits for all of it.
 func (c *Conn) run() {
 	c.interrogate(c.broadcast())
-	c.end()
 	if c.cfg.ClockSync == "connect" || c.cfg.ClockSync == "periodic" {
 		c.syncClocks()
 	}
@@ -33,6 +33,7 @@ func (c *Conn) run() {
 	} else {
 		c.readCounters()
 	}
+	c.end()
 	var tickers []*time.Ticker
 	defer func() {
 		for _, t := range tickers {
@@ -86,7 +87,8 @@ func (c *Conn) interrogate(ca asdu.CommonAddr) {
 	defer c.end()
 	ctx, cancel := context.WithTimeout(context.Background(), longRequest)
 	defer cancel()
-	if _, err := c.st.Interrogate(ctx, ca, asdu.QOIStation); err == nil {
+	if answers, err := c.st.Interrogate(ctx, ca, asdu.QOIStation); err == nil {
+		c.delivered(answers)
 		c.completed(ca, fnInterrogation)
 	}
 }
@@ -185,8 +187,11 @@ func (c *Conn) readCounters() {
 	}
 }
 
-// countersOf freezes or resets a station's counters as asked, then reads them; the totals arrive as reports.
+// countersOf freezes or resets a station's counters as asked, then reads them; the totals arrive as reports. It counts
+// as an interrogation under way (a station refuses a second one pending).
 func (c *Conn) countersOf(ca asdu.CommonAddr, request, freeze uint8) error {
+	c.begin()
+	defer c.end()
 	ctx, cancel := context.WithTimeout(context.Background(), longRequest)
 	defer cancel()
 	if freeze != asdu.FreezeRead {
@@ -199,9 +204,11 @@ func (c *Conn) countersOf(ca asdu.CommonAddr, request, freeze uint8) error {
 		c.completed(ca, fnCounterInterrogation)
 		return nil
 	}
-	if _, err := c.st.CounterInterrogate(ctx, ca, request, asdu.FreezeRead); err != nil {
+	answers, err := c.st.CounterInterrogate(ctx, ca, request, asdu.FreezeRead)
+	if err != nil {
 		return err
 	}
+	c.delivered(answers)
 	c.completed(ca, fnCounterInterrogation)
 	return nil
 }

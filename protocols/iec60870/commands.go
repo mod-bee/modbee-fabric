@@ -479,9 +479,11 @@ func (c *Conn) function(ctx context.Context, it *pb.Item, a addr, o opts, v any)
 		c.settled(deadline)
 		c.begin()
 		defer c.end()
-		if _, err := c.st.Interrogate(ictx, ca, qoi); err != nil {
+		answers, err := c.st.Interrogate(ictx, ca, qoi)
+		if err != nil {
 			return err
 		}
+		c.delivered(answers)
 	case fnCounterInterrogation: // the value is the freeze: 0 read, 1 freeze, 2 freeze and reset, 3 reset
 		freeze := uint8(0)
 		if _, isBit := v.(bool); !isBit {
@@ -491,6 +493,8 @@ func (c *Conn) function(ctx context.Context, it *pb.Item, a addr, o opts, v any)
 			freeze = uint8(n)
 		}
 		request, _ := counterRequest(o.counterGroup)
+		// one under way would refuse it (an identical request pending): it is asked once that one has ended
+		c.settled(time.Now().Add(longRequest))
 		return c.countersOf(ca, request, freeze)
 	case fnClockSync: // the station's clock is set to the gateway's, or to the time a DATETIME point writes
 		t := time.Now()

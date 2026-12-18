@@ -166,6 +166,12 @@ type Conn struct {
 	imu           sync.Mutex
 	idle          chan struct{} // closed, and made again, each time the last interrogation under way ends
 
+	// the reports OnASDU stored lately, and the requests waiting for one of them (delivered)
+	smu     sync.Mutex
+	recent  map[*asdu.ASDU]bool
+	order   []*asdu.ASDU
+	awaited map[*asdu.ASDU]chan struct{}
+
 	failed    chan error
 	once      sync.Once
 	ready     atomic.Bool // Start ran: a state change from now on is the connection's, not the dial's
@@ -260,7 +266,11 @@ func (c *Conn) Identity(ctx context.Context) (string, error) { return c.opt.Iden
 // OnASDU keeps each monitored point a station reports, follows what a station says of itself (its end of
 // initialisation, a new file in its directory), and passes each to the subscriptions listening.
 func (c *Conn) OnASDU(a *asdu.ASDU) {
-	if a == nil || a.Negative {
+	if a == nil {
+		return
+	}
+	defer c.stored(a)
+	if a.Negative {
 		return
 	}
 	now := NowMs()
@@ -437,6 +447,68 @@ func (c *Conn) reportedType(k string, deadline time.Time) asdu.TypeID {
 			return 0
 		}
 	}
+}
+
+// recentlyStored is how many of the latest reports stored says it has stored.
+const recentlyStored = 1024
+
+// stored: OnASDU has kept a report. go-iec60870-5's clients give a request its answers at once and the same reports to
+// the handler through a queue of its own: a request returns at the station's termination while its reports may wait
+// in that queue (iec104/client/handlerqueue.go, iec101's receive).
+func (c *Conn) stored(a *asdu.ASDU) {
+	c.smu.Lock()
+	defer c.smu.Unlock()
+	if ch := c.awaited[a]; ch != nil {
+		close(ch)
+		delete(c.awaited, a)
+		return
+	}
+	if c.recent == nil {
+		c.recent = map[*asdu.ASDU]bool{}
+	}
+	c.recent[a] = true
+	c.order = append(c.order, a)
+	if len(c.order) > recentlyStored {
+		delete(c.recent, c.order[0])
+		c.order = c.order[1:]
+	}
+}
+
+// delivered waits until OnASDU has kept the last report among a request's answers, and so every report before it
+// (the queue keeps their order), for at most the response timeout: what is known of the points is then the station's
+// answer.
+func (c *Conn) delivered(answers []*asdu.ASDU) {
+	var last *asdu.ASDU
+	for i := len(answers) - 1; i >= 0 && last == nil; i-- {
+		if a := answers[i]; a != nil && !a.Negative && a.Type < asdu.C_SC_NA_1 { // a monitored type: a report
+			last = a
+		}
+	}
+	if last == nil {
+		return
+	}
+	c.smu.Lock()
+	if c.recent[last] {
+		c.smu.Unlock()
+		return
+	}
+	if c.awaited == nil {
+		c.awaited = map[*asdu.ASDU]chan struct{}{}
+	}
+	ch := make(chan struct{})
+	c.awaited[last] = ch
+	c.smu.Unlock()
+	t := time.NewTimer(c.cfg.timeout())
+	defer t.Stop()
+	select {
+	case <-ch:
+		return
+	case <-t.C:
+	case <-c.done:
+	}
+	c.smu.Lock()
+	delete(c.awaited, last)
+	c.smu.Unlock()
 }
 
 // Subscribe passes every report of these items on as it arrives (with what is known now first); a file is
