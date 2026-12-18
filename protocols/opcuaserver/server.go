@@ -246,6 +246,7 @@ func (s *Server) Run(ctx context.Context) {
 	go s.cfg.Core.Live(ctx, s.takeValues, func(up bool) {
 		if !up {
 			s.cfg.Logf("the live values from gateway-core stopped; reconnecting")
+			s.stale()
 		}
 	})
 	tags := time.NewTicker(tagRefresh)
@@ -469,6 +470,30 @@ func (s *Server) read(tagID, dataType string) *ua.DataValue {
 	l := s.values[tagID]
 	s.mu.Unlock()
 	return dataValueOf(dataType, l)
+}
+
+// stale: core's live values stopped. Each good value is held as Uncertain_LastUsableValue ("whatever was updating
+// this value has stopped doing so", OPC UA StatusCodes), with its value and time, until core sends it again (its first
+// message after reconnecting holds every tag's value); the subscriptions and the published data sets are told.
+func (s *Server) stale() {
+	var ids []string
+	var changed []*ua.NodeID
+	s.mu.Lock()
+	for id, l := range s.values {
+		if statusOf(l.Q) != ua.StatusGood {
+			continue
+		}
+		s.values[id] = &live{V: l.V, Q: qualityLastUsable, T: l.T}
+		ids = append(ids, id)
+		if t := s.tags[id]; t != nil {
+			changed = append(changed, t.node.ID())
+		}
+	}
+	s.mu.Unlock()
+	s.publish(ids)
+	for _, nid := range changed {
+		s.srv.ChangeNotification(nid)
+	}
 }
 
 // takeValues keeps the live values and tells the subscriptions of each tag that changed.

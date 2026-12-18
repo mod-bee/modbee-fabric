@@ -39,6 +39,7 @@ type fakeCore struct {
 	// writeStatus is how core answers a write (0: 200 with the value read back).
 	writeStatus int
 	live        chan []northbound.Value
+	drop        chan struct{} // ends the live stream open now
 	config      settings
 	alarms      []alarm
 	// alarmsGate, when set, holds the next GET /alarms with core's answer of that moment until it closes;
@@ -156,6 +157,8 @@ func (f *fakeCore) serveLive(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-f.drop:
+			return
 		case vals := <-f.live:
 			b, _ := json.Marshal(map[string]any{"type": "values", "values": vals})
 			if ws.Write(ctx, websocket.MessageText, b) != nil {
@@ -181,7 +184,7 @@ func newRig(t *testing.T) *rig { t.Helper(); return newRigWith(t, false) }
 // newRigWith is newRig, with push certificate management when push is set.
 func newRigWith(t *testing.T, push bool) *rig {
 	t.Helper()
-	f := &fakeCore{t: t, pass: "pw", users: map[string]string{"eve": "engineer", "val": "viewer"}, live: make(chan []northbound.Value, 8), tags: []tag{
+	f := &fakeCore{t: t, pass: "pw", users: map[string]string{"eve": "engineer", "val": "viewer"}, live: make(chan []northbound.Value, 8), drop: make(chan struct{}), tags: []tag{
 		{ID: "t1", Path: "Pump/speed", Folder: "Pump", Name: "speed", DataType: "float", Description: "Pump speed", History: true, ReadRoles: allRoles, WriteRoles: writers},
 		{ID: "t2", Path: "Pump/running", Folder: "Pump", Name: "running", DataType: "bool", ReadOnly: true, ReadRoles: allRoles},
 		{ID: "t3", Path: "count", Folder: "", Name: "count", DataType: "int", ReadRoles: allRoles, WriteRoles: writers},

@@ -25,6 +25,10 @@ func dataTypeOf(tagType string) uint32 {
 	return id.String
 }
 
+// qualityLastUsable is the gateway quality of a value held after its source stopped (OPC DA 257: uncertain, last
+// usable).
+const qualityLastUsable = 257
+
 // statusOf is the OPC UA status of a gateway quality (OPC DA codes, as core keeps them).
 func statusOf(q int) ua.StatusCode {
 	switch q {
@@ -34,7 +38,7 @@ func statusOf(q int) ua.StatusCode {
 		return ua.StatusBadNotConnected
 	case 516:
 		return ua.StatusBadOutOfService
-	case 257:
+	case qualityLastUsable:
 		return ua.StatusUncertainLastUsableValue
 	}
 	return ua.StatusBad
