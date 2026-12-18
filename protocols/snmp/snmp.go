@@ -234,9 +234,19 @@ type conn struct {
 
 func (c *conn) Close() error { return c.g.Conn.Close() }
 
-func (c *conn) Identity(ctx context.Context) (string, error) {
+// lock takes the client for a request of ctx: gosnmp ends a request (and its retries) when its Context does. The
+// returned func gives it back.
+func (c *conn) lock(ctx context.Context) func() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.g.Context = ctx
+	return func() {
+		c.g.Context = context.Background()
+		c.mu.Unlock()
+	}
+}
+
+func (c *conn) Identity(ctx context.Context) (string, error) {
+	defer c.lock(ctx)()
 	r, err := c.g.Get([]string{sysName, sysDescr})
 	if err != nil {
 		return "", err
@@ -255,8 +265,7 @@ func (c *conn) Identity(ctx context.Context) (string, error) {
 }
 
 func (c *conn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.lock(ctx)()
 	out := make([]*pb.Value, len(items))
 	now := time.Now().UnixMilli()
 	for start := 0; start < len(items); start += perRequest {
@@ -360,8 +369,7 @@ func text(v gosnmp.SnmpPDU) string {
 }
 
 func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.lock(ctx)()
 	out := make([]*pb.WriteStatus, len(items))
 	for i, w := range items {
 		it := w.GetItem()
@@ -461,7 +469,7 @@ func (c *conn) Browse(ctx context.Context, req *pb.BrowseRequest, send func(*pb.
 	}
 	children := map[string]*child{}
 	seen := 0
-	c.mu.Lock()
+	unlock := c.lock(ctx)
 	walk := func(v gosnmp.SnmpPDU) error {
 		seen++
 		if seen > browseCap || len(children) >= limit && children[nextArc(from, v.Name)] == nil {
@@ -494,7 +502,7 @@ func (c *conn) Browse(ctx context.Context, req *pb.BrowseRequest, send func(*pb.
 	} else {
 		err = c.g.BulkWalk(from, walk)
 	}
-	c.mu.Unlock()
+	unlock()
 	if err != nil && !errors.Is(err, errStop) {
 		return err
 	}
