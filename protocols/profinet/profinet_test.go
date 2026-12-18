@@ -346,6 +346,8 @@ func TestStationAndState(t *testing.T) {
 
 // A device that stops exchanging data fails the connection (its points then read as not connected until the host
 // dials again).
+// A device gone is a lost connection the controller recovers by itself: the loss is told (drv.Recoverer), the points
+// are not good meanwhile, and the connection does not fail; a device back exchanges data again on the same connection.
 func TestDeviceGone(t *testing.T) {
 	for _, how := range []string{"closed", "silent"} {
 		t.Run(how, func(t *testing.T) { deviceGone(t, how) })
@@ -362,13 +364,37 @@ func deviceGone(t *testing.T, how string) {
 		r.node.ep.SetLinkUp(false) // the cable pulled: no abort, the watchdog finds it
 	}
 	select {
+	case err := <-c.Recovering():
+		if err == nil {
+			t.Fatal("told back, not lost")
+		}
+		t.Logf("lost: %v", err)
 	case err := <-c.Failed():
-		t.Logf("failed: %v", err)
+		t.Fatalf("the connection failed (%v) where the controller recovers it", err)
 	case <-time.After(10 * time.Second):
-		t.Fatal("the connection did not fail when the device went away")
+		t.Fatal("the loss was not told when the device went away")
 	}
 	if v := readOne(t, c, item(1, "1.1/in/0", pb.WireType_UINT8)); v.GetQuality() == drv.QualityGood {
 		t.Fatalf("input read %v with the device gone", v)
+	}
+	if how == "closed" {
+		return
+	}
+	r.node.ep.SetLinkUp(true)
+	select {
+	case err := <-c.Recovering():
+		if err != nil {
+			t.Fatalf("told lost again: %v", err)
+		}
+	case err := <-c.Failed():
+		t.Fatalf("the connection failed (%v) where the controller recovers it", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the device back was not told")
+	}
+	before := c.dev.Stats().Consumer.Received
+	eventually(t, "input frames again", func() bool { return c.dev.Stats().Consumer.Received > before+10 })
+	if v := readOne(t, c, item(1, "1.1/in/0", pb.WireType_UINT8)); v.GetQuality() != drv.QualityGood {
+		t.Fatalf("input read %v with the device back", v)
 	}
 }
 

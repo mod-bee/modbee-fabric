@@ -185,9 +185,11 @@ func (c *conn) writeStation(ctx context.Context, a address, v any) error {
 }
 
 // Subscribe reports the points as they change (drv.Subscriber): the cyclic IO data with the cycle that changes it
-// (cyclic.go), each alarm as it comes, the rest (records, I&M, diagnosis, the state, statistics, DCP) every period.
+// (cyclic.go), each alarm as it comes; the diagnosis, the state and the module difference at once and again at each
+// alarm and change of state (a device announces each change of its diagnosis, or of a module, with an alarm); the rest
+// (records, I&M, statistics, DCP), which nothing announces, every period.
 func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (func(), error) {
-	var alarmItems, cyclicItems, polled []*pb.Item
+	var alarmItems, cyclicItems, toldItems, polled []*pb.Item
 	for _, it := range items {
 		a, err := parse(it.GetAddress())
 		switch {
@@ -195,6 +197,8 @@ func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32,
 			alarmItems = append(alarmItems, it)
 		case err == nil && a.cyclic():
 			cyclicItems = append(cyclicItems, it)
+		case err == nil && (a.kind == kindDiagnosis || a.kind == kindState || a.kind == kindModuleDiff):
+			toldItems = append(toldItems, it)
 		default:
 			polled = append(polled, it)
 		}
@@ -228,6 +232,31 @@ func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32,
 			c.mu.Unlock()
 		}()
 		report(c.readAll(sctx, alarmItems))
+	}
+	if len(toldItems) > 0 {
+		go func() {
+			last := map[uint32]*pb.Value{}
+			for {
+				c.mu.Lock()
+				told := c.told
+				c.mu.Unlock()
+				var changed []*pb.Value
+				for _, v := range c.readAll(sctx, toldItems) {
+					if !drv.SameValue(last[v.GetItemId()], v) {
+						last[v.GetItemId()] = v
+						changed = append(changed, v)
+					}
+				}
+				if len(changed) > 0 {
+					report(changed)
+				}
+				select {
+				case <-sctx.Done():
+					return
+				case <-told:
+				}
+			}
+		}()
 	}
 	if len(polled) > 0 {
 		period := time.Duration(max(periodMs, 10)) * time.Millisecond

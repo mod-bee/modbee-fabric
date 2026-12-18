@@ -66,8 +66,8 @@ func (p *Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error
 	if err != nil {
 		return nil, err
 	}
-	cn := &conn{cfg: c, layout: l, node: n, release: func() { p.nodes.release(c.Interface, n) }, outputs: map[slotSub][]byte{},
-		failed: make(chan error, 1), alarmSubs: map[int]func(map[string]any){}}
+	cn := &conn{cfg: c, layout: l, node: n, told: make(chan struct{}), release: func() { p.nodes.release(c.Interface, n) }, outputs: map[slotSub][]byte{},
+		failed: make(chan error, 1), recov: make(chan error, 1), alarmSubs: map[int]func(map[string]any){}}
 	if c.MAC != "" {
 		if err := cn.name(ctx); err != nil {
 			cn.release()
@@ -126,11 +126,17 @@ type conn struct {
 	outputs   map[slotSub][]byte // what the gateway sends each output submodule
 	lastAlarm map[string]map[string]any
 	alarmSubs map[int]func(map[string]any)
-	nextSub   int
+	// told is closed, and made again, at each alarm and each change of state: what they change (the diagnosis, the
+	// state, the module difference) is read again then.
+	told    chan struct{}
+	nextSub int
 
 	failed    chan error
 	failOnce  sync.Once
 	closeOnce sync.Once
+	// recov is the latest loss of data exchange, or nil once it is back (drv.Recoverer); lost says which was told.
+	recov chan error
+	lost  bool
 
 	evMu sync.Mutex
 	next chan struct{} // closed at the next change of the cyclic IO data (cyclic.go)
@@ -156,21 +162,50 @@ func (c *conn) name(ctx context.Context) error {
 	return nil
 }
 
-// state: once the device has run, leaving Running is a failed connection (the host closes it and dials again, its
-// points not connected meanwhile).
+// state: once the device has run, leaving Running is a lost connection that the controller recovers by itself, as an
+// IO controller does: it connects the device again (backing off from 200 ms to 10 s) with the outputs the gateway gave,
+// and the points are not connected meanwhile (drv.Recoverer). The device stopped (closed) fails it.
 func (c *conn) state(from, to controller.State, err error) {
 	c.changed()
+	c.tell()
 	c.mu.Lock()
 	up := c.up
 	c.mu.Unlock()
-	if !up || from != controller.StateRunning || to == controller.StateRunning {
+	switch {
+	case !up:
+	case to == controller.StateStopped:
+		if err == nil {
+			err = fmt.Errorf("device %s stopped", c.cfg.StationName)
+		}
+		c.failOnce.Do(func() { c.failed <- err })
+	case to == controller.StateRunning:
+		c.recovering(nil)
+	case from == controller.StateRunning:
+		if err == nil {
+			err = fmt.Errorf("device %s left data exchange (%s)", c.cfg.StationName, to)
+		}
+		c.recovering(fmt.Errorf("%w: connecting it again", err))
+	}
+}
+
+// recovering passes a loss (err) or a return (nil) on, when it changes; only the latest waits. It never blocks: the
+// controller calls state from its own goroutine.
+func (c *conn) recovering(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lost == (err != nil) {
 		return
 	}
-	if err == nil {
-		err = fmt.Errorf("device %s left data exchange (%s)", c.cfg.StationName, to)
+	c.lost = err != nil
+	select {
+	case <-c.recov:
+	default:
 	}
-	c.failOnce.Do(func() { c.failed <- err })
+	c.recov <- err
 }
+
+// Recovering: data exchange lost and being connected again by the controller, and back (drv.Recoverer).
+func (c *conn) Recovering() <-chan error { return c.recov }
 
 // Failed: the device stopped exchanging data (drv.Watcher).
 func (c *conn) Failed() <-chan error { return c.failed }
@@ -196,6 +231,15 @@ func (c *conn) alarm(e controller.AlarmEvent) {
 	for _, f := range subs {
 		f(a)
 	}
+	c.tell()
+}
+
+// tell wakes the subscriptions that read again at each alarm and change of state.
+func (c *conn) tell() {
+	c.mu.Lock()
+	close(c.told)
+	c.told = make(chan struct{})
+	c.mu.Unlock()
 }
 
 func (c *conn) Close() error {
