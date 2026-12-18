@@ -88,7 +88,8 @@ func dial(ctx context.Context, cfg Config, log *slog.Logger) (*conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &conn{cfg: cfg, ven: ven, log: log, kick: make(chan struct{}, 1), failed: make(chan error, 1), firstSeen: map[string]time.Time{}}
+	c := &conn{cfg: cfg, ven: ven, log: log, kick: make(chan struct{}, 1), failed: make(chan error, 1), firstSeen: map[string]time.Time{},
+		changed: make(chan struct{})}
 	// The link is up when the VTN answers this VEN: its own VEN object (registered when the VTN has none), then the
 	// programs and events it may see.
 	if err := c.register(ctx); err != nil {
@@ -118,6 +119,7 @@ type conn struct {
 	model     model
 	firstSeen map[string]time.Time // an event's first sight: its "now" start, when it has one
 	lastErr   error
+	changed   chan struct{} // closed, and made again, at each fetch
 
 	kick     chan struct{}
 	failed   chan error
@@ -290,7 +292,47 @@ func (c *conn) refresh(ctx context.Context) error {
 	m.lay(now, func(e oadr.Event) time.Time { return seen[e.ID+"@"+e.Modified.String()] })
 	c.model = m
 	c.lastErr = nil
+	close(c.changed)
+	c.changed = make(chan struct{})
 	return nil
+}
+
+// Subscribe reports the points at once, after each fetch (every refresh period, and at once on a notification), and
+// at each start and end of an interval, when a payload's value now, the next one, and whether an event is under way
+// change (the host reports only what changed).
+func (c *conn) Subscribe(_ context.Context, items []*pb.Item, _ uint32, report func([]*pb.Value)) (func(), error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		t := time.NewTimer(time.Hour)
+		defer t.Stop()
+		for {
+			c.mu.Lock()
+			changed := c.changed
+			next := c.model.nextChange(time.Now())
+			c.mu.Unlock()
+			if vals, err := c.Read(ctx, items); err == nil {
+				report(vals)
+			} // an error is the connection's failure, which Failed tells
+			var at <-chan time.Time
+			if !next.IsZero() {
+				t.Reset(time.Until(next))
+				at = t.C
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			case <-at:
+			}
+			if !t.Stop() {
+				select {
+				case <-t.C:
+				default:
+				}
+			}
+		}
+	}()
+	return cancel, nil
 }
 
 func (c *conn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) {

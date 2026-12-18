@@ -58,6 +58,21 @@ func (m *model) lay(now time.Time, start func(oadr.Event) time.Time) {
 	}
 }
 
+// nextChange is the first start or end of an interval after t (zero: none): the time a point may read otherwise.
+func (m *model) nextChange(t time.Time) time.Time {
+	var next time.Time
+	for _, rs := range m.rows {
+		for _, r := range rs {
+			for _, at := range []time.Time{r.Start, r.End} {
+				if at.After(t) && (next.IsZero() || at.Before(next)) {
+					next = at
+				}
+			}
+		}
+	}
+	return next
+}
+
 func (m *model) program(name string) *oadr.Program {
 	for i := range m.programs {
 		if m.programs[i].Name == name {

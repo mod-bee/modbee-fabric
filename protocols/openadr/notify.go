@@ -115,7 +115,7 @@ func (c *conn) listenMQTT(ctx context.Context) error {
 		}
 	}
 	sub, err := mqtt.NewSubscriber(mqtt.SubscriberConfig{Broker: b, Topics: topics, Logger: c.log,
-		Notify: func(context.Context, string, oadr.Notification) { c.notified() }})
+		Notify: func(context.Context, string, oadr.Notification) { c.notified() }, Metrics: fetchOnConnect{c}})
 	if err != nil {
 		return err
 	}
@@ -283,10 +283,13 @@ func (c *conn) listenWebSocket(ctx context.Context) error {
 	return nil
 }
 
-// fetchOnConnect fetches at once whenever the WebSocket opens: what changed before it was open (the dial still under
-// way, or the stream lost for a while) was told to nobody.
+// fetchOnConnect fetches at once whenever the WebSocket opens, or the broker connection is made with its
+// subscriptions: what changed before (the dial still under way, or the connection lost for a while) was told to
+// nobody.
 type fetchOnConnect struct{ c *conn }
 
 func (f fetchOnConnect) OnConnected()           { f.c.notified() }
 func (fetchOnConnect) OnDisconnected(err error) {}
 func (fetchOnConnect) OnReceived()              {}
+func (fetchOnConnect) OnPublished()             {}
+func (fetchOnConnect) OnDropped()               {}
