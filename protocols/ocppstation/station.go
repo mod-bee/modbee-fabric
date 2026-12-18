@@ -39,6 +39,13 @@ const (
 	good = 192
 )
 
+// The wait before connecting again: retryFirst after a session the central system accepted, doubling up to retryLast
+// while it does not. Variables, so a test can shorten them.
+var (
+	retryFirst = 5 * time.Second
+	retryLast  = 2 * time.Minute
+)
+
 // Station is the charging station: its config, the mapped tags' values, and its session with the central system.
 type Station struct {
 	core *northbound.Core
@@ -117,7 +124,7 @@ func Run(ctx context.Context, c *northbound.Core, logf func(string, ...any)) err
 		}
 		cfg = got
 	}
-	backoff := 5 * time.Second
+	backoff := retryFirst
 	for ctx.Err() == nil {
 		s.mu.Lock()
 		s.cfg = cfg
@@ -125,11 +132,14 @@ func Run(ctx context.Context, c *northbound.Core, logf func(string, ...any)) err
 		sctx, cancel := context.WithCancel(ctx)
 		changed := make(chan *Config, 1)
 		go s.watchConfig(sctx, cfg.Version, changed)
-		err := s.session(sctx, cfg)
+		accepted, err := s.session(sctx, cfg)
 		cancel()
+		if accepted {
+			backoff = retryFirst // a session the central system took: the next waits from the start again
+		}
 		select {
 		case next := <-changed:
-			cfg, backoff = next, 5*time.Second
+			cfg, backoff = next, retryFirst
 			s.logf("settings changed: connecting again")
 			continue
 		default:
@@ -147,7 +157,9 @@ func Run(ctx context.Context, c *northbound.Core, logf func(string, ...any)) err
 			cfg = next
 		case <-time.After(backoff):
 		}
-		backoff = min(backoff*2, 2*time.Minute)
+		if !accepted {
+			backoff = min(backoff*2, retryLast)
+		}
 	}
 	return nil
 }
@@ -240,15 +252,16 @@ func (s *Station) value(tagID string) (any, bool) {
 	return v.V, true
 }
 
-// session is one connection to the central system: it returns when the connection is lost or ctx ends.
-func (s *Station) session(ctx context.Context, cfg *Config) error {
+// session is one connection to the central system: it returns when the connection is lost or ctx ends, and whether
+// the central system accepted the station's BootNotification.
+func (s *Station) session(ctx context.Context, cfg *Config) (bool, error) {
 	v, err := cfg.version()
 	if err != nil {
-		return err
+		return false, err
 	}
 	endpoint, err := cfg.endpoint()
 	if err != nil {
-		return err
+		return false, err
 	}
 	lost := make(chan error, 1)
 	opts := []client.Option{
@@ -270,7 +283,7 @@ func (s *Station) session(ctx context.Context, cfg *Config) error {
 	if cfg.Security == "tls" || cfg.Security == "mtls" {
 		t, err := cfg.tlsConfig()
 		if err != nil {
-			return err
+			return false, err
 		}
 		opts = append(opts, client.WithTLS(t))
 	} else {
@@ -278,14 +291,14 @@ func (s *Station) session(ctx context.Context, cfg *Config) error {
 	}
 	c, err := client.New(endpoint, opts...)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = c.Close() }()
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	err = c.Connect(cctx)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("connecting to %s: %w", endpoint, err)
+		return false, fmt.Errorf("connecting to %s: %w", endpoint, err)
 	}
 	s.mu.Lock()
 	s.peer, s.version = c, v
@@ -300,9 +313,9 @@ func (s *Station) session(ctx context.Context, cfg *Config) error {
 		s.mu.Unlock()
 	}()
 	if err := s.boot(ctx, lost); err != nil {
-		return err
+		return false, err
 	}
-	return s.serve(ctx, lost)
+	return true, s.serve(ctx, lost)
 }
 
 // call sends a request to the central system and counts it.
