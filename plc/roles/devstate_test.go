@@ -81,3 +81,66 @@ func TestEachDeviceReportsItsState(t *testing.T) {
 	}
 	env.stateOf(t, "up", func(s plc.NodeState) bool { return s.State == plc.StateStopped })
 }
+
+// countProto counts the connections dialled and open.
+type countProto struct {
+	mu          sync.Mutex
+	dials, open int
+}
+
+type countConn struct {
+	plainConn
+	p *countProto
+}
+
+func (c countConn) Close() error { c.p.mu.Lock(); c.p.open--; c.p.mu.Unlock(); return nil }
+
+func (p *countProto) Info() *pb.ProtocolInfo            { return &pb.ProtocolInfo{Type: "count"} }
+func (p *countProto) Validate(*pb.Item) (string, error) { return "", nil }
+func (p *countProto) Dial(context.Context, string) (driver.Conn, error) {
+	p.mu.Lock()
+	p.dials++
+	p.open++
+	p.mu.Unlock()
+	return countConn{p: p}, nil
+}
+
+func (p *countProto) counts() (dials, open int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dials, p.open
+}
+
+// A device the program stopped (its object's xEnable FALSE) is not dialled; switched on it is, switched off again its
+// connection closes and its object says DISABLED.
+func TestTheProgramSwitchesADevice(t *testing.T) {
+	p := &countProto{}
+	withDrivers(t, p)
+	env := &stateEnv{clientEnv: clientEnv{knxEnv{t: t, values: map[int]any{100: false}, wrote: map[int]any{}}}, states: map[string]plc.NodeState{}}
+	c := newClient(env, "count")
+	defer c.Close()
+	dev := &plc.Node{ID: "d", Name: "Pump", Kind: "device", Type: "generic", Settings: json.RawMessage(`{"scanMs":1000}`),
+		Lists:  map[string][]json.RawMessage{"points": {clientRow(1, "In", "in", "read")}},
+		Object: map[string]*plc.Var{"xEnable": {V: 100, Name: "Pump.xEnable", Type: plc.BOOL}}}
+	if err := c.Apply(t.Context(), &plc.Node{ID: "n", Name: "Proto", Kind: "protocol", Type: "x", Settings: json.RawMessage(`{}`), Children: []*plc.Node{dev}}); err != nil {
+		t.Fatal(err)
+	}
+	env.stateOf(t, "d", func(s plc.NodeState) bool { return s.State == plc.StateDisabled })
+	time.Sleep(100 * time.Millisecond)
+	if dials, _ := p.counts(); dials != 0 {
+		t.Fatalf("a disabled device was dialled %d times", dials)
+	}
+	c.Switch("d", true)
+	env.stateOf(t, "d", func(s plc.NodeState) bool { return s.State == plc.StateRunning })
+	c.Switch("d", false)
+	env.stateOf(t, "d", func(s plc.NodeState) bool { return s.State == plc.StateDisabled })
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if dials, open := p.counts(); dials == 1 && open == 0 {
+			break
+		}
+		if time.Now().After(end) {
+			d, o := p.counts()
+			t.Fatalf("switched off: %d dials, %d open", d, o)
+		}
+	}
+}

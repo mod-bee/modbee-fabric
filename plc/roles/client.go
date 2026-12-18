@@ -87,6 +87,8 @@ func (p *point) writes() bool { return p.access != "read" }
 
 type device struct {
 	id, name  string
+	node      *plc.Node // its node: its IEC object's xEnable (plc.Enabled)
+	off       bool      // the program stopped it (its object's xEnable FALSE): not opened
 	sig       string
 	spec      *pb.ConnectionSpec
 	points    []*point
@@ -186,7 +188,7 @@ func (c *client) build(ctx context.Context, host *localHost, d *plc.Node, proble
 		}
 	}
 	cfg := map[string]json.RawMessage{}
-	dev := &device{id: d.ID, name: d.Name, kick: make(chan struct{}, 1), pending: map[uint32]*pb.Value{}}
+	dev := &device{id: d.ID, name: d.Name, node: d, kick: make(chan struct{}, 1), pending: map[uint32]*pb.Value{}}
 	scan := uint32(defaultScanMs)
 	for k, v := range set {
 		switch k {
@@ -330,7 +332,7 @@ func (c *client) Apply(ctx context.Context, n *plc.Node) error {
 				p.v = nd.points[i].v
 				p.primed = false
 			}
-			old.name, old.connected = nd.name, nd.connected
+			old.name, old.connected, old.node = nd.name, nd.connected, nd.node
 			kept = append(kept, old)
 			continue
 		}
@@ -368,7 +370,18 @@ func (c *client) Apply(ctx context.Context, n *plc.Node) error {
 		host.h.SetRun(id, run)
 	}
 	for _, d := range fresh {
+		if !plc.Enabled(c.env, d.node) {
+			c.mu.Lock()
+			d.off = true
+			c.mu.Unlock()
+			c.env.Logf("%s: stopped by the program (xEnable FALSE)", d.name)
+			plc.ReportState(c.env, d.id, plc.NodeState{State: plc.StateDisabled, Connected: plc.Bool(false)})
+			continue
+		}
 		c.openDevice(host, d)
+	}
+	for _, d := range kept {
+		c.Switch(d.id, plc.Enabled(c.env, d.node))
 	}
 	// a kept device's inputs go to their variables again: the numbers may be new, a cold start set them to their start
 	// values, and the driver sends only what changes
@@ -531,10 +544,38 @@ func (c *client) closeDevice(host *localHost, d *device) {
 	c.reportDevice(d, pb.LinkState_OFF, "")
 }
 
+// Switch stops a device (its connection closed, its object DISABLED) or starts it again: the program set its object's
+// xEnable, or confirmed its error (plc.Switcher).
+func (c *client) Switch(id string, on bool) {
+	c.mu.Lock()
+	d := c.devices[id]
+	if d == nil || d.off == !on {
+		c.mu.Unlock()
+		return
+	}
+	d.off = !on
+	c.mu.Unlock()
+	host := drivers()
+	if on {
+		c.env.Logf("%s: started again by the program", d.name)
+		c.openDevice(host, d)
+		return
+	}
+	c.env.Logf("%s: stopped by the program (xEnable FALSE)", d.name)
+	c.closeDevice(host, d)
+	plc.ReportState(c.env, d.id, plc.NodeState{State: plc.StateDisabled, Connected: plc.Bool(false)})
+}
+
 // reportDevice gives the device's IEC object (MB_DEVICE: eState, xRunning, xError, sLastError, xConnected) its
 // connection's state: running while it is up, an error (its reason) while the driver host dials it again or it is
 // down, stopped when it is closed.
 func (c *client) reportDevice(d *device, st pb.LinkState, reason string) {
+	c.mu.Lock()
+	off := d.off
+	c.mu.Unlock()
+	if off {
+		return // the program stopped it: its object says DISABLED (Switch), whatever its connection did last
+	}
 	s := plc.NodeState{Connected: plc.Bool(st == pb.LinkState_UP)}
 	switch st {
 	case pb.LinkState_UP:

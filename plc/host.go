@@ -342,6 +342,29 @@ func (h *Host) objectInputs(changed []Value) {
 			}
 		}
 	}
+	// the devices of the roles that switch them (Switcher)
+	for _, id := range ids {
+		r := h.nodes[id]
+		sw, ok := r.role.(Switcher)
+		if !ok {
+			continue
+		}
+		for _, d := range r.node.Children {
+			en, ce := d.member("XENABLE"), d.member("XCONFIRMERROR")
+			for _, c := range changed {
+				switch {
+				case en != nil && c.Var == en.V && (c.Value == true || c.Value == false):
+					sw.Switch(d.ID, c.Value == true)
+				case ce != nil && c.Var == ce.V && c.Value == true && h.objs.failed(d.ID):
+					if on, known := h.input(d, "XENABLE"); !known || on != false {
+						h.Logf("%s: started again by the program (xConfirmError)", d.Name)
+						sw.Switch(d.ID, false)
+						sw.Switch(d.ID, true)
+					}
+				}
+			}
+		}
+	}
 }
 
 func (h *Host) close(r *running) {

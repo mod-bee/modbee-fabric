@@ -26,6 +26,26 @@ type Role interface {
 	Close()
 }
 
+// Switcher is a Role whose devices the program stops and starts through their IEC objects: xEnable FALSE stops a
+// device (its connection closed, its object DISABLED), TRUE starts it again; a rising edge of xConfirmError starts a
+// device with an error again (Switch off, then on). Switch is called on the host's goroutine, for a device of the
+// role's node, also when the device is already so: return quickly. Such a role opens at Apply only the devices that
+// are Enabled.
+type Switcher interface {
+	Switch(device string, on bool)
+}
+
+// Enabled is whether the program lets a node run (a device of the role's node): its IEC object's xEnable as the
+// program last had it; TRUE while the program has given none, and for a node without the member.
+func Enabled(e Env, n *Node) bool {
+	v := n.member("XENABLE")
+	if v == nil {
+		return true
+	}
+	x, ok := e.Value(v.V)
+	return !ok || x != false
+}
+
 // Resetter is a Role told of the program's cold starts: every variable is back at its initial value, and the values
 // that come next are those, not the program's writes (a device's values to put into the program again).
 type Resetter interface {
