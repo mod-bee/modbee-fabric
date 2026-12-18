@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-profinet/dcp"
@@ -57,6 +58,108 @@ type Server struct {
 	sent     map[[2]uint16][]byte // the outputs last taken, by slot and subslot
 	gsdmlOut string               // the GSDML file's own name
 	failed   string
+
+	live       atomic.Pointer[device.Device] // s.dev, for the device's own goroutines (its handler): never s.mu there
+	cmu        sync.Mutex
+	controller ControllerState
+	lost       string                // why the last connection ended other than by a release ("" none)
+	onCtrl     func(ControllerState) // told of each change of controller
+}
+
+// ControllerState is the device's controller as the program sees it.
+type ControllerState struct {
+	// Connected: a controller's IO connection (AR) exchanges data.
+	Connected bool
+	// Controllers: the IO connections that exchange data.
+	Controllers int
+	// Run: a connected controller runs (the ProviderState of its frames); in STOP the outputs it gave last are held.
+	Run bool
+	// Lost: why the last connection ended other than by the controller's release (a data hold time, an abort), ""
+	// none; it goes when a controller is connected again.
+	Lost string
+}
+
+// OnController sets what is told of each change of the controller's state (called once at once, then on its
+// own goroutine).
+func (s *Server) OnController(f func(ControllerState)) {
+	s.cmu.Lock()
+	s.onCtrl = f
+	c := s.controller
+	s.cmu.Unlock()
+	if f != nil {
+		f(c)
+	}
+}
+
+// Controller is the controller's state now.
+func (s *Server) Controller() ControllerState {
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	return s.controller
+}
+
+// checkController finds the controller's state from the device's ARs and tells of a change.
+func (s *Server) checkController() {
+	var ars []device.ARInfo
+	if d := s.live.Load(); d != nil {
+		ars = d.ARs()
+	}
+	var c ControllerState
+	for _, a := range ars {
+		if a.Type == pnio.ARTypeIOSAR || a.State != device.ARStateData {
+			continue
+		}
+		c.Controllers++
+		c.Run = c.Run || a.OutputStatus.Running()
+	}
+	c.Connected = c.Controllers > 0
+	s.cmu.Lock()
+	if c.Connected {
+		s.lost = ""
+	}
+	c.Lost = s.lost
+	f := s.onCtrl
+	changed := c != s.controller
+	s.controller = c
+	s.cmu.Unlock()
+	if changed && f != nil {
+		f(c)
+	}
+}
+
+// ended: a connection ended; other than by a release, its reason is the controller's Lost.
+func (s *Server) ended(ar device.ARInfo) {
+	if ar.Type != pnio.ARTypeIOSAR && ar.CloseReason != 0 {
+		who := ar.ControllerName
+		if who == "" && ar.ControllerAddr != nil {
+			who = ar.ControllerAddr.String()
+		}
+		s.cmu.Lock()
+		s.lost = fmt.Sprintf("the connection of controller %s ended: %v", who, ar.CloseReason)
+		s.cmu.Unlock()
+	}
+	s.checkController()
+}
+
+// Held are the outputs last taken from a controller, by tag: after the program's cold start they are its values
+// again until the controller changes them.
+func (s *Server) Held() map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]any{}
+	for _, p := range s.cfg.Points {
+		if p.Direction != "output" {
+			continue
+		}
+		data, ok := s.sent[[2]uint16{p.Slot, p.Subslot}]
+		if !ok {
+			continue
+		}
+		if v, err := decode(p.PNType, p.DataType, data); err == nil {
+			out[p.TagID] = v
+		}
+	}
+	return out
 }
 
 func New(core Writer, port Port, gsdmlPath, version string, logf func(string, ...any)) *Server {
@@ -89,6 +192,7 @@ func (s *Server) SetConfig(c Config) error {
 		return nil
 	}
 	if s.dev != nil {
+		s.live.Store(nil)
 		_ = s.dev.Close()
 		s.dev = nil
 	}
@@ -109,6 +213,7 @@ func (s *Server) SetConfig(c Config) error {
 		return fmt.Errorf("the PROFINET device: %w", err)
 	}
 	s.dev, s.shape, s.gsdmlOut = dev, shape, name
+	s.live.Store(dev)
 	s.sent = map[[2]uint16][]byte{}
 	s.applyInputs(nil)
 	return nil
@@ -299,6 +404,7 @@ func (s *Server) Run(ctx context.Context) {
 		case <-ctx.Done():
 			s.mu.Lock()
 			if s.dev != nil {
+				s.live.Store(nil)
 				_ = s.dev.Close()
 				s.dev = nil
 			}
@@ -306,6 +412,7 @@ func (s *Server) Run(ctx context.Context) {
 			return
 		case <-s.outputs:
 			s.takeOutputs(ctx)
+			s.checkController() // a frame's status may say RUN or STOP
 		}
 	}
 }
@@ -378,6 +485,11 @@ func (h *handler) StateChanged(ar device.ARInfo, from, to device.ARState) {
 		h.s.stats.Join(key, shown)
 	case to == device.ARStateClosed || from == device.ARStateData:
 		h.s.stats.Leave(key)
+	}
+	if to == device.ARStateClosed {
+		h.s.ended(ar)
+	} else {
+		h.s.checkController()
 	}
 }
 

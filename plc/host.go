@@ -39,6 +39,7 @@ type Host struct {
 	kick    chan struct{}
 
 	nodes map[string]*running // by node id: the host's goroutine only
+	objs  *objects
 }
 
 type running struct {
@@ -53,8 +54,10 @@ type running struct {
 
 // NewHost makes a host on the runtime's connection.
 func NewHost(conn io.ReadWriter, version, dir string) *Host {
-	return &Host{Version: version, Dir: dir, conn: conn, vars: map[int]Var{}, values: map[int]any{}, written: map[int][]byte{}, seen: map[int][]byte{},
+	h := &Host{Version: version, Dir: dir, conn: conn, vars: map[int]Var{}, values: map[int]any{}, written: map[int][]byte{}, seen: map[int][]byte{},
 		kick: make(chan struct{}, 1), nodes: map[string]*running{}}
+	h.objs = &objects{h: h, nodes: map[string]*object{}}
+	return h
 }
 
 type event struct {
@@ -143,6 +146,7 @@ func (h *Host) reset(task int) {
 		}
 	}
 	h.mu.Unlock()
+	h.objs.reset(task)
 	for _, r := range rs {
 		r.Reset()
 	}
@@ -171,6 +175,7 @@ func (h *Host) configure(ctx context.Context, payload []byte) {
 	h.vars = vars
 	h.pending = nil
 	h.mu.Unlock()
+	h.objs.configure(c.Nodes)
 
 	roots := c.Roots()
 	keep := map[string]bool{}
@@ -218,6 +223,7 @@ func (h *Host) configure(ctx context.Context, payload []byte) {
 			if !ok {
 				h.nodes[n.ID] = &running{node: n, err: fmt.Sprintf("this fabric program has no protocol %q", n.Type)}
 				h.Logf("%s: no protocol %q in this program", n.Name, n.Type)
+				h.objs.report(n.ID, NodeState{State: StateError, Error: h.nodes[n.ID].err}, false)
 				continue
 			}
 			rctx, stop := context.WithCancel(ctx)
@@ -241,6 +247,9 @@ func (h *Host) configure(ctx context.Context, payload []byte) {
 		if err := r.role.Apply(r.ctx, n); err != nil {
 			r.err = err.Error()
 			h.Logf("%s: %v", n.Name, err)
+			h.objs.report(n.ID, NodeState{State: StateError, Error: r.err}, false)
+		} else if !h.objs.byRole(n.ID) {
+			h.objs.report(n.ID, NodeState{State: StateRunning}, false)
 		}
 	}
 }
@@ -490,6 +499,12 @@ func (e *env) who() (node, name string) {
 }
 
 func (e *env) Write(v int, value any) error { return e.h.write(v, value) }
+func (e *env) State(node string, s NodeState) {
+	if node == "" {
+		node, _ = e.who()
+	}
+	e.h.objs.report(node, s, true)
+}
 func (e *env) Value(v int) (any, bool) {
 	e.h.mu.Lock()
 	defer e.h.mu.Unlock()

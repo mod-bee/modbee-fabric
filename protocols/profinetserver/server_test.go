@@ -274,3 +274,83 @@ func TestTheOutputsAreTakenWhenAFrameChangesThem(t *testing.T) {
 		t.Fatalf("written again with no new output: %v", again)
 	}
 }
+
+// The controller as the program sees it: connected and running while its AR exchanges data; its outputs held when
+// its frames stop (the data hold time ends the AR: Lost says so, until a controller connects again); the outputs last
+// taken are the program's again after its cold start.
+func TestTheControllerIsFollowed(t *testing.T) {
+	network := vnet.New(1)
+	defer network.Close()
+	dn := newNode(t, network, 10, "192.168.0.10")
+	defer dn.close()
+	core := &fakeCore{}
+	file := filepath.Join(t.TempDir(), "gsdml.xml")
+	suite := dcp.IPSuite{Addr: netip.MustParseAddr("192.168.0.10"), Mask: netip.MustParseAddr("255.255.255.0"), Gateway: netip.MustParseAddr("0.0.0.0")}
+	s := New(core, Port{Mux: dn.mux, Listen: dn.stack.ListenPacket, IP: suite, Close: func() {}}, file, "1.2.3", t.Logf)
+	if err := s.SetConfig(testMap); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var seen []ControllerState
+	s.OnController(func(c ControllerState) { mu.Lock(); seen = append(seen, c); mu.Unlock() })
+	last := func() ControllerState { mu.Lock(); defer mu.Unlock(); return seen[len(seen)-1] }
+	if c := last(); c.Connected || c.Run || c.Lost != "" {
+		t.Fatalf("before a controller: %+v", c)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Run(ctx)
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := gsdml.ParseBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := gsdml.NewConfiguration(doc, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := conf.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(last byte, ip string) (*vnode, *controller.Controller, *controller.Device) {
+		cn := newNode(t, network, last, ip)
+		ctrl, err := controller.New(controller.Config{Mux: cn.mux, ListenPacket: cn.stack.ListenPacket, StationName: "plc-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "modbee-gw", Model: m, SendClockFactor: 32, ReductionRatio: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+		defer wcancel()
+		if err := d.WaitState(wctx, controller.StateRunning); err != nil {
+			t.Fatalf("the controller did not connect: %v", err)
+		}
+		return cn, ctrl, d
+	}
+	cn, ctrl, d := connect(1, "192.168.0.1")
+	eventually(t, "connected and running", func() bool { c := last(); return c.Connected && c.Run && c.Controllers == 1 && c.Lost == "" })
+	_ = d.SetOutput(2, 2, []byte{0, 0, 0, 9}, pnio.IOxSGood)
+	eventually(t, "setpoint 9", func() bool { return strings.Contains(strings.Join(core.got(), "; "), "setpoint=9") })
+	if h := s.Held(); fmt.Sprint(h["setpoint"]) != "9" || len(h) != 2 {
+		t.Fatalf("held %v", h)
+	}
+
+	// the controller's frames stop (its network gone): the data hold time ends the AR; the outputs stay as they were
+	cn.close()
+	eventually(t, "lost", func() bool { c := last(); return !c.Connected && !c.Run && strings.Contains(c.Lost, "plc-1") })
+	if fmt.Sprint(s.Held()["setpoint"]) != "9" {
+		t.Fatalf("held after the loss %v", s.Held())
+	}
+	_ = ctrl.Close()
+
+	// a controller again: Lost goes
+	_, ctrl2, _ := connect(2, "192.168.0.2")
+	defer ctrl2.Close()
+	eventually(t, "connected again", func() bool { c := last(); return c.Connected && c.Run && c.Lost == "" })
+}

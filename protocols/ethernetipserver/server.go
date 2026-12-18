@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	ethernetip "github.com/otfabric/go-ethernetip"
 	"github.com/otfabric/go-ethernetip/cip"
@@ -82,6 +83,102 @@ type Server struct {
 	pending map[string]pendingWrite
 	order   []string
 	kick    chan struct{}
+
+	smu     sync.Mutex
+	ioConns map[uint32]bool // the open I/O (Class 0/1) connections, by O→T connection id
+	idle    map[int]bool    // an output assembly whose last I/O data came with the idle header
+	lost    string          // why the last I/O connection ended other than by Forward_Close or our Close
+	scanner ScannerState
+	onScan  func(ScannerState)
+}
+
+// ScannerState is the adapter's scanners as the program sees them.
+type ScannerState struct {
+	// Connections: the open I/O (Class 0/1) connections.
+	Connections int
+	// Run: no output assembly's last I/O data came with the idle header (the scanner in program mode); while idle,
+	// the outputs it gave last are held.
+	Run bool
+	// Lost: why the last I/O connection ended other than by a Forward_Close (a timeout: the scanner's packets
+	// stopped), "" none; it goes when an I/O connection is open again.
+	Lost string
+}
+
+// OnScanner sets what is told of each change of the scanners' state (called once at once, then on the library's
+// goroutines).
+func (s *Server) OnScanner(f func(ScannerState)) {
+	s.smu.Lock()
+	s.onScan = f
+	c := s.scanner
+	s.smu.Unlock()
+	if f != nil {
+		f(c)
+	}
+}
+
+// checkScanner works out the scanners' state; s.smu held, released here; a change is told.
+func (s *Server) checkScanner() {
+	c := ScannerState{Connections: len(s.ioConns), Lost: s.lost}
+	if c.Connections == 0 {
+		clear(s.idle)
+	}
+	c.Run = c.Connections > 0
+	for _, idle := range s.idle {
+		c.Run = c.Run && !idle
+	}
+	f, changed := s.onScan, c != s.scanner
+	s.scanner = c
+	s.smu.Unlock()
+	if changed && f != nil {
+		f(c)
+	}
+}
+
+// ioOpened and ioClosed follow the I/O connections (ServerMetrics).
+func (s *Server) ioOpened(info ethernetip.ConnectionInfo) {
+	if info.Class > 1 {
+		return
+	}
+	s.smu.Lock()
+	s.ioConns[info.OTConnID] = true
+	s.lost = ""
+	s.checkScanner()
+}
+
+func (s *Server) ioClosed(remote net.Addr, info ethernetip.ConnectionInfo, err error) {
+	if info.Class > 1 {
+		return
+	}
+	s.smu.Lock()
+	delete(s.ioConns, info.OTConnID)
+	if err != nil && !errors.Is(err, ethernetip.ErrClosed) {
+		who := "a scanner"
+		if remote != nil {
+			who = hostOf(remote)
+		}
+		s.lost = fmt.Sprintf("the I/O connection of %s ended: %v", who, err)
+	}
+	s.checkScanner()
+}
+
+// Held are the outputs last taken from a scanner, by tag: after the program's cold start they are its values again
+// until a scanner changes them.
+func (s *Server) Held() map[string]any {
+	cc := s.cfg.Load()
+	out := map[string]any{}
+	if cc == nil {
+		return out
+	}
+	s.omu.Lock()
+	defer s.omu.Unlock()
+	for inst, ps := range cc.io {
+		for _, p := range ps {
+			if v, ok := s.sent[fmt.Sprintf("%d/%d/%d/%s", inst, p.Offset, p.Bit, p.TagID)]; ok && p.Writable {
+				out[p.TagID] = v
+			}
+		}
+	}
+	return out
 }
 
 type pendingWrite struct {
@@ -95,7 +192,8 @@ func New(w Writer, pki string, log func(format string, a ...any)) *Server {
 		log = func(string, ...any) {}
 	}
 	s := &Server{w: w, pki: pki, log: log, st: northbound.NewStats(), values: map[string]northbound.Value{}, health: map[string]bool{},
-		images: map[int][]byte{}, sent: map[string]any{}, pending: map[string]pendingWrite{}, kick: make(chan struct{}, 1)}
+		images: map[int][]byte{}, sent: map[string]any{}, pending: map[string]pendingWrite{}, kick: make(chan struct{}, 1),
+		ioConns: map[uint32]bool{}, idle: map[int]bool{}}
 	s.stale.Store(true)
 	return s
 }
@@ -457,6 +555,13 @@ func bytesEqual(a, b []byte) bool { return string(a) == string(b) }
 // once, in the background (the library's goroutine never waits on core). Idle data (the scanner in program mode) is
 // not written.
 func (s *Server) consumed(inst int, data []byte, run bool) {
+	s.smu.Lock()
+	if s.idle[inst] != !run {
+		s.idle[inst] = !run
+		s.checkScanner()
+	} else {
+		s.smu.Unlock()
+	}
 	if !run {
 		return
 	}
@@ -849,6 +954,11 @@ func (m metrics) OnPacketReceived(remote net.Addr, cmd encap.Command, _ int) {
 	if cmd == encap.CommandSendRRData || cmd == encap.CommandSendUnitData {
 		m.s.st.Request(remote.String())
 	}
+}
+func (m metrics) OnHandled(net.Addr, cip.Service, cip.GeneralStatus, time.Duration) {}
+func (m metrics) OnConnectionOpened(_ net.Addr, info ethernetip.ConnectionInfo)     { m.s.ioOpened(info) }
+func (m metrics) OnConnectionClosed(remote net.Addr, info ethernetip.ConnectionInfo, err error) {
+	m.s.ioClosed(remote, info, err)
 }
 func (m metrics) OnDecodeError(remote net.Addr, err error) {
 	m.s.st.Exception()

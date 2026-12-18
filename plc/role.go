@@ -62,6 +62,20 @@ type Env interface {
 	File(name string, data []byte) error
 }
 
+// StateEnv is an Env that takes the states of the nodes' IEC objects (the host's; a test's may not).
+type StateEnv interface {
+	// State is the state of the role's node (node "") or of one of its devices (its id).
+	State(node string, s NodeState)
+}
+
+// ReportState gives the host a node's state (node "": the role's own), when its env takes them. A role that reports
+// states reports them from its Apply on; the host reports one for it otherwise (Running, or the error of Apply).
+func ReportState(e Env, node string, s NodeState) {
+	if se, ok := e.(StateEnv); ok {
+		se.State(node, s)
+	}
+}
+
 // Factory makes a role for a node of its protocol.
 type Factory func(env Env) Role
 
