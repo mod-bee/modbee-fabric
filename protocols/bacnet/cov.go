@@ -41,7 +41,8 @@ type watched struct {
 // reported, each at its own time, at the start and at each poll.
 func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (func(), error) {
 	sctx, cancel := context.WithCancel(ctx)
-	s := &covRun{ctx: sctx, c: c, report: report, byKey: map[string][]watched{}}
+	period := time.Duration(max(periodMs, 100)) * time.Millisecond
+	s := &covRun{ctx: sctx, c: c, report: report, byKey: map[string][]watched{}, period: period}
 	var cov, poll, backfill []watched
 	var read []*pb.Item
 	for _, it := range items {
@@ -85,7 +86,7 @@ func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32,
 		return nil, err
 	}
 	poll = append(poll, refusedCOV...)
-	go s.poll(sctx, poll, backfill, cov, time.Duration(max(periodMs, 100))*time.Millisecond)
+	go s.poll(sctx, poll, backfill, cov, period)
 	return func() {
 		cancel()
 		stopListen()
@@ -113,6 +114,7 @@ type covRun struct {
 	ctx    context.Context
 	c      *conn
 	report func([]*pb.Value)
+	period time.Duration // the subscription's: the points no COV subscription reports are read this often
 	mu     sync.Mutex
 	subs   []client.Subscription
 	// byKey: the points each notified property (or @events / @audit point) reports to, by point key.
@@ -208,7 +210,7 @@ func (s *covRun) watch(sub client.Subscription, ws []watched) {
 		s.byKey[w.p.key()] = append(s.byKey[w.p.key()], w)
 	}
 	s.mu.Unlock()
-	go s.deliver(s.ctx, sub)
+	go s.deliver(s.ctx, sub, ws)
 }
 
 // subscribeEach subscribes object by object, and property by property.
@@ -268,9 +270,16 @@ func (s *covRun) subscribeEach(ctx context.Context, cov []watched) ([]watched, e
 	return refusedPts, nil
 }
 
-// deliver hands a subscription's notifications to its points; a renewal the device does not answer fails the
-// connection.
-func (s *covRun) deliver(ctx context.Context, sub client.Subscription) {
+// deliver hands a subscription's notifications to its points. A renewal the device does not answer fails the
+// connection; one it refuses leaves the device sending nothing, so the subscription's points are read every period
+// until a renewal is taken again (the library renews at half the lifetime), then once more.
+func (s *covRun) deliver(ctx context.Context, sub client.Subscription, ws []watched) {
+	var stopReading context.CancelFunc
+	defer func() {
+		if stopReading != nil {
+			stopReading()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -292,9 +301,49 @@ func (s *covRun) deliver(ctx context.Context, sub client.Subscription) {
 				}
 			case ev.State == client.SubscriptionDegraded && ev.Err != nil && linkError(ev.Err):
 				s.c.fail(fmt.Errorf("the device did not answer a COV renewal: %w", ev.Err))
+			case ev.State == client.SubscriptionDegraded && ev.Err != nil:
+				if stopReading == nil {
+					rctx, cancel := context.WithCancel(ctx)
+					stopReading = cancel
+					go s.readEvery(rctx, ws)
+				}
+			case ev.State == client.SubscriptionActive && stopReading != nil:
+				stopReading()
+				stopReading = nil
+				s.readOnce(ctx, ws)
 			}
 		}
 	}
+}
+
+// readEvery reads the points every period, the first time at once, until ctx ends.
+func (s *covRun) readEvery(ctx context.Context, ws []watched) {
+	t := time.NewTicker(s.period)
+	defer t.Stop()
+	for s.readOnce(ctx, ws) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// readOnce reads the points and reports them; false when the device did not answer (the connection fails).
+func (s *covRun) readOnce(ctx context.Context, ws []watched) bool {
+	items := make([]*pb.Item, len(ws))
+	for i, w := range ws {
+		items[i] = w.it
+	}
+	vals, err := s.c.Read(ctx, items)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.c.fail(err)
+		}
+		return false
+	}
+	s.report(vals)
+	return true
 }
 
 // notification reports an object's notified values to the points that watch them.
