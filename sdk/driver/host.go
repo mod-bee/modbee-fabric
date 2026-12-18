@@ -373,7 +373,8 @@ type link struct {
 
 	mu     sync.Mutex
 	conn   Conn
-	gen    int // bumps on every new connection (native subscriptions follow it)
+	gen    int           // bumps on every new connection (native subscriptions follow it)
+	moved  chan struct{} // closed when the connection comes or goes (changes), made again at the next
 	st     pb.LinkState
 	reason string
 	cause  error // what the reason says, for its message key
@@ -395,6 +396,25 @@ func (l *link) current() (Conn, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.conn, l.gen
+}
+
+// changes returns a channel closed when the link's connection next comes or goes: a scan class waits for it beside
+// its period, so a new connection is subscribed or read at once, not a period later.
+func (l *link) changes() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.moved == nil {
+		l.moved = make(chan struct{})
+	}
+	return l.moved
+}
+
+// moveLocked wakes those waiting for changes; l.mu held.
+func (l *link) moveLocked() {
+	if l.moved != nil {
+		close(l.moved)
+		l.moved = nil
+	}
 }
 
 // set moves the link to a state; cause is why (nil: none, or a reason without an error, as "closed").
@@ -457,6 +477,7 @@ func (l *link) run() {
 		l.mu.Lock()
 		l.conn = c
 		l.gen++
+		l.moveLocked()
 		l.mu.Unlock()
 		l.set(pb.LinkState_UP, "", nil)
 		var failed <-chan error
@@ -475,6 +496,7 @@ func (l *link) run() {
 		}
 		l.mu.Lock()
 		l.conn = nil
+		l.moveLocked()
 		l.mu.Unlock()
 		if l.ctx.Err() == nil {
 			reason, cause := l.lastReason()

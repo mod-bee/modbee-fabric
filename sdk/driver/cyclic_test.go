@@ -92,3 +92,47 @@ func TestACyclicConnectionsReportGoesAtOnce(t *testing.T) {
 		l.stop()
 	}
 }
+
+// failsFirst dials its connection only at the second try.
+type failsFirst struct {
+	pushingProto
+	tries int
+}
+
+func (p *failsFirst) Dial(ctx context.Context, a string) (Conn, error) {
+	p.tries++
+	if p.tries == 1 {
+		return nil, context.DeadlineExceeded
+	}
+	return p.pushingProto.Dial(ctx, a)
+}
+
+// A connection that comes up after the class began is subscribed at once, not at the class's next read (10 s here:
+// the second read at the end of the period).
+func TestAConnectionThatComesUpIsFollowedAtOnce(t *testing.T) {
+	was := scanPhase
+	scanPhase = func(p time.Duration) time.Duration { return p - 1 }
+	defer func() { scanPhase = was }()
+	conn := &pushing{watched: watched{failed: make(chan error, 1)}, cyclic: true, report: make(chan func([]*pb.Value), 1)}
+	h := NewHost("t", "t")
+	l := newLink(&pb.ConnectionSpec{ConnectionId: "c", Type: "p"}, &failsFirst{pushingProto: pushingProto{conn}}, newDialGate(Reconnect{BackoffBase: 200 * time.Millisecond}))
+	h.links["c"] = l
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := &batches{ctx: ctx, at: make(chan time.Time, 16)}
+	s := newSubscription(h, "c", &sender{stream: out})
+	defer s.stopAll()
+	began := time.Now()
+	s.apply(ctx, &pb.SubscriptionCtl{ScanClasses: []*pb.ScanClass{{Name: "10s", PeriodMs: 10000}},
+		Add: []*pb.SubscriptionCtl_Assign{{Item: &pb.Item{ItemId: 1, Address: "x", BitIndex: -1}, ScanClass: "10s"}}})
+	go l.run()
+	defer l.stop()
+	select {
+	case <-conn.report:
+		if took := time.Since(began); took > 2*time.Second {
+			t.Fatalf("subscribed %v after the class began", took)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("not subscribed within 5 s of the connection coming up (the class waited for its period)")
+	}
+}
