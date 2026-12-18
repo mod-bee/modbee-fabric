@@ -152,6 +152,7 @@ func TestDNP3OnSerialPorts(t *testing.T) {
 		`{"variable":`+varJSON(1, "Level", "LREAL")+`,"address":"analog-input:0","access":"read"}`,
 		`{"variable":`+varJSON(2, "PumpCmd", "BOOL")+`,"address":"binary-output:0","access":"write","operation":"latch"}`)
 	waitFor(t, "the analog input read over the serial line", 20*time.Second, func() bool { x, _ := in.written(1); return near(x, 12.5) })
+	m.Changed([]plc.Value{{Var: 2, Value: false}}) // the program's start value (the runtime's first copy): a command's is not sent
 	m.Changed([]plc.Value{{Var: 2, Value: true}})
 	waitFor(t, "the control in the outstation's program", 20*time.Second, func() bool { x, _ := out.written(2); return x == true })
 	if s, _ := m.state("d"); s != "UP" {
@@ -182,6 +183,7 @@ func TestIEC101OnSerialPorts(t *testing.T) {
 		y, _ := in.written(2)
 		return near(x, 21.5) && y == true
 	})
+	m.Changed([]plc.Value{{Var: 3, Value: false}}) // the program's start value (the runtime's first copy): a command's is not sent
 	m.Changed([]plc.Value{{Var: 3, Value: true}})
 	waitFor(t, "the command in the station's program", 20*time.Second, func() bool { x, _ := out.written(3); return x == true })
 }
@@ -205,6 +207,7 @@ func TestIEC103OnSerialPorts(t *testing.T) {
 		y, _ := in.written(2)
 		return x == true && near(y, 0.5)
 	})
+	m.Changed([]plc.Value{{Var: 3, Value: false}}) // the program's start value (the runtime's first copy): a command's is not sent
 	m.Changed([]plc.Value{{Var: 3, Value: true}})
 	waitFor(t, "the general command in the equipment's program", 20*time.Second, func() bool { x, _ := out.written(3); return x == true })
 }
@@ -266,6 +269,7 @@ func TestIECMastersThroughASerialServer(t *testing.T) {
 			`{"variable":`+varJSON(1, "Level", "LREAL")+`,"address":"1/100","access":"read"}`,
 			`{"variable":`+varJSON(2, "PumpCmd", "BOOL")+`,"address":"1/200","access":"write"}`)
 		waitFor(t, "the station's value through the serial server", 20*time.Second, func() bool { x, _ := in.written(1); return near(x, 21.5) })
+		m.Changed([]plc.Value{{Var: 2, Value: false}}) // the program's start value (the runtime's first copy): a command's is not sent
 		m.Changed([]plc.Value{{Var: 2, Value: true}})
 		waitFor(t, "the command in the station's program", 20*time.Second, func() bool { x, _ := out.written(2); return x == true })
 	})
@@ -280,6 +284,7 @@ func TestIECMastersThroughASerialServer(t *testing.T) {
 			`{"variable":`+varJSON(1, "Trip", "BOOL")+`,"address":"160/16","access":"read"}`,
 			`{"variable":`+varJSON(2, "ResetCmd", "BOOL")+`,"address":"160/19","access":"write"}`)
 		waitFor(t, "the indication through the serial server", 20*time.Second, func() bool { x, _ := in.written(1); return x == true })
+		m.Changed([]plc.Value{{Var: 2, Value: false}}) // the program's start value (the runtime's first copy): a command's is not sent
 		m.Changed([]plc.Value{{Var: 2, Value: true}})
 		waitFor(t, "the general command in the equipment's program", 20*time.Second, func() bool { x, _ := out.written(2); return x == true })
 	})

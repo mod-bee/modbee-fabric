@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
@@ -249,3 +250,20 @@ func parse(raw string) (address, error) {
 const pointTypes = "binary-input, double-bit, binary-output, binary-command-event, counter, frozen-counter, analog-input, frozen-analog-input, " +
 	"analog-deadband, analog-output, analog-command-event, time-interval, bcd, unsigned-integer, octet-string, virtual-terminal, " +
 	"security-statistic, master-statistic, internal-indication"
+
+// Command: how a write acts (driver.Commander). An operation runs a function of the outstation (a poll, a freeze, a
+// restart, a time synchronization; a BOOL only says to run it); an output is operated by a control (CROB, analog
+// output command); a file is written and a virtual terminal sent a message. A WRITE of a static object (a deadband,
+// an octet string, a device attribute) sets a value the outstation keeps.
+func (Protocol) Command(it *pb.Item) drv.Command {
+	a, err := parse(it.GetAddress())
+	switch {
+	case err != nil:
+		return drv.NotCommand
+	case a.op != "":
+		return drv.Trigger
+	case a.path != "", a.long == "virtual-terminal", a.long != "attribute" && kinds[a.long].write == control:
+		return drv.Control
+	}
+	return drv.NotCommand
+}

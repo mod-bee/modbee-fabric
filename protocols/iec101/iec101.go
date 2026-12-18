@@ -38,6 +38,9 @@ func (Protocol) Info() *pb.ProtocolInfo {
 
 func (Protocol) Validate(it *pb.Item) (string, error) { return iec60870.Validate(it, features) }
 
+// Command: how a write acts (driver.Commander; iec60870.Command).
+func (Protocol) Command(it *pb.Item) drv.Command { return iec60870.Command(it) }
+
 // key is an address as reports name it ("1/0.0.100" is folded to "1/100").
 func key(address string) (string, error) { return iec60870.Check(address, features) }
 

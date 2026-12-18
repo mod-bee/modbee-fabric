@@ -250,3 +250,12 @@ func fixedOrText(a string, w pb.WireType, text bool) error {
 	}
 	return fmt.Errorf("%q is not read as %s", a, strings.ToLower(w.String()))
 }
+
+// Command: how a write acts (driver.Commander). @reset resets the device (a restart, or back to factory defaults):
+// the value written says which. A tag's, a CIP attribute's, an EDS parameter's and an output's write sets a value.
+func (Protocol) Command(it *pb.Item) drv.Command {
+	if p, err := parse(it); err == nil && p.kind == kindReset {
+		return drv.Control
+	}
+	return drv.NotCommand
+}

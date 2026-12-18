@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mod-bee/modbee-fabric/plc"
+	"github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
@@ -68,13 +69,17 @@ var rowKeys = map[string]bool{"variable": true, "address": true, "access": true,
 	"wordOrder": true, "comment": true}
 
 type point struct {
-	id      uint32
-	v       plc.Var
-	item    *pb.Item
-	access  string // read, write, readwrite
-	scanMs  uint32
-	primed  bool // the program's value has been seen once since the configuration
-	last    any  // the device's newest good value, as put into the program (a point that reads)
+	id     uint32
+	v      plc.Var
+	item   *pb.Item
+	access string // read, write, readwrite
+	scanMs uint32
+	primed bool // the program's value is known: seen once since the configuration, or the host's at it
+	// cmd: how a write of the point acts on its device (driver.Commander); a command is sent only when the program
+	// changes it, never its start value, never again after a reconnect. prog is the program's last value of it.
+	cmd     driver.Command
+	prog    any
+	last    any // the device's newest good value, as put into the program (a point that reads)
 	has     bool
 	values  uint64
 	bad     uint64
@@ -272,6 +277,12 @@ func (c *client) build(ctx context.Context, host *localHost, d *plc.Node, proble
 		if n := res.GetNormalized(); n != "" {
 			p.item.Address = n
 		}
+		p.cmd = host.h.CommandOf(c.typ, p.item)
+		// a variable the program already has (a configuration that keeps it): its value now is its start value, so
+		// the program's next change of it is a change (the runtime's copy of an unchanged variable is not passed on)
+		if x, ok := c.env.Value(p.v.V); ok {
+			p.primed, p.prog = true, x
+		}
 		dev.points = append(dev.points, p)
 		sig = append(sig, p.item.Address, p.item.WireType, p.item.ByteOrder, p.item.WordOrder, p.item.BitIndex, p.item.StringLength,
 			p.item.OptionsJson, p.access, p.scanMs)
@@ -326,7 +337,7 @@ func (c *client) Apply(ctx context.Context, n *plc.Node) error {
 			// the same connection and points: the variables they name may have new numbers
 			for i, p := range old.points {
 				p.v = nd.points[i].v
-				p.primed = false
+				p.primed, p.prog = nd.points[i].primed, nd.points[i].prog
 			}
 			old.name, old.node = nd.name, nd.node
 			kept = append(kept, old)
@@ -657,7 +668,7 @@ func (c *client) resend(d *device) {
 	c.mu.Lock()
 	var ps []*point
 	for _, p := range d.points {
-		if p.access == "write" || p.unconfirmed {
+		if p.cmd == driver.NotCommand && (p.access == "write" || p.unconfirmed) {
 			p.unconfirmed = false
 			ps = append(ps, p)
 		}
@@ -677,6 +688,13 @@ func (c *client) queue(d *device, p *point, v any) {
 	}
 	pv.ItemId = p.id
 	c.mu.Lock()
+	if p.cmd != driver.NotCommand && d.state != pb.LinkState_UP {
+		// not kept to act later, when the device is back
+		d.writeErrors++
+		d.lastError = "not sent: the device is not connected"
+		c.mu.Unlock()
+		return
+	}
 	d.pending[p.id] = pv
 	c.mu.Unlock()
 	select {
@@ -694,6 +712,15 @@ func (c *client) writer(ctx context.Context, host *localHost, d *device) {
 		case <-d.kick:
 		}
 		c.mu.Lock()
+		if d.state != pb.LinkState_UP {
+			for id := range d.pending {
+				if p := c.byItem[id]; p != nil && p.cmd != driver.NotCommand {
+					delete(d.pending, id) // a command is not kept to act later, when the device is back
+					d.writeErrors++
+					d.lastError = "not sent: the device is not connected"
+				}
+			}
+		}
 		if d.state != pb.LinkState_UP || len(d.pending) == 0 {
 			c.mu.Unlock()
 			continue // kept until it is (resend kicks again)
@@ -754,8 +781,8 @@ func (c *client) writer(ctx context.Context, host *localHost, d *device) {
 // was out (its resend has run): write it again now. c.mu held.
 func (c *client) unconfirmedLocked(d *device, id uint32, began time.Time) *point {
 	p := c.byItem[id]
-	if p == nil || p.access != "readwrite" || !resendUnconfirmed[c.typ] {
-		return nil
+	if p == nil || p.access != "readwrite" || p.cmd != driver.NotCommand || !resendUnconfirmed[c.typ] {
+		return nil // a command is not sent again: it acted, or it is not to act later
 	}
 	if d.state == pb.LinkState_UP && d.upSince.After(began) {
 		return p
@@ -791,8 +818,14 @@ func (c *client) Changed(vals []plc.Value) {
 			}
 			first := !p.primed
 			p.primed = true
-			// a read-and-write point's first value is the program's start value, not a change: the device keeps its own
-			if v.Echo || (first && p.access == "readwrite") {
+			prev := p.prog
+			p.prog = v.Value
+			// a read-and-write point's first value is the program's start value, not a change: the device keeps its
+			// own; a command's start value is not one either
+			if v.Echo || (first && (p.access == "readwrite" || p.cmd != driver.NotCommand)) {
+				continue
+			}
+			if p.cmd != driver.NotCommand && !acts(p.cmd, prev, v.Value) {
 				continue
 			}
 			jobs = append(jobs, job{c.devOf[p.id], p, v.Value})
@@ -807,6 +840,19 @@ func (c *client) Changed(vals []plc.Value) {
 			c.queue(j.d, j.p, j.v)
 		}
 	}
+}
+
+// acts: whether the program's change of a command point from prev to v is sent. Empty text is not a command; a
+// Trigger's BOOL runs its function when it turns TRUE (as a function block's Execute), not when it turns FALSE.
+func acts(cmd driver.Command, prev, v any) bool {
+	switch x := v.(type) {
+	case string:
+		return x != ""
+	case bool:
+		was, _ := prev.(bool)
+		return cmd != driver.Trigger || (x && !was)
+	}
+	return true
 }
 
 // input is the device's value of a variable that is only an input (a point that reads), if it has one (c.mu held).

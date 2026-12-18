@@ -764,3 +764,21 @@ func bitsOf(p point, obj map[string]any) (uint64, error) {
 	}
 	return u, nil
 }
+
+// Command: how a write acts (driver.Commander). A group value that only says to act (DPT_Reset 1.015, DPT_Ack
+// 1.016, DPT_Trigger 1.017) is a Trigger; a dimming or blinds step (DPT 3), a scene number (DPT 17) and a scene's
+// activation or learning (DPT 18) act with the value written. Other group values, and a device's properties, are
+// values that stay.
+func (Protocol) Command(it *pb.Item) drv.Command {
+	p, err := pointOf(it)
+	if err != nil || p.m != nil || p.t == nil {
+		return drv.NotCommand
+	}
+	switch id := p.t.ID; {
+	case id.Main == 1 && (id.Sub == 15 || id.Sub == 16 || id.Sub == 17):
+		return drv.Trigger
+	case id.Main == 3 || id.Main == 17 || id.Main == 18:
+		return drv.Control
+	}
+	return drv.NotCommand
+}

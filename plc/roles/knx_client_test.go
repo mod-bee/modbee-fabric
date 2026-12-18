@@ -125,7 +125,7 @@ func (c *client) state(id string) (pb string, errs uint64) {
 func TestKNXClientWritesTheUnconfirmedAgainAfterAReconnect(t *testing.T) {
 	far := startKNXFarEnd(t, "127.0.0.1:0", map[string]bool{"1/2/4": true}, map[string]bool{"1/2/5": true})
 	listen := far.s.Addr().String()
-	env := &clientEnv{knxEnv{t: t, values: map[int]any{1: 20.0, 2: 30.0, 3: 40.0}, wrote: map[int]any{}}}
+	env := &clientEnv{knxEnv{t: t, values: map[int]any{}, wrote: map[int]any{}}}
 	c := newClient(env, "knx")
 	t.Cleanup(c.Close)
 	dev := &plc.Node{ID: "kd", Name: "Interface", Kind: "device", Type: "generic",
@@ -142,6 +142,9 @@ func TestKNXClientWritesTheUnconfirmedAgainAfterAReconnect(t *testing.T) {
 	waitFor(t, "connected", 10*time.Second, func() bool { s, _ := c.state("kd"); return s == "UP" })
 	// The program's start values (not written: a read-and-write point's first value is the device's to keep).
 	c.Changed([]plc.Value{{Var: 1, Value: 20.0}, {Var: 2, Value: 30.0}, {Var: 3, Value: 40.0}})
+	env.set(1, 20.0)
+	env.set(2, 30.0)
+	env.set(3, 40.0)
 	// Taken: confirmed. Refused: a negative L_Data.con.
 	env.set(3, 41.0)
 	c.Changed([]plc.Value{{Var: 3, Value: 41.0}})

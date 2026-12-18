@@ -210,7 +210,19 @@ func TestOneAssociationPerOutstation(t *testing.T) {
 	if first.m.State() == dnp3.StateConnected {
 		t.Error("the last Close left the connection open")
 	}
-	third := dial(t, cfg)
+	// the outstation frees its one place when it sees the first connection close; a dial before that is refused
+	var third *conn
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		c, err := New().Dial(context.Background(), cfg)
+		if err == nil {
+			third = c.(*conn)
+			t.Cleanup(func() { _ = c.Close() })
+			break
+		}
+		if out.LimitStats().ConnectionsRefused == 0 || time.Now().After(deadline) {
+			t.Fatalf("a dial after the last Close: %v", err)
+		}
+	}
 	if third == first {
 		t.Error("a dial after the last Close reused the closed connection")
 	}

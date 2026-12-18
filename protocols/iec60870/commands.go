@@ -530,3 +530,24 @@ func (c *Conn) function(ctx context.Context, it *pb.Item, a addr, o opts, v any)
 	c.completed(ca, a.fn)
 	return nil
 }
+
+// Command: how a write acts (driver.Commander), for the stations of 101 and 104. A function (an interrogation, a
+// clock synchronization, a test; a BOOL only says to run it) runs when written; a point's write is a command (single,
+// double, step, set point, bitstring) or the activation of parameters, and a file is written. A parameter of a
+// measured value (a threshold, a smoothing factor, a limit) is a value the station keeps.
+func Command(it *pb.Item) drv.Command {
+	a, err := parse(it.GetAddress())
+	if err != nil {
+		return drv.NotCommand
+	}
+	switch a.kind {
+	case kindFunction:
+		return drv.Trigger
+	case kindFile:
+		return drv.Control
+	}
+	if o, err := tagOptions(it.GetOptionsJson()); err == nil && parameterKind[o.command] != 0 {
+		return drv.NotCommand
+	}
+	return drv.Control
+}
