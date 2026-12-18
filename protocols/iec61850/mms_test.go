@@ -275,6 +275,56 @@ func TestReportsCarryTheirDataSet(t *testing.T) {
 	wait("the reported change", func() bool { return last[1].GetD() == 231.25 })
 }
 
+// A block enabled for one Subscribe serves the next that plans on it after the first has ended (its context
+// cancelled): its report subscription lives as long as the connection.
+func TestABlockOutlivesTheSubscribeThatEnabledIt(t *testing.T) {
+	srv, addr, _ := demoServer(t, iec.CtlModelDirectNormal)
+	c := dial(t, addr, nil)
+	var mu sync.Mutex
+	last := map[uint32]*pb.Value{}
+	report := func(vals []*pb.Value) {
+		mu.Lock()
+		for _, v := range vals {
+			last[v.GetItemId()] = v
+		}
+		mu.Unlock()
+	}
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			mu.Lock()
+			done := ok()
+			mu.Unlock()
+			if done {
+				return
+			}
+		}
+		t.Fatalf("%s: %v", what, last)
+	}
+	first, cancelFirst := context.WithCancel(context.Background())
+	stopFirst, err := c.Subscribe(first, []*pb.Item{item(1, domain+"/MMXU1.PhV.phsA.cVal.mag.f[MX]", pb.WireType_FLOAT64, "")}, 60000, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait("the first's value", func() bool { return last[1] != nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop, err := c.Subscribe(ctx, []*pb.Item{item(2, domain+"/GGIO1.SPCSO1.stVal[ST]", pb.WireType_BOOL, "")}, 60000, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	wait("the second's value", func() bool { return last[2] != nil })
+	stopFirst()
+	cancelFirst()
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	want := !last[2].GetB()
+	mu.Unlock()
+	srv.SetValue(context.Background(), domain+"/GGIO1$ST$SPCSO1$stVal", mms.NewBoolean(want))
+	wait("the second's change reported after the first ended", func() bool { return last[2].GetB() == want })
+}
+
 // Browse walks the server's model down to an attribute with its type, and so does the SCL file's without a server.
 func TestBrowseLiveAndFromSCL(t *testing.T) {
 	_, addr, _ := demoServer(t, iec.CtlModelDirectNormal)

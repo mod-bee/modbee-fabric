@@ -50,7 +50,11 @@ type coverage struct {
 }
 
 type reporter struct {
-	c         *conn
+	c *conn
+	// life is the connection's: the blocks' report subscriptions live as long as it (go-iec61850 closes a
+	// subscription when the context it was made with ends), not as long as the Subscribe that enabled them
+	life      context.Context
+	end       context.CancelFunc
 	mu        sync.Mutex
 	rcbs      map[string]*rcb // by ld/item
 	listeners map[int]*listener
@@ -59,7 +63,8 @@ type reporter struct {
 }
 
 func newReporter(c *conn) *reporter {
-	return &reporter{c: c, rcbs: map[string]*rcb{}, listeners: map[int]*listener{}}
+	life, end := context.WithCancel(context.Background())
+	return &reporter{c: c, life: life, end: end, rcbs: map[string]*rcb{}, listeners: map[int]*listener{}}
 }
 
 // lastEntry keeps each buffered block's last entry, so a connection made again resumes from it (in this process).
@@ -75,6 +80,7 @@ func (r *reporter) close() {
 		close(b.stop)
 		_ = b.sub.Close()
 	}
+	r.end()
 }
 
 // Subscribe reports the points the server's report control blocks carry and reads the rest at the period.
@@ -382,11 +388,20 @@ func (r *reporter) enable(ctx context.Context, key string, b *rcb) error {
 	if info, err := c.cl.GetReportControlBlock(ctx, b.ld, b.item); err == nil {
 		b.info = info
 	}
-	sub, err := c.cl.SubscribeReport(ctx, b.info.RptID, iec.SubscribeReportOptions{
+	// The subscription lives as long as the connection (the block serves every Subscribe that plans on it, after the
+	// one that enabled it has ended), and its set-up as long as the caller waits.
+	life, end := context.WithCancel(r.life)
+	gaveUp := context.AfterFunc(ctx, end)
+	sub, err := c.cl.SubscribeReport(life, b.info.RptID, iec.SubscribeReportOptions{
 		QueueSize: 1024, OverflowPolicy: iec.OverflowDropOldest, AutoEnable: true,
 		ReserveURCB: b.info.Type == iec.RCBUnbuffered && on(c.cfg.ReserveURCB, true), LD: b.ld, RCBItemID: b.item,
 	})
+	if !gaveUp() && err == nil {
+		err = ctx.Err() // the caller gave up meanwhile: the subscription is closed
+		_ = sub.Close()
+	}
 	if err != nil {
+		end()
 		return err
 	}
 	b.sub, b.stop, b.first = sub, make(chan struct{}), make(chan struct{})
@@ -437,6 +452,13 @@ func (r *reporter) run(key string, b *rcb, resumeKey string) {
 		}
 		r.deliver(key, b, ri)
 	}
+	// the subscription ended without the connection (the block disabled or taken on the server): the next Subscribe
+	// enables a block again instead of planning on this one
+	r.mu.Lock()
+	if r.rcbs[key] == b {
+		delete(r.rcbs, key)
+	}
+	r.mu.Unlock()
 }
 
 // deliver maps a report's members to the points they carry, with the members' quality and time (a member that is a
