@@ -86,8 +86,15 @@ func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32,
 		return nil, err
 	}
 	poll = append(poll, refusedCOV...)
+	s.cov = without(cov, refusedCOV)
+	c.mu.Lock()
+	c.runs[s] = struct{}{}
+	c.mu.Unlock()
 	go s.poll(sctx, poll, backfill, cov, period)
 	return func() {
+		c.mu.Lock()
+		delete(c.runs, s)
+		c.mu.Unlock()
 		cancel()
 		stopListen()
 		s.close()
@@ -119,6 +126,11 @@ type covRun struct {
 	subs   []client.Subscription
 	// byKey: the points each notified property (or @events / @audit point) reports to, by point key.
 	byKey map[string][]watched
+	// cov: the points the device took COV subscriptions for, made again when it restarts; remaking: that is under
+	// way; readRefused stops reading the points it refused when they were made again.
+	cov         []watched
+	remaking    bool
+	readRefused context.CancelFunc
 }
 
 func (s *covRun) lifetime() uint32 {
@@ -446,6 +458,77 @@ func (s *covRun) backfill(ctx context.Context, ws []watched) ([]*pb.Value, error
 		out = append(out, vals...)
 	}
 	return out, nil
+}
+
+// restarted: the device restarted (its restart notification, clause 19.3) and forgot the COV subscriptions, which the
+// renewal at half their lifetime would make again only then. They are made again now: the old ones cancelled (the
+// device answers for what it no longer has), the points' new subscriptions taken, and the points read once. The
+// points the device refuses now are read every period, as at the start.
+func (s *covRun) restarted() {
+	s.mu.Lock()
+	if s.remaking || s.ctx.Err() != nil || len(s.cov) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	s.remaking = true
+	old := s.subs
+	s.subs = nil
+	for _, w := range s.cov {
+		k := w.p.key()
+		s.byKey[k] = without(s.byKey[k], []watched{w})
+		if len(s.byKey[k]) == 0 {
+			delete(s.byKey, k)
+		}
+	}
+	if s.readRefused != nil {
+		s.readRefused()
+		s.readRefused = nil
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.remaking = false
+		s.mu.Unlock()
+	}()
+	for _, sub := range old {
+		go func() { _ = sub.Close() }()
+	}
+	refused, err := s.subscribe(s.ctx, s.cov)
+	if err != nil {
+		if s.ctx.Err() == nil {
+			s.c.fail(err)
+		}
+		return
+	}
+	if len(refused) > 0 {
+		rctx, cancel := context.WithCancel(s.ctx)
+		s.mu.Lock()
+		s.readRefused = cancel
+		s.mu.Unlock()
+		go s.readEvery(rctx, refused)
+	}
+	s.readOnce(s.ctx, without(s.cov, refused))
+}
+
+// without: ws less the points of drop (by item).
+func without(ws, drop []watched) []watched {
+	if len(drop) == 0 {
+		return ws
+	}
+	out := make([]watched, 0, len(ws))
+	for _, w := range ws {
+		keep := true
+		for _, d := range drop {
+			if w.it == d.it {
+				keep = false
+				break
+			}
+		}
+		if keep {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // close cancels the subscriptions on the device.

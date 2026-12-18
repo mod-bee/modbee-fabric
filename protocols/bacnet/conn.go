@@ -45,6 +45,12 @@ type conn struct {
 	// registered: the notification classes the gateway added itself to, removed again on Close.
 	registered []registration
 
+	// runs: the subscriptions' COV runs, told when the device restarts.
+	runs map[*covRun]struct{}
+	// stopRestarts ends the program's restart listeners for this connection; releasePort gives back the BACnet port
+	// it sends from ("standard").
+	stopRestarts, releasePort func()
+
 	audits client.AuditStream
 	failed chan error
 	once   sync.Once
@@ -69,7 +75,13 @@ func (c *conn) Close() error {
 		if c.audits != nil {
 			c.audits.Close()
 		}
+		if c.stopRestarts != nil {
+			c.stopRestarts()
+		}
 		err = c.cl.Close()
+		if c.releasePort != nil {
+			c.releasePort()
+		}
 	})
 	return err
 }

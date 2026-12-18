@@ -21,6 +21,7 @@ import (
 	"github.com/otfabric/go-bacnet/sc"
 	"github.com/otfabric/go-bacnet/service"
 
+	"github.com/mod-bee/modbee-fabric/internal/bacnetport"
 	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
@@ -153,8 +154,17 @@ func (p Protocol) Discover(ctx context.Context, req *pb.DiscoverRequest, send fu
 		opts = append(opts, client.WithForeignDevice(client.ForeignDeviceConfig{BBMD: ep, TTL: ttl}))
 		via, bbmd = drv.Say("BBMD {address}", "address", ep.String()), &ep
 	}
-	// The BACnet port when it is free (a device that answers Who-Is by broadcast reaches only that), else any port.
-	cl, err := client.New(append([]client.Option{client.WithLocalAddr(fmt.Sprintf("0.0.0.0:%d", c.Port))}, opts...)...)
+	// The BACnet port when it is free (a device that answers Who-Is by broadcast reaches only that), else any port. The
+	// program's sockets on the port bind with SO_REUSEADDR (internal/bacnetport): one of them on every address.
+	var cl *client.Client
+	release, err := bacnetport.Hold(c.Port, "another BACnet connection or the BACnet server")
+	if err == nil {
+		if cl, err = client.New(append([]client.Option{client.WithLocalAddr(fmt.Sprintf("0.0.0.0:%d", c.Port)), client.WithReuseAddr()}, opts...)...); err != nil {
+			release()
+		} else {
+			defer release()
+		}
+	}
 	if err != nil {
 		if cl, err = client.New(append([]client.Option{client.WithLocalAddr("0.0.0.0:0")}, opts...)...); err != nil {
 			return err

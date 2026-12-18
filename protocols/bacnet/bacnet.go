@@ -27,6 +27,7 @@ import (
 	"github.com/otfabric/go-bacnet/client"
 	"github.com/otfabric/go-bacnet/sc"
 
+	"github.com/mod-bee/modbee-fabric/internal/bacnetport"
 	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
@@ -229,10 +230,19 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 	}
 	// timeoutMs is how long the device has to answer a request: no retransmission on top.
 	opts := []client.Option{client.WithTransactionOptions(timeout, 0, timeout)}
+	var releasePort func()
 	if node != nil {
 		opts = append(opts, client.WithTransport(node))
 	} else {
 		opts = append(opts, client.WithLocalAddr(local))
+		if c.LocalPort == "standard" {
+			// the program's BACnet sockets share the port with its restart listeners (SO_REUSEADDR); one of them on
+			// every address of it
+			if releasePort, err = bacnetport.Hold(47808, "another BACnet connection or the BACnet server"); err != nil {
+				return nil, fmt.Errorf("the gateway's BACnet port 47808 is taken (another connection sends from it, or the gateway's BACnet server answers on it): %w", err)
+			}
+			opts = append(opts, client.WithReuseAddr())
+		}
 	}
 	if c.DeviceManagement {
 		opts = append(opts, client.WithDeviceManagementEnabled(client.DeviceManagementConfirm))
@@ -241,12 +251,17 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 		opts = append(opts, client.WithNetworkManagementEnabled(client.NetworkManagementConfirm))
 	}
 	cn := &conn{cfg: c, target: t, failed: make(chan error, 1), done: make(chan struct{}), sent: map[string]any{},
-		listeners: map[*listener]struct{}{}, events: map[string]any{}, asking: map[string]asker{}}
-	opts = append(opts, client.WithEventNotificationHandler(cn.onEvent), client.WithWhoAmIHandler(cn.onWhoAmI))
+		listeners: map[*listener]struct{}{}, events: map[string]any{}, asking: map[string]asker{}, runs: map[*covRun]struct{}{},
+		releasePort: releasePort}
+	opts = append(opts, client.WithEventNotificationHandler(cn.onEvent), client.WithWhoAmIHandler(cn.onWhoAmI),
+		client.WithUnsubscribedCOVHandler(cn.onUnsubscribedCOV))
 	cl, err := client.New(opts...)
 	if err != nil {
 		if node != nil {
 			_ = node.Close()
+		}
+		if releasePort != nil {
+			releasePort()
 		}
 		if c.LocalPort == "standard" {
 			return nil, fmt.Errorf("the gateway's BACnet port 47808 is taken (another connection sends from it, or the gateway's BACnet server answers on it): %w", err)
@@ -256,17 +271,21 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 	cn.cl = cl
 	if node != nil {
 		if cn.target, err = findOverSC(ctx, cl, node, uint32(*c.DeviceInstance), timeout); err != nil {
-			_ = cl.Close()
+			_ = cn.Close()
 			return nil, err
 		}
 	}
 	// BACnet/IP is UDP: opening it proves nothing. The link is up only when the device answers.
 	if _, err := cn.Identity(ctx); err != nil {
-		_ = cl.Close()
+		_ = cn.Close()
 		return nil, err
 	}
 	cn.audits = cl.OpenAuditStream(64)
 	go cn.readAudits()
+	// sent from another port, the client does not hear the restart notifications broadcast to the BACnet port
+	if node == nil && c.LocalPort != "standard" {
+		cn.stopRestarts, _ = hearRestarts(c.Port, cn)
+	}
 	if err := cn.register(ctx, classes); err != nil {
 		_ = cn.Close()
 		return nil, err

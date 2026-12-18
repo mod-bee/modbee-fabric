@@ -1,3 +1,5 @@
+github.com/MatthewReed303/go-bacnet v0.10.1-0.20261218055527-f73599dafa51 h1:np2WT+EYaHV8aXhK0wrS2qAHWlFeGibvFbKGsV+BhcM=
+github.com/MatthewReed303/go-bacnet v0.10.1-0.20261218055527-f73599dafa51/go.mod h1:0Kd5QJ0o7uo+hpOGzeYyXL+1LPK3RKQETI3cjGR3Nts=
 github.com/MatthewReed303/go-dnp3 v1.15.1-0.20261218024956-ed27b03d168d h1:jgF1fAotPSHaTNdvxE13HiTgEyu8y/k7JBA398jEFU0=
 github.com/MatthewReed303/go-dnp3 v1.15.1-0.20261218024956-ed27b03d168d/go.mod h1:WxFpJN7U/Gb0vbpwzZ35MLmdiCY+2J/pMtGkOZICU2U=
 github.com/MatthewReed303/go-ethernetip v0.17.1-0.20261209131556-92e5e0261602 h1:0Hono8bQoLiUYTO2Xw7B4y9JRbUshm+IhTFC1yzUf/4=

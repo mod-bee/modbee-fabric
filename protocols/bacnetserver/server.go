@@ -26,6 +26,7 @@ import (
 	"github.com/otfabric/go-bacnet/server/object"
 	"github.com/otfabric/go-bacnet/service"
 
+	"github.com/mod-bee/modbee-fabric/internal/bacnetport"
 	"github.com/mod-bee/modbee-fabric/protocols/northbound"
 )
 
@@ -84,9 +85,32 @@ func New(core *northbound.Core, port int, iface, version string, logf func(strin
 		if err != nil {
 			return nil, err
 		}
-		return bip.ListenUDP(bip.UDPConfig{Port: port, Interface: name})
+		// the program's BACnet sockets share the port with its listeners for devices' restart notifications
+		// (SO_REUSEADDR); one of them on every address of it
+		release, err := bacnetport.Hold(port, "a BACnet connection that sends from it")
+		if err != nil {
+			return nil, err
+		}
+		tr, err := bip.ListenUDP(bip.UDPConfig{Port: port, Interface: name, ReuseAddr: true})
+		if err != nil {
+			release()
+			return nil, err
+		}
+		return heldPort{Transport: tr, release: release}, nil
 	}
 	return s
+}
+
+// heldPort is the server's socket, which gives the port back when it closes.
+type heldPort struct {
+	bip.Transport
+	release func()
+}
+
+func (h heldPort) Close() error {
+	err := h.Transport.Close()
+	h.release()
+	return err
 }
 
 // Version is the version of the config served (0 before the first).
