@@ -461,7 +461,7 @@ func (b *book) take(c Config, version int, msg []byte, at time.Time) (*notice, *
 		}
 		n.vars = p.Variables
 	case p.Version == gosnmp.Version3 && p.PDUType == gosnmp.InformRequest:
-		return nil, nil, "an SNMPv3 inform: the gateway takes SNMPv3 traps, not informs (it has no SNMP engine ID of its own)"
+		return nil, nil, "an SNMPv3 inform: SNMPv3 traps are taken, not informs (an inform goes to the receiver's own SNMP engine ID, and there is none)"
 	default:
 		return nil, nil, fmt.Sprintf("a %v PDU, not a notification", p.PDUType)
 	}
@@ -497,7 +497,7 @@ func (b *book) user(c Config, msg []byte, at time.Time) (*gosnmp.SnmpPacket, str
 	}
 	if got.UserName == "" && got.AuthoritativeEngineID == "" {
 		// an engine ID discovery (RFC 3414 4), the first step of an SNMPv3 inform
-		return nil, "an SNMPv3 engine ID discovery (an SNMPv3 inform): the gateway takes SNMPv3 traps, not informs (it has no SNMP engine ID of its own)"
+		return nil, "an SNMPv3 engine ID discovery (an SNMPv3 inform's first step): SNMPv3 traps are taken, not informs (an inform goes to the receiver's own SNMP engine ID, and there is none)"
 	}
 	if p.MsgFlags&gosnmp.AuthPriv < g.MsgFlags&gosnmp.AuthPriv {
 		return nil, fmt.Sprintf("security level %s, below the device's %s", p.MsgFlags&gosnmp.AuthPriv, g.MsgFlags&gosnmp.AuthPriv)
