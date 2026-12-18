@@ -120,11 +120,24 @@ func (p *readPlan) readPlanned(ctx context.Context, out []*pb.Value) error {
 	if res == nil {
 		return err
 	}
+	// Each value is stamped when the answer of the (last) window that held it came, not when the whole batch ended.
 	ts := time.Now().UnixMilli()
+	answered := make([]time.Time, len(res.Items))
+	for _, w := range res.Windows {
+		for _, k := range w.Items {
+			if k >= 0 && k < len(answered) && w.Finished.After(answered[k]) {
+				answered[k] = w.Finished
+			}
+		}
+	}
 	for k, r := range res.Items {
 		i := p.at[k]
 		it := p.items[i]
 		id := it.GetItemId()
+		ts := ts
+		if !answered[k].IsZero() {
+			ts = answered[k].UnixMilli()
+		}
 		if r.State != batch.OK {
 			if r.State == batch.NotAttempted || !refused(r.Err) {
 				if err == nil {

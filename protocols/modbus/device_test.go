@@ -33,6 +33,8 @@ type device struct {
 	conns   int
 	// stall: how many requests to come the device leaves unanswered past a client's timeout.
 	stall int
+	// slow: how long the device takes over each answer.
+	slow time.Duration
 }
 
 func (d *device) note(u uint8, fc gomodbus.FunctionCode, f string, a ...any) error {
@@ -42,10 +44,12 @@ func (d *device) note(u uint8, fc gomodbus.FunctionCode, f string, a ...any) err
 	if stall {
 		d.stall--
 	}
+	slow := d.slow
 	d.mu.Unlock()
 	if stall {
 		time.Sleep(time.Second)
 	}
+	time.Sleep(slow)
 	if u == 0 || u > 3 {
 		return gomodbus.ErrGWTargetFailedToRespond
 	}
