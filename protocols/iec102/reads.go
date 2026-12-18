@@ -117,16 +117,27 @@ func (c *conn) answered(id string) {
 	c.mu.Unlock()
 }
 
+// rangeAsked, when set (by a test), is told the start of each time range read.
+var rangeAsked func(record uint8, from time.Time)
+
 // totals asks the meter for a group's integration periods and keeps each address's newest; the periods are returned
-// oldest first.
-func (c *conn) totals(ctx context.Context, g group) ([]iec102.IntegratedTotals, error) {
+// oldest first. A time range starts the lookback ago, or at since (Unix milliseconds, the end of the newest period
+// already had) when that is later: the range holds its ends, so that period comes again with any newer.
+func (c *conn) totals(ctx context.Context, g group, since int64) ([]iec102.IntegratedTotals, error) {
 	fam := families[g.family]
 	q := iec102.Read{First: g.first, Last: g.last}
 	if g.oldest {
 		q.T = fam.oldestRead
 	} else {
 		now := time.Now()
-		q.T, q.From, q.To = fam.rangeRead, iec102.TimeAOf(now.Add(-c.cfg.lookback()), c.loc), iec102.TimeAOf(now, c.loc)
+		from := now.Add(-c.cfg.lookback())
+		if at := time.UnixMilli(since); since > 0 && at.After(from) {
+			from = at
+		}
+		if rangeAsked != nil {
+			rangeAsked(g.record, from)
+		}
+		q.T, q.From, q.To = fam.rangeRead, iec102.TimeAOf(from, c.loc), iec102.TimeAOf(now, c.loc)
 	}
 	var periods []iec102.IntegratedTotals
 	err := c.session(ctx, func(ctx context.Context) error {
@@ -298,9 +309,10 @@ func (c *conn) tariffRecord(r ree.TariffRecord) map[string]any {
 		"excessPower": int64(r.ExcessPower), "excessPowerQuality": int64(r.ExcessPowerQual), "start": at(r.Start), "end": at(r.End)}
 }
 
-// fetch asks the meter for what these points need, unless it answered within the refresh time. The errors are per
-// request: a point whose request failed reads bad.
-func (c *conn) fetch(ctx context.Context, ps []*point, force bool) (map[string][]iec102.IntegratedTotals, map[*point]error) {
+// fetch asks the meter for what these points need, unless it answered within the refresh time. since is per group
+// where its time range may start (see totals); nil asks the whole lookback. The errors are per request: a point whose
+// request failed reads bad.
+func (c *conn) fetch(ctx context.Context, ps []*point, force bool, since map[string]int64) (map[string][]iec102.IntegratedTotals, map[*point]error) {
 	failed := map[*point]error{}
 	periods := map[string][]iec102.IntegratedTotals{}
 	gs := c.groups(ps)
@@ -309,7 +321,7 @@ func (c *conn) fetch(ctx context.Context, ps []*point, force bool) (map[string][
 		if !force && c.fresh(id) {
 			continue
 		}
-		p, err := c.totals(ctx, g)
+		p, err := c.totals(ctx, g, since[id])
 		periods[id], gerr[id] = p, err
 	}
 	done := map[string]error{}
@@ -354,7 +366,7 @@ func (c *conn) fetch(ctx context.Context, ps []*point, force bool) (map[string][
 
 func (c *conn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) {
 	ps := c.points(items)
-	_, failed := c.fetch(ctx, ps, false)
+	_, failed := c.fetch(ctx, ps, false, nil)
 	out := make([]*pb.Value, len(items))
 	for i, p := range ps {
 		r, ok := iec60870.Report{}, false

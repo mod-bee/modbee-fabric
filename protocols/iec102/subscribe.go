@@ -19,9 +19,11 @@ import (
 // minPoll: a subscription asks the meter at most this often, whatever its period.
 const minPoll = time.Second
 
-// Subscribe asks the meter every period (and at once) and passes on what is new: every integration period of an
-// integrated total not passed on yet, oldest first and each stamped with its end, so a subscription that starts late
-// or comes back after an outage fills the history; and each other point when its value or time changed.
+// Subscribe asks the meter at once, then every period for what it did not answer within the refresh time, and passes
+// on what is new: every integration period of an integrated total not passed on yet, oldest first and each stamped
+// with its end, so a subscription that starts late or comes back after an outage fills the history (its first read
+// asks the whole lookback, the next from the newest period passed on); and each other point when its value or time
+// changed.
 func (c *conn) Subscribe(_ context.Context, items []*pb.Item, periodMs uint32, send func([]*pb.Value)) (func(), error) {
 	every := max(time.Duration(periodMs)*time.Millisecond, minPoll)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -29,7 +31,7 @@ func (c *conn) Subscribe(_ context.Context, items []*pb.Item, periodMs uint32, s
 	sent := map[*pb.Item]int64{}  // per total, the end of the newest period passed on
 	last := map[*pb.Item]string{} // per other point, what was passed on
 	poll := func(force bool) {
-		periods, failed := c.fetch(ctx, ps, force)
+		periods, failed := c.fetch(ctx, ps, force, c.since(ps, sent))
 		var out []*pb.Value
 		for _, p := range ps {
 			if p == nil || failed[p] != nil {
@@ -63,11 +65,35 @@ func (c *conn) Subscribe(_ context.Context, items []*pb.Item, periodMs uint32, s
 			case <-c.done:
 				return
 			case <-t.C:
-				poll(true)
+				poll(false)
 			}
 		}
 	}()
 	return cancel, nil
+}
+
+// since is, per group of these points' totals, the end of the newest period passed on to every one of them; a group
+// with a total nothing was passed on for yet is left out, so its read asks the whole lookback.
+func (c *conn) since(ps []*point, sent map[*pb.Item]int64) map[string]int64 {
+	out, none := map[string]int64{}, map[string]bool{}
+	for _, p := range ps {
+		if p == nil || p.a.kind != kindTotal {
+			continue
+		}
+		for id := range c.groups([]*point{p}) {
+			at := sent[p.it]
+			if at == 0 {
+				none[id] = true
+			}
+			if was, ok := out[id]; !ok || at < was {
+				out[id] = at
+			}
+		}
+	}
+	for id := range none {
+		delete(out, id)
+	}
+	return out
 }
 
 // newPeriods are a total's periods newer than the last one passed on, oldest first; without the periods of a request
@@ -150,7 +176,7 @@ func (c *conn) Browse(ctx context.Context, req *pb.BrowseRequest, send func(*pb.
 
 // browseRecord lists the integrated total addresses a record holds in the time the connection reads.
 func (c *conn) browseRecord(ctx context.Context, record uint8, send func(*pb.BrowseNode) error) error {
-	periods, err := c.totals(ctx, group{record: record, family: c.cfg.totals(), first: 1, last: 255})
+	periods, err := c.totals(ctx, group{record: record, family: c.cfg.totals(), first: 1, last: 255}, 0)
 	if err != nil {
 		if errors.Is(err, iec102.ErrNegative) {
 			return nil // the meter holds no such totals
