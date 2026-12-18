@@ -1,3 +1,5 @@
+github.com/MatthewReed303/go-dnp3 v1.15.1-0.20261218024956-ed27b03d168d h1:jgF1fAotPSHaTNdvxE13HiTgEyu8y/k7JBA398jEFU0=
+github.com/MatthewReed303/go-dnp3 v1.15.1-0.20261218024956-ed27b03d168d/go.mod h1:WxFpJN7U/Gb0vbpwzZ35MLmdiCY+2J/pMtGkOZICU2U=
 github.com/MatthewReed303/go-ethernetip v0.17.1-0.20261209131556-92e5e0261602 h1:0Hono8bQoLiUYTO2Xw7B4y9JRbUshm+IhTFC1yzUf/4=
 github.com/MatthewReed303/go-ethernetip v0.17.1-0.20261209131556-92e5e0261602/go.mod h1:XU26aXibGt1e91H7gbnSfWVRAPUgudNm9DdpFtLPmXM=
 github.com/MatthewReed303/go-iec60870-5 v0.9.1-0.20261209004246-d46ac0363607 h1:q68ADkoJpRUjlaHtXTChQzm/yCz1wF1gUs4R1LXT09c=
@@ -46,8 +48,6 @@ github.com/otfabric/go-canopen v0.11.0 h1:hGdE0QHMr5GHIZWQN+6BuxnTYSO0rEYUHW+C+m
 github.com/otfabric/go-canopen v0.11.0/go.mod h1:R4F2IAJ+27vEnLeKQYbf6llPbZmCqelLZ0j6iyq9UPQ=
 github.com/otfabric/go-cotp v1.4.4 h1:vHTtdIME5vN66fllhWno25DiSLOLnHXxa4Q13DiioVA=
 github.com/otfabric/go-cotp v1.4.4/go.mod h1:i5HSjrovB4iUUYbsLag6H18vaJOdVu3YD9Z6E7FO/I0=
-github.com/otfabric/go-dnp3 v1.25.0 h1:OAk7QGuLfGHCTaPRv57GXkL8sX2r9AqTm4DO9SLeTqM=
-github.com/otfabric/go-dnp3 v1.25.0/go.mod h1:WxFpJN7U/Gb0vbpwzZ35MLmdiCY+2J/pMtGkOZICU2U=
 github.com/otfabric/go-iec61850-model v0.10.3 h1:yCrC8LvLDYlvm5tyBgf8rDdiVZc0Ju0DYwG0QLlkBhs=
 github.com/otfabric/go-iec61850-model v0.10.3/go.mod h1:jek8N2XjIQkyIe+nTh292Mzk8oLyoRGOtu2/QObKkwk=
 github.com/otfabric/go-ieee20305/tlsccm v0.7.0 h1:8+dilJ5ukZwCwJr4UTtTYXVDVL2hVU55cX8RyCdLuz0=
