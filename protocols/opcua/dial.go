@@ -200,6 +200,10 @@ func (p *Protocol) dial(ctx context.Context, c *Config, policy, mode, profile st
 		opcua.ApplicationURI(appURI),
 		opcua.ApplicationName(appName),
 		opcua.RequestTimeout(timeout),
+		// the server's state read every 5 s, whatever else is sent: a read without an answer within the timeout is a
+		// lost connection (a server gone without closing it, which a Publish waiting for a keep-alive notices only
+		// minutes later), and a server that shuts down is left and come back to as it says (Part 5 6.3.1)
+		opcua.MonitorServerState(0, nil),
 		opcua.SecurityPolicy(ua.SecurityPolicyURIPrefix + policy),
 		opcua.SecurityModeString(mode),
 	}, reach...)

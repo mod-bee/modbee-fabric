@@ -5,10 +5,10 @@ package opcuadrv
 
 import (
 	"context"
-	"io"
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,12 +20,13 @@ import (
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
-// proxy carries TCP to the server; cut closes the connections it carries and keeps listening, as a network that
-// drops a connection and comes back.
+// proxy carries TCP to the server. cut closes the connections it carries and keeps listening, as a network that drops
+// a connection; silence stops carrying them without closing them, as a cable pulled; new connections are carried.
 type proxy struct {
 	l     net.Listener
 	mu    sync.Mutex
 	conns []net.Conn
+	quiet []*atomic.Bool
 }
 
 func newProxy(t *testing.T, target string) *proxy {
@@ -35,6 +36,21 @@ func newProxy(t *testing.T, target string) *proxy {
 		t.Fatal(err)
 	}
 	p := &proxy{l: l}
+	pipe := func(dst, src net.Conn, quiet *atomic.Bool) {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := src.Read(buf)
+			if n > 0 && !quiet.Load() {
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					break
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		_ = dst.Close()
+	}
 	go func() {
 		for {
 			in, err := l.Accept()
@@ -46,11 +62,12 @@ func newProxy(t *testing.T, target string) *proxy {
 				_ = in.Close()
 				continue
 			}
+			quiet := &atomic.Bool{}
 			p.mu.Lock()
-			p.conns = append(p.conns, in, out)
+			p.conns, p.quiet = append(p.conns, in, out), append(p.quiet, quiet)
 			p.mu.Unlock()
-			go func() { _, _ = io.Copy(out, in); _ = out.Close() }()
-			go func() { _, _ = io.Copy(in, out); _ = in.Close() }()
+			go pipe(out, in, quiet)
+			go pipe(in, out, quiet)
 		}
 	}()
 	t.Cleanup(func() { _ = l.Close(); p.cut() })
@@ -63,7 +80,15 @@ func (p *proxy) cut() {
 	for _, c := range p.conns {
 		_ = c.Close()
 	}
-	p.conns = nil
+	p.conns, p.quiet = nil, nil
+}
+
+func (p *proxy) silence() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, q := range p.quiet {
+		q.Store(true)
+	}
 }
 
 // A dropped connection is the client's to recover: the connection says it is lost and back (drv.Recoverer) and never
@@ -159,5 +184,41 @@ func TestAValueWithoutASourceTimestampHasTheServers(t *testing.T) {
 	v := toValue(1, &ua.DataValue{Value: ua.MustVariant(2.5), ServerTimestamp: at})
 	if v.GetSourceTsMs() != at.UnixMilli() {
 		t.Fatalf("time %d, want the server's %d", v.GetSourceTsMs(), at.UnixMilli())
+	}
+}
+
+// A server gone silent without closing the connection (a cable pulled) is noticed within the server-state read's
+// period and timeout, not minutes later, and recovered once it answers again.
+func TestASilentServerIsNoticedAndRecovered(t *testing.T) {
+	r := newRig(t)
+	p := newProxy(t, strings.TrimPrefix(r.url, "opc.tcp://"))
+	c := dialT(t, New(""), map[string]any{"endpointUrl": "opc.tcp://" + p.l.Addr().String(), "securityPolicy": "None", "publishingIntervalMs": 50, "timeoutMs": 2000})
+	stop, err := c.Subscribe(context.Background(), []*pb.Item{item(1, r.id("Speed"), pb.WireType_FLOAT64, nil)}, 50, func([]*pb.Value) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	began := time.Now()
+	p.silence()
+	select {
+	case err := <-c.Recovering():
+		if err == nil {
+			t.Fatal("back before it was lost")
+		}
+		t.Logf("noticed after %v", time.Since(began).Round(time.Millisecond))
+	case err := <-c.Failed():
+		t.Fatalf("failed: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("a silent server was not noticed within 15 s")
+	}
+	select {
+	case err := <-c.Recovering():
+		if err != nil {
+			t.Fatalf("lost again: %v", err)
+		}
+	case err := <-c.Failed():
+		t.Fatalf("failed: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("not back")
 	}
 }
