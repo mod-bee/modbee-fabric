@@ -425,6 +425,10 @@ func gooseMember(all []*mms.Value, types []mms.TypeSpec, path []int) (*mms.Value
 	return v, ts, true
 }
 
+// Cyclic: a GOOSE message's new state (a trip, a breaker position) is reported with that message, so the host sends
+// it on at once and not gathered for a while (drv.Cyclic).
+func (g *gooseConn) Cyclic() bool { return true }
+
 // Subscribe reports a control block's points at every new state, and when it times out or recovers.
 func (g *gooseConn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, report func([]*pb.Value)) (func(), error) {
 	byCB := map[string][]*pb.Item{}

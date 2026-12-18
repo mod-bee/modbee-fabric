@@ -640,6 +640,10 @@ func (c *conn) writeXL(ctx context.Context, p point, v any) error {
 	return nil
 }
 
+// Cyclic: a source's values are reported with the frame or message that brought them, each a report of its own, so
+// the host sends them on at once and not gathered for a while (drv.Cyclic).
+func (c *conn) Cyclic() bool { return true }
+
 // Subscribe reports these items' values with each frame or message of their sources (what is known now first), and
 // once as stale when a source falls silent for longer than staleMs. The bus's values are reported at the period when
 // they change; with remoteRequest the frames are asked for at the period.

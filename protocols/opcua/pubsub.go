@@ -476,6 +476,10 @@ func (c *pubsubConn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.Wr
 	return out, nil
 }
 
+// Cyclic: a DataSetMessage's fields are reported as it arrives, each message a report of its own, so the host sends
+// them on at once and not gathered for a while (drv.Cyclic).
+func (c *pubsubConn) Cyclic() bool { return true }
+
 // Subscribe reports each point's field as its DataSets arrive.
 func (c *pubsubConn) Subscribe(_ context.Context, items []*pb.Item, _ uint32, report func([]*pb.Value)) (func(), error) {
 	s := &pubsubSub{items: items, report: report}

@@ -915,6 +915,10 @@ func (c *conn) write(ctx context.Context, p point, x any) error {
 	return errReadOnly
 }
 
+// Cyclic: a PDO's (or an event point's) values are reported with the frame that brought them, each frame a report of
+// its own, so the host sends them on at once and not gathered for a while (drv.Cyclic).
+func (c *conn) Cyclic() bool { return true }
+
 // Subscribe reports these items' values: an event point as the bus carries it (what is known now first), and once as
 // stale when it falls silent for longer than staleMs; a point that is asked for read at the period.
 func (c *conn) Subscribe(ctx context.Context, items []*pb.Item, periodMs uint32, send func([]*pb.Value)) (func(), error) {
