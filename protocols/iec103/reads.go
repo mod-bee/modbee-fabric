@@ -305,9 +305,10 @@ func (c *conn) writeGeneric(ctx context.Context, gin iec103.GIN, v any) error {
 // minPoll: a subscription asks the relay for generic data and its disturbances at most this often.
 const minPoll = time.Second
 
-// Subscribe passes every report of these items on as it arrives (with what is known now first). Generic entries and
-// lists of disturbances, which the relay sends only when asked, are asked for every period; a recorded disturbance is
-// transferred once.
+// Subscribe passes every report of these items on as it arrives (with what is known now first). Generic entries, which
+// the relay sends only when asked, are asked for every period. A list of recorded disturbances is asked for until the
+// relay answers once: after that the relay sends it by itself, on a new disturbance, after a transfer and after a
+// general interrogation (IEC 60870-5-103 7.4.7). A recorded disturbance is transferred once.
 func (c *conn) Subscribe(_ context.Context, items []*pb.Item, periodMs uint32, send func([]*pb.Value)) (func(), error) {
 	var asked []*pb.Item
 	stop := c.Follow(items, func(it *pb.Item) (string, bool) {
@@ -324,12 +325,21 @@ func (c *conn) Subscribe(_ context.Context, items []*pb.Item, periodMs uint32, s
 			t := time.NewTicker(every)
 			defer t.Stop()
 			for {
+				left := asked[:0]
 				for _, it := range asked {
-					if k, a, ok := keyOf(it); ok {
-						rctx, rcancel := context.WithTimeout(ctx, c.cfg.timeout())
-						_, _ = c.fetch(rctx, k, a, it, time.Now())
-						rcancel()
+					k, a, ok := keyOf(it)
+					if !ok {
+						continue
 					}
+					rctx, rcancel := context.WithTimeout(ctx, c.cfg.timeout())
+					_, got := c.fetch(rctx, k, a, it, time.Now())
+					rcancel()
+					if !got || a.kind != kindDisturbances {
+						left = append(left, it)
+					}
+				}
+				if asked = left; len(asked) == 0 {
+					return
 				}
 				select {
 				case <-ctx.Done():

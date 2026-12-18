@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +64,15 @@ type relay struct {
 	generic map[iec103.GIN]iec103.Value
 	clock   time.Time
 	addr    string
+	srv     *server.Server
+	// lists counts the lists of recorded disturbances sent; second adds fault 8 to them.
+	lists, second atomic.Int32
+}
+
+func (r *relay) server() *server.Server {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.srv
 }
 
 func (r *relay) HandleASDU(s *server.Server, a *iec103.ASDU) {
@@ -123,10 +133,18 @@ func (r *relay) HandleASDU(s *server.Server, a *iec103.ASDU) {
 	}
 }
 
-type records struct{ rec *iec103.Disturbance }
+type records struct {
+	rec *iec103.Disturbance
+	r   *relay
+}
 
 func (r records) List() []iec103.RecordedFault {
-	return []iec103.RecordedFault{{FAN: 7, SOF: iec103.SOFTrip, Time: cp.Timestamp{Time: time.Date(2026, 10, 9, 15, 30, 0, 12e6, time.UTC)}}}
+	r.r.lists.Add(1)
+	l := []iec103.RecordedFault{{FAN: 7, SOF: iec103.SOFTrip, Time: cp.Timestamp{Time: time.Date(2026, 10, 9, 15, 30, 0, 12e6, time.UTC)}}}
+	if r.r.second.Load() != 0 {
+		l = append(l, iec103.RecordedFault{FAN: 8, SOF: iec103.SOFTrip, Time: cp.Timestamp{Time: time.Date(2026, 10, 9, 15, 31, 0, 0, time.UTC)}})
+	}
+	return l
 }
 func (r records) Record(fan uint16) (*iec103.Disturbance, bool) { return r.rec, fan == 7 }
 func (records) Transmitted(uint16, bool)                        {}
@@ -159,7 +177,7 @@ func startRelay(t *testing.T) *relay {
 			return
 		}
 		s, err := server.New(c, server.Config{LinkAddr: 1, Fun: fun, Identification: iec103.IdentificationOf(2, "OTFAB103", [4]byte{1, 2, 3, 4}),
-			Handler: r, Disturbances: records{rec}, OnTimeSync: func(t time.Time, _ bool) { r.mu.Lock(); r.clock = t; r.mu.Unlock() }})
+			Handler: r, Disturbances: records{rec, r}, OnTimeSync: func(t time.Time, _ bool) { r.mu.Lock(); r.clock = t; r.mu.Unlock() }})
 		if err != nil {
 			_ = c.Close()
 			return
@@ -167,6 +185,9 @@ func startRelay(t *testing.T) *relay {
 		mu.Lock()
 		srv = s
 		mu.Unlock()
+		r.mu.Lock()
+		r.srv = s
+		r.mu.Unlock()
 		// Measurands II as class 2 data, cyclically.
 		for i := 0; i < 200; i++ {
 			if s.Send(iec103.New(iec103.CauseCyclic, s.CommonAddr(), fun, iec103.InfMeasurandsIVPQf, iec103.Measurands{Set2: true,
