@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -456,4 +457,111 @@ func TestAClientControlsTheGoCBOverMMS(t *testing.T) {
 		}
 	case <-time.After(300 * time.Millisecond):
 	}
+}
+
+// A data object's value, quality and time change together: the GOOSE state and the report the change makes carry the
+// new value with its q and t (not the value first and its q and t in later ones), and a change of the quality alone
+// is published and reported too.
+func TestAChangeGoesWithItsQualityAndTime(t *testing.T) {
+	h := hub(t)
+	gsub, err := goose.NewSubscriber(h.NewPort(goose.MAC{2, 0, 0, 0, 0, 2}), goose.SubscriberConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = gsub.Run(ctx) }()
+	states, err := gsub.Subscribe(goose.SubscriptionConfig{GocbRef: ld + "/LLN0$GO$gcb01", OnlyStateChanges: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := interopMap()
+	cfg.DataSets = []DataSet{{LD: "InteropLD", Name: "dsSps", Members: []string{"GGIO1.SPS1"}, Reports: "unbuffered",
+		GOOSE: &GoCB{AppID: 0x1002, MAC: "01-0C-CD-01-00-02", MinTimeMs: 10, MaxTimeMs: 1000}}}
+	s, c := serve(t, &fakeCore{}, cfg)
+	var rcb string
+	names, err := c.ListReports(ctx, ld)
+	for _, n := range names {
+		if strings.Contains(n, "urcb01") {
+			rcb = n
+		}
+	}
+	if rcb == "" {
+		t.Fatalf("no urcb01 in %v (%v)", names, err)
+	}
+	info, err := c.GetReportControlBlock(ctx, ld, rcb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := c.SubscribeReport(ctx, info.RptID, iec.SubscribeReportOptions{QueueSize: 64, AutoEnable: true, LD: ld, RCBItemID: rcb})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reports.Close()
+
+	// SPS1 as a whole (FC ST): stVal, q, t
+	type sps struct {
+		stVal bool
+		q     iec.Quality
+		t     time.Time
+	}
+	decode := func(v *mms.Value) (sps, bool) {
+		m, ok := v.Structure()
+		if !ok || len(m) < 3 {
+			return sps{}, false
+		}
+		var out sps
+		out.stVal, _ = m[0].Bool()
+		out.q, _ = iec.DecodeQuality(m[1])
+		ts, err := iec.DecodeTimestamp(m[2])
+		out.t = ts.Time
+		return out, err == nil
+	}
+	published := func(what string, ok func(sps) bool) sps {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case e := <-states.Events():
+				if e.Frame == nil || len(e.Frame.PDU.AllData) == 0 {
+					continue
+				}
+				if v, good := decode(e.Frame.PDU.AllData[0]); good && ok(v) {
+					return v
+				}
+			case <-deadline:
+				t.Fatalf("GOOSE: no state %s within 5 s", what)
+			}
+		}
+	}
+	reported := func(what string, ok func(sps) bool) sps {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case r := <-reports.Reports():
+				for _, v := range r.Values {
+					if x, good := decode(v.MMS()); good && ok(x) {
+						return x
+					}
+				}
+			case <-deadline:
+				t.Fatalf("report: none %s within 5 s", what)
+			}
+		}
+	}
+	at := time.UnixMilli(1_700_000_000_123)
+	same := func(a time.Time) bool { return a.Sub(at).Abs() < time.Millisecond }
+	s.SetValues([]northbound.Value{{ID: "sps", V: true, Q: 192, T: at.UnixMilli()}})
+	if v := published("with stVal true", func(v sps) bool { return v.stVal }); !same(v.t) || !v.q.IsGood() {
+		t.Errorf("GOOSE: the first state with stVal true has t %v q %v, want t %v, good", v.t, v.q, at)
+	}
+	if v := reported("with stVal true", func(v sps) bool { return v.stVal }); !same(v.t) || !v.q.IsGood() {
+		t.Errorf("report: the first with stVal true has t %v q %v, want t %v, good", v.t, v.q, at)
+	}
+	// the quality alone
+	s.SetValues([]northbound.Value{{ID: "sps", V: true, Q: drv.QualityNotConnected, T: at.UnixMilli()}})
+	invalid := func(v sps) bool { return v.stVal && v.q.Validity() == iec.ValidityInvalid }
+	published("with q invalid", invalid)
+	reported("with q invalid", invalid)
 }

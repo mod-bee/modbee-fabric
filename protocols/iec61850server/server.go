@@ -350,19 +350,40 @@ func (s *Server) setBinding(ctx context.Context, r *running, b *binding, v north
 		return
 	}
 	val, err := encode(b.value.bType, v.V)
-	if err != nil {
-		if v.V != nil {
-			s.fail("%s: %v", b.Path, err)
-		}
-	} else {
-		r.srv.SetValue(ctx, b.value.key, val)
+	if err != nil && v.V != nil {
+		s.fail("%s: %v", b.Path, err)
 	}
-	if b.q != nil {
-		r.srv.SetValue(ctx, b.q.key, iec.EncodeQuality(quality(v.Q, stale)))
-	}
+	// The value, its quality and its time stamp change together: t and q go into the store first, without telling the
+	// report and GOOSE engines (each SetValue tells them on its own), so the report or GOOSE message the change makes
+	// carries all three. t has no trigger option (IEC 61850-7-3); the value and q are told, the one that changed first:
+	// the engines keep each data set member's last state, so a whole data object told of its value first would take a
+	// new q as already reported.
+	store := r.srv.ValueStore()
 	if b.t != nil {
-		r.srv.SetValue(ctx, b.t.key, stamp(v.T))
+		store.Set(b.t.key, stamp(v.T))
 	}
+	var q *mms.Value
+	if b.q != nil {
+		q = iec.EncodeQuality(quality(v.Q, stale))
+		store.Set(b.q.key, q)
+	}
+	if err != nil {
+		if q != nil {
+			r.srv.SetValue(ctx, b.q.key, q)
+		}
+		return
+	}
+	if old := store.Get(b.value.key); old == nil || !old.Equal(val) {
+		r.srv.SetValue(ctx, b.value.key, val)
+		if q != nil {
+			r.srv.SetValue(ctx, b.q.key, q) // a member that is q alone
+		}
+		return
+	}
+	if q != nil {
+		r.srv.SetValue(ctx, b.q.key, q) // a change of the quality alone
+	}
+	r.srv.SetValue(ctx, b.value.key, val) // an update of the same value (data-update)
 }
 
 // client is how a write or a control is named in the gateway's audit: the client's address.
