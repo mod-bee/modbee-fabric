@@ -14,6 +14,7 @@ import (
 	"github.com/gosnmp/gosnmp"
 
 	"github.com/mod-bee/modbee-fabric/plc"
+	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
 // snmpAgent is a stand-in SNMPv2c agent on 127.0.0.1: GET answers sysUpTime and sysName.
@@ -101,4 +102,39 @@ func TestSNMPClientTrapsIntoTheProgram(t *testing.T) {
 		i, _ := env.written(3)
 		return n == uint64(1) && i == int64(5)
 	})
+}
+
+// batchEnv records how the role writes: each WriteAll as one batch.
+type batchEnv struct {
+	clientEnv
+	batches [][]plc.Value
+}
+
+func (e *batchEnv) WriteAll(vals []plc.Value) error {
+	e.mu.Lock()
+	e.batches = append(e.batches, vals)
+	e.mu.Unlock()
+	for _, v := range vals {
+		_ = e.clientEnv.Write(v.Var, v.Value)
+	}
+	return nil
+}
+
+// A report of the driver goes into the program as one batch (plc.WriteAll): a trap's count with its variable binding.
+func TestAReportIsOneBatch(t *testing.T) {
+	env := &batchEnv{clientEnv: clientEnv{knxEnv{t: t, values: map[int]any{}, wrote: map[int]any{}}}}
+	c := newClient(env, "snmp")
+	t.Cleanup(c.Close)
+	d := &device{id: "d", name: "Agent"}
+	for i, v := range []plc.Var{{V: 2, Name: "LinkDowns", Type: plc.UDINT}, {V: 3, Name: "IfIndex", Type: plc.DINT}} {
+		p := &point{id: uint32(i + 1), v: v, access: "read", item: &pb.Item{ItemId: uint32(i + 1)}}
+		d.points = append(d.points, p)
+		c.byItem[p.id], c.devOf[p.id] = p, d
+	}
+	c.values([]*pb.Value{{ItemId: 1, Quality: goodQuality, V: &pb.Value_U{U: 1}}, {ItemId: 2, Quality: goodQuality, V: &pb.Value_I{I: 5}}})
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	if len(env.batches) != 1 || len(env.batches[0]) != 2 {
+		t.Fatalf("batches %v", env.batches)
+	}
 }

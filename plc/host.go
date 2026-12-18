@@ -5,6 +5,7 @@ package plc
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -473,25 +474,34 @@ func (h *Host) took(payload []byte) {
 
 // write queues a value for the program; the writer sends what is queued at once.
 func (h *Host) write(v int, value any) error {
+	return h.writeAll([]Value{{Var: v, Value: value}})
+}
+
+// writeAll queues values for the program together: the writer takes them in one Writes frame. A value that does not
+// fit its variable is left out (the first such error is returned).
+func (h *Host) writeAll(vals []Value) error {
+	var first error
 	h.mu.Lock()
-	x, ok := h.vars[v]
-	if !ok {
-		h.mu.Unlock()
-		return fmt.Errorf("no variable %d in this configuration", v)
+	for _, x := range vals {
+		v, ok := h.vars[x.Var]
+		if !ok {
+			first = cmp.Or(first, fmt.Errorf("no variable %d in this configuration", x.Var))
+			continue
+		}
+		b, err := Encode(v.Type, v.Length, x.Value)
+		if err != nil {
+			first = cmp.Or(first, fmt.Errorf("%s: %w", v.Name, err))
+			continue
+		}
+		h.written[x.Var] = b
+		h.pending = append(h.pending, Raw{V: x.Var, Data: b})
 	}
-	b, err := Encode(x.Type, x.Length, value)
-	if err != nil {
-		h.mu.Unlock()
-		return fmt.Errorf("%s: %w", x.Name, err)
-	}
-	h.written[v] = b
-	h.pending = append(h.pending, Raw{V: v, Data: b})
 	h.mu.Unlock()
 	select {
 	case h.kick <- struct{}{}:
 	default:
 	}
-	return nil
+	return first
 }
 
 func (h *Host) writer(ctx context.Context) {
@@ -613,6 +623,7 @@ func (e *env) who() (node, name string) {
 }
 
 func (e *env) Write(v int, value any) error { return e.h.write(v, value) }
+func (e *env) WriteAll(vals []Value) error  { return e.h.writeAll(vals) }
 func (e *env) State(node string, s NodeState) {
 	if node == "" {
 		node, _ = e.who()

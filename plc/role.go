@@ -89,6 +89,28 @@ type Env interface {
 	File(name string, data []byte) error
 }
 
+// BatchEnv is an Env that takes several values as one (the host's; a test's may not): they go to the runtime in one
+// Writes frame, so they reach the program before the same run of their task, never split over two (a trap's count and
+// its variable bindings, one frame's inputs).
+type BatchEnv interface {
+	WriteAll(vals []Value) error
+}
+
+// WriteAll writes vals through env as one when it takes them so (BatchEnv), else one by one; it returns the first
+// error and writes the rest.
+func WriteAll(env Env, vals []Value) error {
+	if b, ok := env.(BatchEnv); ok {
+		return b.WriteAll(vals)
+	}
+	var first error
+	for _, v := range vals {
+		if err := env.Write(v.Var, v.Value); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
 // StateEnv is an Env that takes the states of the nodes' IEC objects (the host's; a test's may not).
 type StateEnv interface {
 	// State is the state of the role's node (node "") or of one of its devices (its id).

@@ -307,3 +307,25 @@ func waitFor(t *testing.T, ok func() bool) {
 	}
 	t.Fatal("timed out")
 }
+
+// Values written together go to the runtime together: one Writes frame, never split over two (a trap's count and its
+// variable bindings reach the program before the same run of their task).
+func TestWriteAllIsOneFrame(t *testing.T) {
+	h := NewHost(nil, "test", "")
+	h.vars[1] = Var{V: 1, Name: "Count", Type: UDINT}
+	h.vars[2] = Var{V: 2, Name: "Index", Type: DINT}
+	h.vars[3] = Var{V: 3, Name: "Text", Type: STR, Length: 8}
+	if err := h.writeAll([]Value{{Var: 1, Value: uint64(2)}, {Var: 9, Value: int64(1)}, {Var: 2, Value: int64(5)}, {Var: 3, Value: "hot"}}); err == nil {
+		t.Fatal("a variable the configuration does not have is refused")
+	}
+	select {
+	case <-h.kick:
+	default:
+		t.Fatal("the writer was not told")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.pending) != 3 || h.pending[0].V != 1 || h.pending[1].V != 2 || h.pending[2].V != 3 {
+		t.Fatalf("pending %v", h.pending)
+	}
+}

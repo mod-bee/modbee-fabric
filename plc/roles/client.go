@@ -444,13 +444,10 @@ func (c *client) receive(host *localHost, s *stream[pb.SubscriptionCtl, pb.Value
 	}
 }
 
-// values puts what the driver read into the program.
+// values puts what the driver read into the program, a report's values together (plc.WriteAll: a trap's count and its
+// variable bindings, a frame's inputs, before the same run of their task).
 func (c *client) values(vals []*pb.Value) {
-	type w struct {
-		v   int
-		val any
-	}
-	var out []w
+	var out []plc.Value
 	var notes []string
 	c.mu.Lock()
 	for _, v := range vals {
@@ -472,16 +469,14 @@ func (c *client) values(vals []*pb.Value) {
 		}
 		p.values++
 		p.last, p.has = fromPB(v), true
-		out = append(out, w{p.v.V, p.last})
+		out = append(out, plc.Value{Var: p.v.V, Value: p.last})
 	}
 	c.mu.Unlock()
 	for _, n := range notes {
 		c.env.Logf("%s", n)
 	}
-	for _, x := range out {
-		if err := c.env.Write(x.v, x.val); err != nil {
-			c.env.Logf("%v", err)
-		}
+	if err := plc.WriteAll(c.env, out); err != nil {
+		c.env.Logf("%v", err)
 	}
 }
 
@@ -645,21 +640,15 @@ func (c *client) Reset() {
 // restore puts a device's inputs into the program again: the newest value of each point
 // that only reads (both: and of each that reads and writes).
 func (c *client) restore(d *device, both bool) {
-	type w struct {
-		v   int
-		val any
-	}
-	var out []w
+	var out []plc.Value
 	c.mu.Lock()
 	for _, p := range d.points {
 		if (p.access == "read" || both && p.access == "readwrite") && p.has {
-			out = append(out, w{p.v.V, p.last})
+			out = append(out, plc.Value{Var: p.v.V, Value: p.last})
 		}
 	}
 	c.mu.Unlock()
-	for _, x := range out {
-		_ = c.env.Write(x.v, x.val)
-	}
+	_ = plc.WriteAll(c.env, out)
 }
 
 // resend queues the program's values of a device's write points again (the connection came back), and of its
