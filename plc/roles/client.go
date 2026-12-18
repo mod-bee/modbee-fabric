@@ -19,8 +19,9 @@ import (
 )
 
 // The client roles: the PLC reads and writes other devices (an OPC UA server, a Logix PLC, PROFINET IO devices, BACnet
-// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs, KNX group addresses) and reads
-// the GOOSE messages and Sampled Values streams of IEC 61850 devices, through the gateway's drivers. One role per protocol
+// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs, KNX group addresses, SNMP
+// agents and their traps) and reads the GOOSE messages and Sampled Values streams of IEC 61850 devices, through the
+// gateway's drivers. One role per protocol
 // node; each device under it is one connection, its points rows of the list "points": a program variable, the device's
 // address in the driver's own grammar, read, write or both, and how often it is read. Values read go into the program
 // before the next run of the node's task; a variable a write row names goes to the device when the program changes it
@@ -40,6 +41,7 @@ func init() {
 		"iec61850-goose-subscriber": "iec-61850-goose",
 		"iec61850-sv-subscriber":    "iec-61850-sv",
 		"knx-client":                "knx",
+		"snmp-client":               "snmp",
 	} {
 		plc.Register(id, func(env plc.Env) plc.Role { return newClient(env, typ) })
 	}

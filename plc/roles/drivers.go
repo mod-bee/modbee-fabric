@@ -19,6 +19,7 @@ import (
 	opcuadrv "github.com/mod-bee/modbee-fabric/protocols/opcua"
 	"github.com/mod-bee/modbee-fabric/protocols/profinet"
 	"github.com/mod-bee/modbee-fabric/protocols/s7"
+	"github.com/mod-bee/modbee-fabric/protocols/snmp"
 	"github.com/mod-bee/modbee-fabric/sdk/driver"
 )
 
@@ -45,6 +46,7 @@ func builtIn(dir string) []driver.Protocol {
 		opcuadrv.New(pki), opcuadrv.NewPubSub(pki),
 		logix.New(), profinet.New(), bacnet.New(), canopen.New(), s7.New(), dnp3.New(), iec104.New(),
 		iec101.New(), iec103.New(), iec61850.New(), iec61850.NewGOOSE(), iec61850.NewSV(), knx.New(),
+		snmp.New(),
 	}
 }
 
