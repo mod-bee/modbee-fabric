@@ -41,9 +41,17 @@ type fakeWriter struct {
 	mu     sync.Mutex
 	writes []write
 	refuse map[string]bool
+	// slow, when set, is how long core takes to take a value.
+	slow func(tag string, v any) time.Duration
 }
 
 func (f *fakeWriter) Write(_ context.Context, tag string, v any, who string) error {
+	f.mu.Lock()
+	slow := f.slow
+	f.mu.Unlock()
+	if slow != nil {
+		time.Sleep(slow(tag, v))
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes = append(f.writes, write{tag, v, who})

@@ -84,6 +84,13 @@ type Server struct {
 	links   map[string]*isotp.Conn
 	lastIn  map[*row]any
 
+	// The received values waiting to be written through core, one per row (its newest) in the order they came, and
+	// whether a writer is writing them: one at a time, so core never gets a row's older value after its newer.
+	qmu     sync.Mutex
+	queue   []taken
+	queued  map[*row]int
+	writing bool
+
 	open   func(context.Context, canlink.Link, string) (canbus.Transport, error)
 	up     func(canlink.Link) error
 	manage func(canlink.Link, string, can.Managed) error
@@ -474,7 +481,15 @@ func (s *Server) messages(ctx context.Context, name string, conn *isotp.Conn) {
 	}
 }
 
-// take writes each received row's value that changed through core, in the map's order.
+// taken is a received row's value, from the frame or message of name.
+type taken struct {
+	r    *row
+	v    any
+	name string
+}
+
+// take writes each received row's value that changed through core, in the map's order, after the values received
+// before it.
 func (s *Server) take(name string, data []byte, match func(*row) bool) {
 	s.mu.Lock()
 	var rows []*row
@@ -486,11 +501,7 @@ func (s *Server) take(name string, data []byte, match func(*row) bool) {
 		}
 	}
 	s.mu.Unlock()
-	type change struct {
-		r *row
-		v any
-	}
-	var changes []change
+	var changes []taken
 	for _, r := range rows {
 		s.received.Add(1)
 		v, err := r.srv.Take(data)
@@ -507,26 +518,57 @@ func (s *Server) take(name string, data []byte, match func(*row) bool) {
 		s.mu.Unlock()
 		if changed {
 			s.st.Request("bus")
-			changes = append(changes, change{r, v})
+			changes = append(changes, taken{r, v, name})
 		}
 	}
 	if len(changes) == 0 {
 		return
 	}
-	go func() {
-		for _, c := range changes {
+	s.qmu.Lock()
+	if s.queued == nil {
+		s.queued = map[*row]int{}
+	}
+	for _, c := range changes {
+		if i, ok := s.queued[c.r]; ok {
+			s.queue[i] = c // not written yet: its newest value goes in its place
+			continue
+		}
+		s.queued[c.r] = len(s.queue)
+		s.queue = append(s.queue, c)
+	}
+	start := !s.writing
+	s.writing = true
+	s.qmu.Unlock()
+	if start {
+		go s.write()
+	}
+}
+
+// write writes the queued values through core in their order until none waits.
+func (s *Server) write() {
+	for {
+		s.qmu.Lock()
+		batch := s.queue
+		s.queue, s.queued = nil, nil
+		if len(batch) == 0 {
+			s.writing = false
+			s.qmu.Unlock()
+			return
+		}
+		s.qmu.Unlock()
+		for _, c := range batch {
 			ctx, cancel := context.WithTimeout(context.Background(), writeBudget)
-			err := s.w.Write(ctx, c.r.pt.TagID, c.v, name)
+			err := s.w.Write(ctx, c.r.pt.TagID, c.v, c.name)
 			cancel()
 			if err != nil {
 				s.st.Exception()
-				s.Fail("%s: the write from %s was refused: %v", c.r.pt.Path, name, err)
+				s.Fail("%s: the write from %s was refused: %v", c.r.pt.Path, c.name, err)
 				s.mu.Lock()
 				delete(s.lastIn, c.r) // taken again with the next frame
 				s.mu.Unlock()
 			}
 		}
-	}()
+	}
 }
 
 // toWire is a tag's value as its row's wire type takes it: a text tag's text as the bytes of a bytes row.
