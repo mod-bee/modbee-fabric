@@ -39,9 +39,6 @@ type Port struct {
 	Close  func()
 }
 
-// outputEvery: how often the outputs are taken at most apart (a controller's shorter update time: that).
-const outputEvery = 10 * time.Millisecond
-
 // Server is the gateway's PROFINET IO device.
 type Server struct {
 	core    Writer
@@ -50,6 +47,7 @@ type Server struct {
 	version string
 	logf    func(string, ...any)
 	stats   *northbound.Stats
+	outputs chan struct{} // a controller's frame brought other outputs (device.Config.OnOutput)
 
 	mu       sync.Mutex
 	cfg      Config
@@ -63,7 +61,7 @@ type Server struct {
 
 func New(core Writer, port Port, gsdmlPath, version string, logf func(string, ...any)) *Server {
 	return &Server{core: core, port: port, gsdml: gsdmlPath, version: version, logf: logf, stats: northbound.NewStats(),
-		values: map[string]northbound.Value{}, sent: map[[2]uint16][]byte{}}
+		values: map[string]northbound.Value{}, sent: map[[2]uint16][]byte{}, outputs: make(chan struct{}, 1)}
 }
 
 func (s *Server) Version() int {
@@ -104,6 +102,8 @@ func (s *Server) SetConfig(c Config) error {
 			return errors.New("the device's address is set by its operating system, not by DCP")
 		},
 		Handler: &handler{s: s},
+		// go-profinet calls it when a controller's frame brings other outputs: Run takes them at once
+		OnOutput: s.outputsChanged,
 	})
 	if err != nil {
 		return fmt.Errorf("the PROFINET device: %w", err)
@@ -291,13 +291,9 @@ func (s *Server) takeOutputs(ctx context.Context) {
 	}
 }
 
-// Run takes the outputs until ctx ends, then closes the device: every update time of the fastest controller
-// exchanging data (go-profinet keeps the newest frame and says nothing when one arrives), at most outputEvery apart.
-// An output so reaches core at most one update time after its frame.
+// Run takes the outputs until ctx ends, then closes the device: each time a controller's frame brings other outputs
+// (go-profinet's OnOutput, called after Output returns them), at once; nothing is read while nothing changes.
 func (s *Server) Run(ctx context.Context) {
-	period := outputEvery
-	t := time.NewTicker(period)
-	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -308,30 +304,19 @@ func (s *Server) Run(ctx context.Context) {
 			}
 			s.mu.Unlock()
 			return
-		case <-t.C:
+		case <-s.outputs:
 			s.takeOutputs(ctx)
-			if p := s.outputPeriod(); p != period {
-				period = p
-				t.Reset(p)
-			}
 		}
 	}
 }
 
-// outputPeriod is how often the outputs are taken: the shortest update time of the controllers exchanging data, at
-// most outputEvery.
-func (s *Server) outputPeriod() time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p := outputEvery
-	if s.dev != nil {
-		for _, a := range s.dev.ARs() {
-			if c := time.Duration(a.CycleNanos); a.State == device.ARStateData && c > 0 && c < p {
-				p = c
-			}
-		}
+// outputsChanged wakes Run. It never waits: go-profinet calls it on the delivery goroutine of a controller's frames;
+// a wake not yet taken covers the frames after it (takeOutputs reads the newest outputs).
+func (s *Server) outputsChanged() {
+	select {
+	case s.outputs <- struct{}{}:
+	default:
 	}
-	return p
 }
 
 func (s *Server) fail(format string, a ...any) {

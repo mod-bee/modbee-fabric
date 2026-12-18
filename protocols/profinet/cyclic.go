@@ -5,9 +5,6 @@ package profinet
 
 import (
 	"context"
-	"time"
-
-	"github.com/otfabric/go-profinet/rt"
 
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
@@ -25,15 +22,31 @@ func (a address) cyclic() bool {
 // Cyclic: each report goes on at once (drv.Cyclic), so that a cycle's inputs reach the core with the cycle.
 func (c *conn) Cyclic() bool { return true }
 
-// cycle is the connection's update time: the send clock (1 ms) times the reduction ratio.
-func (c *conn) cycle() time.Duration {
-	return time.Duration(rt.CycleNanos(sendClock1ms, c.cfg.reductionRatio()))
+// changes returns a channel that is closed at the next change of the cyclic IO data: a frame of the device that
+// brought other inputs or IOCS (controller.DeviceConfig.OnInput), new output data of ours (send), a state change.
+func (c *conn) changes() <-chan struct{} {
+	c.evMu.Lock()
+	defer c.evMu.Unlock()
+	if c.next == nil {
+		c.next = make(chan struct{})
+	}
+	return c.next
 }
 
-// follow reports the points of the cyclic IO data with the cycle that changes them, whatever the period asked.
-// go-profinet keeps the newest frame of each direction and says nothing when one arrives: every update time the data of
-// each submodule the points name is taken (one copy each), and the points of a submodule whose data or status changed
-// since are read and reported. An input is so reported at most one update time after its frame arrived.
+// changed wakes every follow waiting for a change. It never waits: it is called on go-profinet's delivery
+// goroutine of the input frames, on its notification goroutine, and with c.mu held.
+func (c *conn) changed() {
+	c.evMu.Lock()
+	if c.next != nil {
+		close(c.next)
+		c.next = nil
+	}
+	c.evMu.Unlock()
+}
+
+// follow reports the points of the cyclic IO data when a frame changes them, whatever the period asked: go-profinet
+// calls OnInput when an input frame brings other data, after Input and ConsumerStatus return it; the points of each
+// submodule whose data or status changed since are read and reported at once. Nothing is read while nothing changes.
 func (c *conn) follow(ctx context.Context, items []*pb.Item, report func([]*pb.Value)) {
 	type sub struct {
 		at      slotSub
@@ -61,10 +74,10 @@ func (c *conn) follow(ctx context.Context, items []*pb.Item, report func([]*pb.V
 			s.out = true
 		}
 	}
-	tick := time.NewTicker(c.cycle())
-	defer tick.Stop()
 	first, was := true, false
 	for {
+		// taken before the data is looked at: a change while it is looked at wakes the next round
+		next := c.changes()
 		running := c.running()
 		var changed []*pb.Item
 		for _, s := range subs {
@@ -81,7 +94,7 @@ func (c *conn) follow(ctx context.Context, items []*pb.Item, report func([]*pb.V
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-next:
 		}
 	}
 }

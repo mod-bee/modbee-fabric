@@ -168,8 +168,8 @@ func (g *dialGate) sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // scanPhase is when a scan class's second read comes after its first: a random part of its period, so the
-// connections of a host do not read in step.
-func scanPhase(period time.Duration) time.Duration {
+// connections of a host do not read in step (a variable: a test fixes it).
+var scanPhase = func(period time.Duration) time.Duration {
 	if period <= 0 {
 		return 0
 	}

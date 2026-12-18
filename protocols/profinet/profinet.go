@@ -82,7 +82,7 @@ func (p *Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error
 		StationName: c.StationName, Model: l.model, IP: suite, AssignIP: !suite.IsZero() && c.assignIP(), PermanentIP: c.Permanent,
 		SendClockFactor: sendClock1ms, ReductionRatio: c.reductionRatio(), WatchdogFactor: c.watchdog(), DataHoldFactor: c.dataHold(),
 		Advanced: c.Startup == "advanced", RTClass: rtClass, RejectDCPSet: c.RejectDCPSet, RPCTimeout: c.timeout(), Parameters: l.params,
-		OnAlarm: cn.alarm, OnState: cn.state,
+		OnAlarm: cn.alarm, OnState: cn.state, OnInput: cn.changed,
 	})
 	if err != nil {
 		cn.release()
@@ -128,6 +128,9 @@ type conn struct {
 	failed    chan error
 	failOnce  sync.Once
 	closeOnce sync.Once
+
+	evMu sync.Mutex
+	next chan struct{} // closed at the next change of the cyclic IO data (cyclic.go)
 }
 
 // name gives the device at the connection's MAC address its station name (a permanent or temporary DCP Set), unless
@@ -153,6 +156,7 @@ func (c *conn) name(ctx context.Context) error {
 // state: once the device has run, leaving Running is a failed connection (the host closes it and dials again, its
 // points not connected meanwhile).
 func (c *conn) state(from, to controller.State, err error) {
+	c.changed()
 	c.mu.Lock()
 	up := c.up
 	c.mu.Unlock()
