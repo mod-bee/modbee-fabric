@@ -15,9 +15,10 @@ import (
 
 // stateful reports its node's state when told (its settings: "fail" makes Apply fail).
 type stateful struct {
-	env  Env
-	mu   sync.Mutex
-	fail bool
+	env    Env
+	mu     sync.Mutex
+	fail   bool
+	closed bool
 }
 
 func (s *stateful) Apply(_ context.Context, n *Node) error {
@@ -32,7 +33,7 @@ func (s *stateful) Apply(_ context.Context, n *Node) error {
 }
 func (s *stateful) Changed([]Value) {}
 func (s *stateful) Status() any     { return nil }
-func (s *stateful) Close()          {}
+func (s *stateful) Close()          { s.mu.Lock(); s.closed = true; s.mu.Unlock() }
 
 var (
 	statefulMu sync.Mutex
@@ -59,7 +60,9 @@ const objectConfig = `{"nodes":[
    "sLastError":{"v":13,"name":"PLC1.Net.PN.sLastError","type":"STRING","length":80,"addr":104},
    "udiErrors":{"v":14,"name":"PLC1.Net.PN.udiErrors","type":"UDINT","addr":188},
    "xConnected":{"v":15,"name":"PLC1.Net.PN.xConnected","type":"BOOL","addr":192},
-   "xRun":{"v":16,"name":"PLC1.Net.PN.xRun","type":"BOOL","addr":193}}}
+   "xRun":{"v":16,"name":"PLC1.Net.PN.xRun","type":"BOOL","addr":193},
+   "xEnable":{"v":17,"name":"PLC1.Net.PN.xEnable","type":"BOOL","addr":194},
+   "xConfirmError":{"v":18,"name":"PLC1.Net.PN.xConfirmError","type":"BOOL","addr":195}}}
 ]}`
 
 // objectWrites gathers the host's writes for a while, the newest value of each variable.
@@ -173,5 +176,89 @@ func TestNodeObjects(t *testing.T) {
 	got = objectWrites(t, rt, 200*time.Millisecond)
 	if str, _ := got[13].(string); len(str) != 80 {
 		t.Fatalf("sLastError %d bytes", len(str))
+	}
+}
+
+// The program stops a node (xEnable FALSE: its role closed, DISABLED), starts it again (TRUE), and has a node with an
+// error start again (a rising edge of xConfirmError).
+func TestNodeObjectInputs(t *testing.T) {
+	a, b := net.Pipe()
+	h := NewHost(a, "test", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = h.Run(ctx) }()
+	rt := &runtimeSide{t: t, c: b, frames: make(chan frame, 256)}
+	go func() {
+		defer close(rt.frames)
+		for {
+			k, p, err := ReadFrame(b)
+			if err != nil {
+				return
+			}
+			rt.frames <- frame{k, p}
+		}
+	}()
+	defer b.Close()
+	rt.next(KindHello)
+	newest := func() (*stateful, int) {
+		statefulMu.Lock()
+		defer statefulMu.Unlock()
+		return statefuls[len(statefuls)-1], len(statefuls)
+	}
+	set := func(v int, on bool) {
+		d, _ := Encode(BOOL, 0, on)
+		rt.send(KindValues, EncodeValues([]Raw{{V: v, Data: d}}))
+	}
+	rt.send(KindConfig, []byte(fmt.Sprintf(objectConfig, "")))
+	if got := objectWrites(t, rt, 200*time.Millisecond); got[12] != int64(StateRunning) {
+		t.Fatalf("started: %v", got)
+	}
+	first, made := newest()
+	set(17, true) // the program's copy: enabled, as declared
+	set(18, false)
+
+	set(17, false)
+	got := objectWrites(t, rt, 200*time.Millisecond)
+	if got[12] != int64(StateDisabled) || got[10] != false {
+		t.Fatalf("disabled: %v", got)
+	}
+	first.mu.Lock()
+	closed := first.closed
+	first.mu.Unlock()
+	if !closed {
+		t.Fatal("the role of a disabled node was not closed")
+	}
+	// the same configuration again while disabled: it stays stopped
+	rt.send(KindConfig, []byte(fmt.Sprintf(objectConfig, "")))
+	if _, n := newest(); n != made {
+		t.Fatalf("a disabled node was started by a configuration (%d roles)", n)
+	}
+
+	set(17, true)
+	got = objectWrites(t, rt, 200*time.Millisecond)
+	second, n := newest()
+	if n != made+1 || got[12] != int64(StateRunning) || got[10] != true {
+		t.Fatalf("enabled again: %d roles, %v", n, got)
+	}
+
+	// an error the role reports; the program confirms it: the role is made again, and the error goes when it reports
+	ReportState(second.env, "", NodeState{State: StateRunning, Error: "lost", Connected: Bool(false)})
+	objectWrites(t, rt, 100*time.Millisecond)
+	set(18, true)
+	time.Sleep(100 * time.Millisecond)
+	third, n := newest()
+	if n != made+2 || third == second {
+		t.Fatalf("confirmed: %d roles", n)
+	}
+	got = objectWrites(t, rt, 200*time.Millisecond)
+	if _, again := got[12]; got[11] != false || again { // RUNNING still: only the error goes
+		t.Fatalf("after the confirmation: %v", got)
+	}
+	// no error now: another rising edge does nothing
+	set(18, false)
+	set(18, true)
+	time.Sleep(100 * time.Millisecond)
+	if _, n := newest(); n != made+2 {
+		t.Fatalf("a confirmation without an error restarted the node (%d roles)", n)
 	}
 }

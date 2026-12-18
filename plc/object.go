@@ -108,6 +108,23 @@ func (o *objects) report(node string, s NodeState, byRole bool) {
 	o.write(ob)
 }
 
+// newRole: the node has a new role, which may not report its state.
+func (o *objects) newRole(node string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if ob := o.nodes[node]; ob != nil {
+		ob.byRole = false
+	}
+}
+
+// failed is whether the node has an error now.
+func (o *objects) failed(node string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	ob := o.nodes[node]
+	return ob != nil && ob.state.Error != ""
+}
+
 // byRole is whether the node's role reports its state itself.
 func (o *objects) byRole(node string) bool {
 	o.mu.Lock()
@@ -205,4 +222,14 @@ func upper(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// member is the variable of a member of the node's object (its name in upper case), nil when it has none.
+func (n *Node) member(name string) *Var {
+	for k, v := range n.Object {
+		if upper(k) == name {
+			return v
+		}
+	}
+	return nil
 }

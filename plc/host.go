@@ -40,16 +40,18 @@ type Host struct {
 
 	nodes map[string]*running // by node id: the host's goroutine only
 	objs  *objects
+	ctx   context.Context // Run's
 }
 
 type running struct {
-	node *Node
-	env  *env
-	role Role
-	vars map[int]bool
-	err  string
-	ctx  context.Context
-	stop context.CancelFunc
+	node     *Node
+	env      *env
+	role     Role
+	vars     map[int]bool
+	err      string
+	disabled bool // the program stopped it (its object's xEnable FALSE)
+	ctx      context.Context
+	stop     context.CancelFunc
 }
 
 // NewHost makes a host on the runtime's connection.
@@ -71,6 +73,7 @@ type event struct {
 func (h *Host) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	h.ctx = ctx
 	hello, _ := json.Marshal(map[string]any{"version": h.Version, "protocols": Protocols()})
 	if err := h.send(KindHello, hello); err != nil {
 		return err
@@ -219,37 +222,99 @@ func (h *Host) configure(ctx context.Context, payload []byte) {
 			continue
 		}
 		if r == nil {
-			f, ok := factory(n.Type)
-			if !ok {
-				h.nodes[n.ID] = &running{node: n, err: fmt.Sprintf("this fabric program has no protocol %q", n.Type)}
-				h.Logf("%s: no protocol %q in this program", n.Name, n.Type)
-				h.objs.report(n.ID, NodeState{State: StateError, Error: h.nodes[n.ID].err}, false)
-				continue
-			}
-			rctx, stop := context.WithCancel(ctx)
-			r = &running{ctx: rctx, stop: stop}
-			r.env = &env{h: h}
-			r.role = f(r.env)
+			r = &running{}
 			h.nodes[n.ID] = r
 		}
 		r.node = n
-		if r.env != nil {
-			r.env.set(n.ID, n.Name)
-		}
 		r.vars = map[int]bool{}
 		for _, v := range n.Vars() {
 			r.vars[v] = true
 		}
-		r.err = ""
-		if r.role == nil {
+		// a node the program stopped (its object's xEnable FALSE) stays stopped
+		if on, known := h.input(n, "XENABLE"); known && on == false {
+			h.disable(r)
 			continue
 		}
-		if err := r.role.Apply(r.ctx, n); err != nil {
-			r.err = err.Error()
-			h.Logf("%s: %v", n.Name, err)
+		h.start(ctx, r)
+	}
+}
+
+// start makes the node's role, if it has none, and gives it its configuration. Host goroutine.
+func (h *Host) start(ctx context.Context, r *running) {
+	n := r.node
+	r.err, r.disabled = "", false
+	if r.role == nil {
+		f, ok := factory(n.Type)
+		if !ok {
+			r.err = fmt.Sprintf("this fabric program has no protocol %q", n.Type)
+			h.Logf("%s: no protocol %q in this program", n.Name, n.Type)
 			h.objs.report(n.ID, NodeState{State: StateError, Error: r.err}, false)
-		} else if !h.objs.byRole(n.ID) {
-			h.objs.report(n.ID, NodeState{State: StateRunning}, false)
+			return
+		}
+		rctx, stop := context.WithCancel(ctx)
+		r.ctx, r.stop = rctx, stop
+		r.env = &env{h: h}
+		h.objs.newRole(n.ID)
+		r.role = f(r.env)
+	}
+	r.env.set(n.ID, n.Name)
+	if err := r.role.Apply(r.ctx, n); err != nil {
+		r.err = err.Error()
+		h.Logf("%s: %v", n.Name, err)
+		h.objs.report(n.ID, NodeState{State: StateError, Error: r.err}, false)
+	} else if !h.objs.byRole(n.ID) {
+		h.objs.report(n.ID, NodeState{State: StateRunning}, false)
+	}
+}
+
+// disable stops the node's role (its connections closed, its ports free) while its object's xEnable is FALSE.
+func (h *Host) disable(r *running) {
+	h.close(r)
+	r.role, r.stop, r.env = nil, nil, nil
+	r.disabled, r.err = true, "stopped by the program (xEnable FALSE)"
+	h.objs.report(r.node.ID, NodeState{State: StateDisabled}, false)
+}
+
+// input is a BOOL input of the node's object (XENABLE, XCONFIRMERROR) as the program last had it.
+func (h *Host) input(n *Node, member string) (value any, known bool) {
+	v := n.member(member)
+	if v == nil {
+		return nil, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	value, known = h.values[v.V]
+	return value, known
+}
+
+// objectInputs: the program set a node's xEnable (FALSE stops the node, TRUE starts it again) or gave its
+// xConfirmError a rising edge (a node with an error starts again). Host goroutine.
+func (h *Host) objectInputs(changed []Value) {
+	if len(changed) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(h.nodes))
+	for id := range h.nodes {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		r := h.nodes[id]
+		en, ce := r.node.member("XENABLE"), r.node.member("XCONFIRMERROR")
+		for _, c := range changed {
+			switch {
+			case en != nil && c.Var == en.V && c.Value == false && !r.disabled:
+				h.Logf("%s: stopped by the program (xEnable FALSE)", r.node.Name)
+				h.disable(r)
+			case en != nil && c.Var == en.V && c.Value == true && r.disabled:
+				h.Logf("%s: started again by the program (xEnable TRUE)", r.node.Name)
+				h.start(h.ctx, r)
+			case ce != nil && c.Var == ce.V && c.Value == true && !r.disabled && h.objs.failed(id):
+				h.Logf("%s: started again by the program (xConfirmError)", r.node.Name)
+				h.close(r)
+				r.role, r.stop, r.env = nil, nil, nil
+				h.start(h.ctx, r)
+			}
 		}
 	}
 }
@@ -355,6 +420,7 @@ func (h *Host) took(payload []byte) {
 			r.role.Changed(mine)
 		}
 	}
+	h.objectInputs(changed)
 }
 
 // write queues a value for the program; the writer sends what is queued at once.
