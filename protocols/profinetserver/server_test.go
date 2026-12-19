@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"net/netip"
@@ -30,9 +31,10 @@ import (
 )
 
 type fakeCore struct {
-	mu     sync.Mutex
-	writes []string
-	refuse bool
+	mu       sync.Mutex
+	writes   []string
+	refuse   bool
+	failNext int // writes that fail before they succeed again (a device that does not answer)
 }
 
 func (f *fakeCore) Write(_ context.Context, tagID string, v any, client string) error {
@@ -42,10 +44,16 @@ func (f *fakeCore) Write(_ context.Context, tagID string, v any, client string) 
 	if f.refuse {
 		return errRefused
 	}
+	if f.failNext > 0 {
+		f.failNext--
+		return errNoAnswer
+	}
 	return nil
 }
 
 var errRefused = &refusal{}
+
+var errNoAnswer = errors.New("the device did not answer")
 
 type refusal struct{}
 
@@ -272,6 +280,18 @@ func TestTheOutputsAreTakenWhenAFrameChangesThem(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if again := core.got()[n:]; len(again) != 0 {
 		t.Fatalf("written again with no new output: %v", again)
+	}
+	// A write core does not take (its device does not answer) is tried again while the controller sends the same
+	// output, until core takes it; then nothing more.
+	core.mu.Lock()
+	core.failNext = 2
+	core.mu.Unlock()
+	_ = d.SetOutput(2, 2, []byte{0, 0, 0, 7}, pnio.IOxSGood)
+	sevens := func() int { return strings.Count(strings.Join(core.got(), "; "), "setpoint=7 by plc-1") }
+	eventually(t, "setpoint 7 tried until core takes it", func() bool { return sevens() == 3 })
+	time.Sleep(1500 * time.Millisecond)
+	if k := sevens(); k != 3 {
+		t.Fatalf("setpoint 7 written %d times, not 3 (two failed, one taken)", k)
 	}
 }
 

@@ -83,6 +83,9 @@ type Server struct {
 	pending map[string]pendingWrite
 	order   []string
 	kick    chan struct{}
+	// latest counts each tag's outputs as they came: a write core did not take is tried again every second while
+	// none came after it (a scanner sends the same data again and again, so nothing else would write it again)
+	latest map[string]uint64
 
 	smu     sync.Mutex
 	ioConns map[uint32]bool // the open I/O (Class 0/1) connections, by O→T connection id
@@ -184,7 +187,11 @@ func (s *Server) Held() map[string]any {
 type pendingWrite struct {
 	value  any
 	client string
+	n      uint64 // latest[tag] when it came
 }
+
+// retryEvery is how soon an output core did not take is written again.
+var retryEvery = time.Second
 
 // New is a server writing through w, keeping its TLS certificates under pki, and logging with log (nil: silent).
 func New(w Writer, pki string, log func(format string, a ...any)) *Server {
@@ -192,7 +199,7 @@ func New(w Writer, pki string, log func(format string, a ...any)) *Server {
 		log = func(string, ...any) {}
 	}
 	s := &Server{w: w, pki: pki, log: log, st: northbound.NewStats(), values: map[string]northbound.Value{}, health: map[string]bool{},
-		images: map[int][]byte{}, sent: map[string]any{}, pending: map[string]pendingWrite{}, kick: make(chan struct{}, 1),
+		images: map[int][]byte{}, sent: map[string]any{}, pending: map[string]pendingWrite{}, latest: map[string]uint64{}, kick: make(chan struct{}, 1),
 		ioConns: map[uint32]bool{}, idle: map[int]bool{}}
 	s.stale.Store(true)
 	return s
@@ -589,7 +596,8 @@ func (s *Server) consumed(inst int, data []byte, run bool) {
 		if _, queued := s.pending[p.TagID]; !queued {
 			s.order = append(s.order, p.TagID)
 		}
-		s.pending[p.TagID] = pendingWrite{value: v, client: client}
+		s.latest[p.TagID]++
+		s.pending[p.TagID] = pendingWrite{value: v, client: client, n: s.latest[p.TagID]}
 	}
 	select {
 	case s.kick <- struct{}{}:
@@ -622,9 +630,32 @@ func (s *Server) writer(ctx context.Context) {
 					err = fmt.Errorf("status 0x%02X", uint8(st))
 				}
 				s.Fail("the output of %s to %s was not written: %v", pw.client, id, err)
+				if ctx.Err() == nil {
+					s.retry(id, pw)
+				}
 			}
 		}
 	}
+}
+
+// retry queues an output core did not take again after retryEvery, unless another came for its tag meanwhile.
+func (s *Server) retry(id string, pw pendingWrite) {
+	time.AfterFunc(retryEvery, func() {
+		s.omu.Lock()
+		_, queued := s.pending[id]
+		again := !queued && s.latest[id] == pw.n
+		if again {
+			s.order = append(s.order, id)
+			s.pending[id] = pw
+		}
+		s.omu.Unlock()
+		if again {
+			select {
+			case s.kick <- struct{}{}:
+			default:
+			}
+		}
+	})
 }
 
 // checkRead answers a Logix read: refused while the tag's value is not good.

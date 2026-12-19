@@ -50,14 +50,18 @@ type Server struct {
 	stats   *northbound.Stats
 	outputs chan struct{} // a controller's frame brought other outputs (device.Config.OnOutput)
 
-	mu       sync.Mutex
-	cfg      Config
-	shape    string
-	dev      *device.Device
-	values   map[string]northbound.Value
-	sent     map[[2]uint16][]byte // the outputs last taken, by slot and subslot
-	gsdmlOut string               // the GSDML file's own name
-	failed   string
+	mu     sync.Mutex
+	cfg    Config
+	shape  string
+	dev    *device.Device
+	values map[string]northbound.Value
+	sent   map[[2]uint16][]byte // the outputs last taken, by slot and subslot
+	// unwritten are outputs core refused or did not take in time: tried again every second while the controller
+	// still sends them (its frames bring nothing new, so nothing else would take them again); a newer value replaces one
+	unwritten map[[2]uint16]bool
+	again     bool   // a try again is due
+	gsdmlOut  string // the GSDML file's own name
+	failed    string
 
 	live       atomic.Pointer[device.Device] // s.dev, for the device's own goroutines (its handler): never s.mu there
 	cmu        sync.Mutex
@@ -164,7 +168,8 @@ func (s *Server) Held() map[string]any {
 
 func New(core Writer, port Port, gsdmlPath, version string, logf func(string, ...any)) *Server {
 	return &Server{core: core, port: port, gsdml: gsdmlPath, version: version, logf: logf, stats: northbound.NewStats(),
-		values: map[string]northbound.Value{}, sent: map[[2]uint16][]byte{}, outputs: make(chan struct{}, 1)}
+		values: map[string]northbound.Value{}, sent: map[[2]uint16][]byte{}, unwritten: map[[2]uint16]bool{},
+		outputs: make(chan struct{}, 1)}
 }
 
 func (s *Server) Version() int {
@@ -215,6 +220,7 @@ func (s *Server) SetConfig(c Config) error {
 	s.dev, s.shape, s.gsdmlOut = dev, shape, name
 	s.live.Store(dev)
 	s.sent = map[[2]uint16][]byte{}
+	s.unwritten = map[[2]uint16]bool{}
 	s.applyInputs(nil)
 	return nil
 }
@@ -350,10 +356,12 @@ func (s *Server) applyInputs(only map[string]bool) {
 	}
 }
 
-// takeOutputs writes, through core, each output a controller changed (with IOPS good) since it was last taken.
+// takeOutputs writes, through core, each output a controller changed (with IOPS good) since it was last taken, and
+// each one core did not take before.
 func (s *Server) takeOutputs(ctx context.Context) {
 	type change struct {
 		p    Point
+		k    [2]uint16
 		v    any
 		from string
 	}
@@ -371,16 +379,17 @@ func (s *Server) takeOutputs(ctx context.Context) {
 			}
 			k := [2]uint16{p.Slot, p.Subslot}
 			data, iops, ok := s.dev.Output(p.Slot, p.Subslot)
-			if !ok || iops&pnio.IOxSGood == 0 || bytes.Equal(data, s.sent[k]) {
+			if !ok || iops&pnio.IOxSGood == 0 || (bytes.Equal(data, s.sent[k]) && !s.unwritten[k]) {
 				continue
 			}
+			delete(s.unwritten, k)
 			s.sent[k] = append([]byte(nil), data...)
 			v, err := decode(p.PNType, p.DataType, data)
 			if err != nil {
 				s.fail("slot %d subslot %d: %v", p.Slot, p.Subslot, err)
 				continue
 			}
-			todo = append(todo, change{p, v, from})
+			todo = append(todo, change{p, k, v, from})
 		}
 	}
 	s.mu.Unlock()
@@ -389,12 +398,27 @@ func (s *Server) takeOutputs(ctx context.Context) {
 		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err := s.core.Write(wctx, c.p.TagID, c.v, c.from)
 		cancel()
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			s.stats.Exception()
 			s.fail("%s ← %v: %v", c.p.Path, c.v, err)
+			s.mu.Lock()
+			s.unwritten[c.k] = true
+			if !s.again {
+				s.again = true
+				time.AfterFunc(retryEvery, func() {
+					s.mu.Lock()
+					s.again = false
+					s.mu.Unlock()
+					s.outputsChanged()
+				})
+			}
+			s.mu.Unlock()
 		}
 	}
 }
+
+// retryEvery is how soon an output core did not take is written again.
+var retryEvery = time.Second
 
 // Run takes the outputs until ctx ends, then closes the device: each time a controller's frame brings other outputs
 // (go-profinet's OnOutput, called after Output returns them), at once; nothing is read while nothing changes.

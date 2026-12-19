@@ -36,9 +36,10 @@ import (
 
 // fakeCore is core's write path: every write recorded, a status per tag to refuse with.
 type fakeCore struct {
-	mu     sync.Mutex
-	writes []write
-	refuse map[string]cip.GeneralStatus
+	mu       sync.Mutex
+	writes   []write
+	refuse   map[string]cip.GeneralStatus
+	failNext int // writes that fail before they succeed again (a device that does not answer)
 }
 
 type write struct {
@@ -53,6 +54,10 @@ func (f *fakeCore) Write(_ context.Context, tag string, v any, client string) (*
 	f.writes = append(f.writes, write{tag, v, client})
 	if st, ok := f.refuse[tag]; ok {
 		return nil, st, errors.New("refused")
+	}
+	if f.failNext > 0 {
+		f.failNext--
+		return nil, StatusDeviceState, errors.New("the device did not answer")
 	}
 	return &northbound.Value{ID: tag, V: v, Q: 192}, StatusOK, nil
 }
@@ -297,6 +302,22 @@ func TestClassOneIO(t *testing.T) {
 	io.SetRun(true)
 	if got := waitWrites(t, core, 1); got[0].value != int64(78) {
 		t.Fatalf("writes %+v", got)
+	}
+	// A write core does not take (its device does not answer) is tried again while the scanner sends the same output,
+	// until core takes it; then nothing more.
+	core.mu.Lock()
+	core.failNext = 2
+	core.mu.Unlock()
+	binary.LittleEndian.PutUint16(out, 79)
+	_ = io.SetOutput(out)
+	var tries []write
+	for end := time.Now().Add(5 * time.Second); len(tries) < 3 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		tries = append(tries, core.taken()...)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	tries = append(tries, core.taken()...)
+	if len(tries) != 3 || tries[0].value != int64(79) || tries[2].value != int64(79) {
+		t.Fatalf("setpoint 79: %+v, want three tries (two failed, one taken)", tries)
 	}
 }
 
