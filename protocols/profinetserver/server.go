@@ -56,8 +56,9 @@ type Server struct {
 	dev    *device.Device
 	values map[string]northbound.Value
 	sent   map[[2]uint16][]byte // the outputs last taken, by slot and subslot
-	// unwritten are outputs core refused or did not take in time: tried again every second while the controller
-	// still sends them (its frames bring nothing new, so nothing else would take them again); a newer value replaces one
+	// unwritten are outputs that did not reach core or that core could not take then (not ones it refused): tried
+	// again every second while the controller still sends them (its frames bring nothing new, so nothing else would
+	// take them again); a newer value replaces one
 	unwritten map[[2]uint16]bool
 	again     bool   // a try again is due
 	gsdmlOut  string // the GSDML file's own name
@@ -357,7 +358,7 @@ func (s *Server) applyInputs(only map[string]bool) {
 }
 
 // takeOutputs writes, through core, each output a controller changed (with IOPS good) since it was last taken, and
-// each one core did not take before.
+// each one core did not take before. One core refused is not written again until the controller changes it.
 func (s *Server) takeOutputs(ctx context.Context) {
 	type change struct {
 		p    Point
@@ -401,6 +402,9 @@ func (s *Server) takeOutputs(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			s.stats.Exception()
 			s.fail("%s ← %v: %v", c.p.Path, c.v, err)
+			if northbound.Refused(err) {
+				continue
+			}
 			s.mu.Lock()
 			s.unwritten[c.k] = true
 			if !s.again {

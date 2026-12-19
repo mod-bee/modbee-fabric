@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,6 +41,13 @@ type Error struct {
 
 func (e *Error) Error() string {
 	return fmt.Sprintf("gateway-core answered %d: %s", e.Status, e.Message)
+}
+
+// Refused is whether core refused the call (an Error below 500: the tag is read only, the value out of range, no
+// such tag): the same call is refused again. An error that did not reach core, or a 5xx, may pass later.
+func Refused(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status < 500
 }
 
 // Call sends one request to the server's internal API (path under /internal) and decodes the answer into out.

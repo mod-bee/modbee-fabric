@@ -39,7 +39,8 @@ type fakeCore struct {
 	mu       sync.Mutex
 	writes   []write
 	refuse   map[string]cip.GeneralStatus
-	failNext int // writes that fail before they succeed again (a device that does not answer)
+	failNext int   // writes that fail before they succeed again (a device that does not answer)
+	failWith error // how they fail (nil: the device did not answer)
 }
 
 type write struct {
@@ -57,6 +58,9 @@ func (f *fakeCore) Write(_ context.Context, tag string, v any, client string) (*
 	}
 	if f.failNext > 0 {
 		f.failNext--
+		if f.failWith != nil {
+			return nil, StatusDeviceState, f.failWith
+		}
 		return nil, StatusDeviceState, errors.New("the device did not answer")
 	}
 	return &northbound.Value{ID: tag, V: v, Q: 192}, StatusOK, nil
@@ -318,6 +322,35 @@ func TestClassOneIO(t *testing.T) {
 	tries = append(tries, core.taken()...)
 	if len(tries) != 3 || tries[0].value != int64(79) || tries[2].value != int64(79) {
 		t.Fatalf("setpoint 79: %+v, want three tries (two failed, one taken)", tries)
+	}
+	// A write core refuses (a 4xx: the tag is read only) is tried once and counted once while the scanner sends the
+	// same output.
+	before := s.Status().Exceptions
+	core.mu.Lock()
+	core.failNext, core.failWith = 1, &northbound.Error{Status: 400, Message: "This tag is read-only."}
+	core.mu.Unlock()
+	binary.LittleEndian.PutUint16(out, 80)
+	_ = io.SetOutput(out)
+	tries = waitWrites(t, core, 1)
+	time.Sleep(1500 * time.Millisecond)
+	tries = append(tries, core.taken()...)
+	if e := s.Status().Exceptions - before; len(tries) != 1 || tries[0].value != int64(80) || e != 1 {
+		t.Fatalf("setpoint 80 refused: %+v, %d exceptions; want one try, one exception", tries, e)
+	}
+	// One core could not take then (a 503) is tried again, as one that did not reach it.
+	core.mu.Lock()
+	core.failNext, core.failWith = 1, &northbound.Error{Status: 503, Message: "busy"}
+	core.mu.Unlock()
+	binary.LittleEndian.PutUint16(out, 81)
+	_ = io.SetOutput(out)
+	tries = nil
+	for end := time.Now().Add(5 * time.Second); len(tries) < 2 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		tries = append(tries, core.taken()...)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	tries = append(tries, core.taken()...)
+	if len(tries) != 2 || tries[0].value != int64(81) || tries[1].value != int64(81) {
+		t.Fatalf("setpoint 81: %+v, want two tries (one failed, one taken)", tries)
 	}
 }
 

@@ -34,7 +34,8 @@ type fakeCore struct {
 	mu       sync.Mutex
 	writes   []string
 	refuse   bool
-	failNext int // writes that fail before they succeed again (a device that does not answer)
+	failNext int   // writes that fail before they succeed again (a device that does not answer)
+	failWith error // how they fail (nil: errNoAnswer)
 }
 
 func (f *fakeCore) Write(_ context.Context, tagID string, v any, client string) error {
@@ -46,18 +47,18 @@ func (f *fakeCore) Write(_ context.Context, tagID string, v any, client string) 
 	}
 	if f.failNext > 0 {
 		f.failNext--
+		if f.failWith != nil {
+			return f.failWith
+		}
 		return errNoAnswer
 	}
 	return nil
 }
 
-var errRefused = &refusal{}
+// errRefused is core's refusal: the same write is refused again.
+var errRefused = &northbound.Error{Status: 400, Message: "This tag is read-only."}
 
 var errNoAnswer = errors.New("the device did not answer")
-
-type refusal struct{}
-
-func (*refusal) Error() string { return "the tag is read only" }
 
 func (f *fakeCore) got() []string {
 	f.mu.Lock()
@@ -292,6 +293,36 @@ func TestTheOutputsAreTakenWhenAFrameChangesThem(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	if k := sevens(); k != 3 {
 		t.Fatalf("setpoint 7 written %d times, not 3 (two failed, one taken)", k)
+	}
+	// A write core refuses (a 4xx: the tag is read only) is tried once and counted once while the controller sends
+	// the same output; the next value is written as usual.
+	count := func(v int) int {
+		return strings.Count(strings.Join(core.got(), "; "), fmt.Sprintf("setpoint=%d by plc-1", v))
+	}
+	before := s.Status().Exceptions
+	core.mu.Lock()
+	core.refuse = true
+	core.mu.Unlock()
+	_ = d.SetOutput(2, 2, []byte{0, 0, 0, 8}, pnio.IOxSGood)
+	eventually(t, "setpoint 8 to core", func() bool { return count(8) == 1 })
+	time.Sleep(1500 * time.Millisecond)
+	if k, e := count(8), s.Status().Exceptions-before; k != 1 || e != 1 {
+		t.Fatalf("setpoint 8 refused: written %d times, %d exceptions; want 1 and 1", k, e)
+	}
+	core.mu.Lock()
+	core.refuse = false
+	core.mu.Unlock()
+	_ = d.SetOutput(2, 2, []byte{0, 0, 0, 9}, pnio.IOxSGood)
+	eventually(t, "setpoint 9 after the refusal", func() bool { return count(9) == 1 })
+	// One core could not take then (a 503) is tried again, as one that did not reach it.
+	core.mu.Lock()
+	core.failNext, core.failWith = 1, &northbound.Error{Status: 503, Message: "busy"}
+	core.mu.Unlock()
+	_ = d.SetOutput(2, 2, []byte{0, 0, 0, 10}, pnio.IOxSGood)
+	eventually(t, "setpoint 10 tried until core takes it", func() bool { return count(10) == 2 })
+	time.Sleep(1500 * time.Millisecond)
+	if k := count(10); k != 2 {
+		t.Fatalf("setpoint 10 written %d times, not 2 (one failed, one taken)", k)
 	}
 }
 
