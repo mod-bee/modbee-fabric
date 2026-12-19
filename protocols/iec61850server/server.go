@@ -462,7 +462,10 @@ func (s *Server) controlHandler(b *binding) iec.ControlHandler {
 				s.fail("%s: a control was refused: %v", b.Path, err)
 				return &iec.ControlError{AddCause: iec.AddCauseBlockedByProcess, Wrapped: err}
 			}
-			go s.readBack(back) // the status follows the device as core read it back, after the operate's response
+			// The status takes core's read-back before the operate's response: a client that reads it right after
+			// the operate reads the new value. The library lets OnOperate set values (its callbacks run without its
+			// locks held).
+			s.readBack(back)
 			return nil
 		},
 	}

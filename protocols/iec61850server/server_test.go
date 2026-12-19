@@ -33,6 +33,7 @@ type fakeCore struct {
 	writes  []write
 	refuse  map[string]string
 	history []Sample
+	taking  func() // called in each write core takes, before it answers
 }
 
 type write struct {
@@ -48,6 +49,9 @@ func (f *fakeCore) Write(_ context.Context, tagID string, v any, client string) 
 		return northbound.Value{}, errors.New(msg)
 	}
 	f.writes = append(f.writes, write{tagID, v, client})
+	if f.taking != nil {
+		f.taking()
+	}
 	return northbound.Value{ID: tagID, V: v, Q: 192}, nil
 }
 
@@ -257,6 +261,41 @@ func TestWritesAndControlsGoThroughCoresWritePath(t *testing.T) {
 	core.refuse["c1"] = "The device is not connected."
 	if err := c.Operate(ctx, ref(t, ld+"/GGIO1.SPCSO1"), iec.OperateParams{CtlVal: mms.NewBoolean(false), CtlNum: 5}); err == nil {
 		t.Error("a control core refused was taken")
+	}
+}
+
+// An operate's status takes core's read-back before the operate's response: a client that reads stVal right after
+// the operate (libiec61850's ied-controller: select, operate, read stVal) reads the new value. Core holds the server's
+// lock for 200 ms as it answers, so a read-back taken after the response would leave the old value for that read.
+func TestAnOperatesStatusIsSetBeforeItsResponse(t *testing.T) {
+	hub(t)
+	core := &fakeCore{}
+	s, c := serve(t, core, interopMap())
+	s.SetValues([]northbound.Value{{ID: "c1", V: false, Q: 192}})
+	core.mu.Lock()
+	core.taking = func() {
+		held := make(chan struct{})
+		go func() {
+			s.mu.Lock()
+			close(held)
+			time.Sleep(200 * time.Millisecond)
+			s.mu.Unlock()
+		}()
+		<-held
+	}
+	core.mu.Unlock()
+	ctx := context.Background()
+	for i, on := range []bool{true, false, true} {
+		if err := c.Operate(ctx, ref(t, ld+"/GGIO1.SPCSO1"), iec.OperateParams{CtlVal: mms.NewBoolean(on), CtlNum: uint8(i + 1)}); err != nil {
+			t.Fatalf("operate %v: %v", on, err)
+		}
+		v, err := c.ReadRaw(ctx, ref(t, ld+"/GGIO1.SPCSO1.stVal[ST]"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := v.Bool(); b != on {
+			t.Fatalf("stVal read right after operating %v is %v", on, b)
+		}
 	}
 }
 
