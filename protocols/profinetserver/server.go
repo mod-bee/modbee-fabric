@@ -402,7 +402,7 @@ func (s *Server) takeOutputs(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			s.stats.Exception()
 			s.fail("%s ← %v: %v", c.p.Path, c.v, err)
-			if northbound.Refused(err) {
+			if refused(err) {
 				continue
 			}
 			s.mu.Lock()

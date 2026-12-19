@@ -33,18 +33,35 @@ const (
 // values come from core's live values (/api/v1/live).
 type coreLink struct{ c *northbound.Core }
 
+// Write: core answers a write it refused (not an output, no such tag, the tag or its device refusing) with ok false,
+// and one it could not take then (the tag's connection down, a timeout) with ok false and retry true.
 func (l coreLink) Write(ctx context.Context, tagID string, v any, client string) error {
 	var out struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
+		Retry bool   `json:"retry"`
 	}
 	if err := l.c.Call(ctx, http.MethodPost, "/write", map[string]any{"tagId": tagID, "value": v, "client": client}, &out); err != nil {
 		return err
 	}
 	if !out.OK {
-		return errors.New(out.Error)
+		if out.Retry {
+			return errors.New(out.Error)
+		}
+		return refusal(out.Error)
 	}
 	return nil
+}
+
+// refusal is a write core refused: the same write is refused again.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
+// refused is whether core refused a write (its answer, or a call it answered with 4xx), so it is not tried again.
+func refused(err error) bool {
+	var r refusal
+	return errors.As(err, &r) || northbound.Refused(err)
 }
 
 func (l coreLink) config(ctx context.Context) (Config, error) {
