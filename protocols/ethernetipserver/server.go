@@ -630,8 +630,10 @@ func (s *Server) writer(ctx context.Context) {
 					err = fmt.Errorf("status 0x%02X", uint8(st))
 				}
 				s.Fail("the output of %s to %s was not written: %v", pw.client, id, err)
-				// One core refused waits for the scanner to send another value: the same would be refused again.
-				if ctx.Err() == nil && !northbound.Refused(err) {
+				// One core refused waits for the scanner to send another value: the same would be refused again. Core
+				// answers a write it could not take then (the device not there) with StatusDeviceState, a value it
+				// refused with another status.
+				if ctx.Err() == nil && st == StatusDeviceState && !northbound.Refused(err) {
 					s.retry(id, pw)
 				}
 			}

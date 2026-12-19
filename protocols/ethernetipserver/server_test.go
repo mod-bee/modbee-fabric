@@ -337,6 +337,23 @@ func TestClassOneIO(t *testing.T) {
 	if e := s.Status().Exceptions - before; len(tries) != 1 || tries[0].value != int64(80) || e != 1 {
 		t.Fatalf("setpoint 80 refused: %+v, %d exceptions; want one try, one exception", tries, e)
 	}
+	// So is one core answers with another status than StatusDeviceState (a privilege violation: core refused the
+	// value).
+	before = s.Status().Exceptions
+	core.mu.Lock()
+	core.refuse = map[string]cip.GeneralStatus{"setpoint": StatusPrivilege}
+	core.mu.Unlock()
+	binary.LittleEndian.PutUint16(out, 82)
+	_ = io.SetOutput(out)
+	tries = waitWrites(t, core, 1)
+	time.Sleep(1500 * time.Millisecond)
+	tries = append(tries, core.taken()...)
+	if e := s.Status().Exceptions - before; len(tries) != 1 || tries[0].value != int64(82) || e != 1 {
+		t.Fatalf("setpoint 82 refused: %+v, %d exceptions; want one try, one exception", tries, e)
+	}
+	core.mu.Lock()
+	core.refuse = nil
+	core.mu.Unlock()
 	// One core could not take then (a 503) is tried again, as one that did not reach it.
 	core.mu.Lock()
 	core.failNext, core.failWith = 1, &northbound.Error{Status: 503, Message: "busy"}
