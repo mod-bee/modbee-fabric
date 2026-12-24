@@ -25,7 +25,9 @@ type ClientConfig struct {
 	// Address is the person's address in the tunnel, PeerAddress the device's.
 	Address, PeerAddress netip.Addr
 	Networks             []Network
-	Logf                 func(string, ...any)
+	// AllowOverlap lets an Adapter take addresses this computer reaches another way now (see OverlapError).
+	AllowOverlap bool
+	Logf         func(string, ...any)
 }
 
 func (c ClientConfig) allowed() ([]netip.Prefix, error) {
@@ -79,6 +81,12 @@ func (c *Client) Dial(ctx context.Context, network, address string) (net.Conn, e
 // Forward opens a port on this computer (0: a free one) that reaches host:port at the other end; closing the listener
 // ends it.
 func (c *Client) Forward(port int, address string) (net.Listener, error) {
+	return Forward(c.net.ctx, port, address, c.Dial)
+}
+
+// Forward opens a port on this computer (0: a free one) whose connections go on to host:port through `dial`: a
+// Client's, or the computer's own where an Adapter is open. Closing the listener ends it; `ctx` ends its connections.
+func Forward(ctx context.Context, port int, address string, dial func(ctx context.Context, network, address string) (net.Conn, error)) (net.Listener, error) {
 	if _, err := netip.ParseAddrPort(address); err != nil {
 		return nil, fmt.Errorf("%q is not an address and port, such as 192.168.1.10:5020", address)
 	}
@@ -93,14 +101,14 @@ func (c *Client) Forward(port int, address string) (net.Listener, error) {
 				return
 			}
 			go func() {
-				ctx, cancel := context.WithTimeout(c.net.ctx, 2*dialTimeout)
-				out, err := c.Dial(ctx, "tcp", address)
+				within, cancel := context.WithTimeout(ctx, 2*dialTimeout)
+				out, err := dial(within, "tcp", address)
 				cancel()
 				if err != nil {
 					in.Close()
 					return
 				}
-				splice(c.net.ctx, in, out)
+				splice(ctx, in, out)
 			}()
 		}
 	}()
