@@ -155,6 +155,67 @@ func uaClientCert(t *testing.T, name, uri string, from, until time.Time, issuer 
 	return uaCert{der, key}
 }
 
+// uaMadeCert is a client's certificate made by itself, with these uses; ca: marked as an issuer's, as openssl req -x509 does.
+func uaMadeCert(t *testing.T, name string, ca bool, use x509.KeyUsage, ext ...pkix.Extension) uaCert {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse("urn:test:client")
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(24 * time.Hour), KeyUsage: use, URIs: []*url.URL{u}, BasicConstraintsValid: ca, IsCA: ca, ExtraExtensions: ext}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uaCert{der, key}
+}
+
+// Many clients' certificates are not made as OPC 10000-6 table 50 says: those that can work do once trusted; the others
+// are not offered to be trusted, and the log says what is wrong.
+func TestUaCertificatesOfOtherTools(t *testing.T) {
+	b := newUaBench(t, t.TempDir())
+	users := []uaUserRow{{"op", "read", uaHash("s3cret")}}
+	login := func(c uaCert) uaLogin { return uaLogin{user: "op", pass: "s3cret", cert: &c} }
+	clientAuth := pkix.Extension{Id: []int{2, 5, 29, 37}, Critical: true, Value: []byte{0x30, 0x0a, 6, 8, 0x2b, 6, 1, 5, 5, 7, 3, 2}}
+	serverAuth := pkix.Extension{Id: []int{2, 5, 29, 37}, Critical: true, Value: []byte{0x30, 0x0a, 6, 8, 0x2b, 6, 1, 5, 5, 7, 3, 1}}
+	plain := pkix.Extension{Id: []int{2, 5, 29, 15}, Value: []byte{3, 2, 5, 0xa0}} // digitalSignature, keyEncipherment; not critical
+	signs := pkix.Extension{Id: []int{2, 5, 29, 15}, Value: []byte{3, 2, 7, 0x80}} // digitalSignature
+	all := x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageDataEncipherment | x509.KeyUsageContentCommitment | x509.KeyUsageCertSign
+	for _, x := range []struct {
+		cert  uaCert
+		lacks string // "" = works once trusted
+	}{
+		{uaMadeCert(t, "openssl", true, 0), ""},
+		{uaMadeCert(t, "no uses", false, 0), ""},
+		{uaMadeCert(t, "two uses", false, 0, plain), ""},
+		{uaMadeCert(t, "client", false, all, clientAuth), ""},
+		{uaMadeCert(t, "signs only", false, 0, signs), "keyEncipherment;"},
+		{uaMadeCert(t, "critical", false, x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment), "nonRepudiation, dataEncipherment, keyCertSign;"},
+		{uaMadeCert(t, "server", false, all, serverAuth), "clientAuth;"},
+	} {
+		b.apply(`,"clients":"listed"`, users)
+		b.refused(login(x.cert), ua.StatusBadSecurityChecksFailed)
+		leaf, _ := x509.ParseCertificate(x.cert.der)
+		name := leaf.Subject.CommonName
+		if x.lacks == "" {
+			b.env.said(`"` + name + `" from 127.0.0.1: its certificate is not in the list of trusted certificates; kept`)
+		} else {
+			b.env.said(`"` + name + `" from 127.0.0.1: its certificate is not made for an OPC UA client: its key usage lacks ` + x.lacks)
+		}
+		if kept := strings.Contains(fmt.Sprint(b.status()["rejected"]), x.cert.id()); kept != (x.lacks == "") {
+			t.Errorf("%s: kept %v", name, kept)
+		}
+		b.apply(`,"clients":"listed"`, users, uaTrustedRow{name, x.cert.pem()})
+		if x.lacks == "" {
+			b.in(login(x.cert))
+		} else {
+			b.refused(login(x.cert), ua.StatusBadCertificateUseNotAllowed)
+		}
+	}
+}
+
 func goodCert(t *testing.T, name string) uaCert {
 	return uaClientCert(t, name, "urn:test:client", time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour), nil)
 }

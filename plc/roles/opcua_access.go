@@ -8,6 +8,9 @@ import (
 	"crypto/pbkdf2"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -251,17 +254,56 @@ func (o uaObserver) OnRejected(r server.Rejection) {
 		if r.Status == ua.StatusBadCertificateChainIncomplete {
 			why = "its certificate was issued by " + quoted(leaf.Issuer.CommonName) + ", whose certificate is missing (it goes into the client's row, after the client's)"
 		}
-		if o.s.keepRejected(r.ClientCertificate, hostOf(r.RemoteAddr), why) {
+		if lacks := uaUseLacks(leaf); lacks != "" {
+			why = lacks // trusting it would not help
+		} else if o.s.keepRejected(r.ClientCertificate, hostOf(r.RemoteAddr), why) {
 			why += "; kept on the server's page, under Refused certificates"
 		}
 	case r.Status == ua.StatusBadCertificateTimeInvalid && leaf != nil:
 		why = fmt.Sprintf("its certificate is valid from %s to %s; the controller's clock says %s", day(leaf.NotBefore), day(leaf.NotAfter), time.Now().UTC().Format(time.RFC3339))
+	case r.Status == ua.StatusBadCertificateUseNotAllowed && leaf != nil && uaUseLacks(leaf) != "":
+		why = uaUseLacks(leaf)
 	case r.Status == ua.StatusBadCertificateURIInvalid && r.Session != nil && r.Session.Client != nil:
 		why = "its certificate is not for the application it says it is (ApplicationUri " + quoted(r.Session.Client.ApplicationURI) + ")"
 	case r.Service == server.RejectedActivateSession && r.Session != nil:
 		why = o.s.whySignIn(r)
 	}
 	o.s.logRefusal(name + " from " + hostOf(r.RemoteAddr) + ": " + why)
+}
+
+// uaUseLacks says what the certificate of a client may not be used for although OPC UA needs it ("" = nothing): such a
+// certificate is refused also when it is trusted (OPC 10000-6 table 50; what may be suppressed is left out).
+func uaUseLacks(c *x509.Certificate) string {
+	critical := func(last int) bool { // of 2.5.29.<last>
+		return slices.ContainsFunc(c.Extensions, func(e pkix.Extension) bool {
+			return e.Critical && e.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, last})
+		})
+	}
+	uses := []struct {
+		use  x509.KeyUsage
+		name string
+	}{
+		{x509.KeyUsageDigitalSignature, "digitalSignature"}, {x509.KeyUsageKeyEncipherment, "keyEncipherment"},
+		{x509.KeyUsageContentCommitment, "nonRepudiation"}, {x509.KeyUsageDataEncipherment, "dataEncipherment"}, {x509.KeyUsageCertSign, "keyCertSign"},
+	}
+	if !critical(15) {
+		uses = uses[:2] // no channel without these; the others may be missing
+	} else if !uapolicy.IsSelfSigned(c) {
+		uses = uses[:4]
+	}
+	var lacks []string
+	for _, u := range uses {
+		if c.KeyUsage != 0 && c.KeyUsage&u.use == 0 {
+			lacks = append(lacks, u.name)
+		}
+	}
+	if critical(37) && !slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageClientAuth) && !slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageAny) {
+		lacks = append(lacks, "clientAuth")
+	}
+	if len(lacks) == 0 {
+		return ""
+	}
+	return "its certificate is not made for an OPC UA client: its key usage lacks " + strings.Join(lacks, ", ") + "; the client needs a new certificate"
 }
 
 func (s *uaServer) whySignIn(r server.Rejection) string {

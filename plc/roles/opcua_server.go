@@ -268,7 +268,10 @@ func (s *uaServer) start(ctx context.Context, set uaServerSettings, trust *ua.Tr
 	if set.Clients == "listed" {
 		// revocation lists have no place in the project: a certificate is withdrawn by taking its row out
 		opts = append(opts, server.WithClientTrustList(trust), server.WithTrustListValidation(
-			ua.TrustListValidationOptionsSuppressRevocationStatusUnknown|ua.TrustListValidationOptionsSuppressIssuerRevocationStatusUnknown))
+			ua.TrustListValidationOptionsSuppressRevocationStatusUnknown|ua.TrustListValidationOptionsSuppressIssuerRevocationStatusUnknown),
+			// many tools (openssl req -x509) mark a client's own certificate as a CA's: a person trusted this very one,
+			// and it vouches for no other
+			server.WithClientCertificateCAFlag(server.CAFlagAccept))
 	} else {
 		opts = append(opts, server.WithInsecureAcceptUntrustedClientCertificates())
 	}
