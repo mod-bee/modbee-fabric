@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -505,6 +506,35 @@ func TestUaTrustedCertificates(t *testing.T) {
 	// an issuer in a row is no client, nor does it let in others it issued
 	sibling := uaClientCert(t, "Sibling", "urn:test:client", now.Add(-day), now.Add(day), &ca)
 	b.refused(login(sibling), ua.StatusBadSecurityChecksFailed)
+	// nor does a client's own certificate that is marked as an issuer's
+	marked := uaMadeCert(t, "Marked", true, x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment|x509.KeyUsageDataEncipherment|
+		x509.KeyUsageContentCommitment|x509.KeyUsageCertSign|x509.KeyUsageCRLSign)
+	child := uaClientCert(t, "Child", "urn:test:client", now.Add(-day), now.Add(day), &marked)
+	b.apply(listed, users, append(list, row("marked", marked))...)
+	b.in(login(marked))
+	b.refused(login(child), ua.StatusBadSecurityChecksFailed)
+	tl, _ := uaTrustList(append(list, row("marked", marked)))
+	if err := tl.check(append(slices.Clone(child.der), marked.der...)); err != ua.StatusBadCertificateUntrusted {
+		t.Fatalf("with its issuer's after it: %v", err)
+	}
+	if err := tl.check(append(slices.Clone(issued.der), ca.der...)); err != nil {
+		t.Fatalf("a trusted one with its issuer's after it: %v", err)
+	}
+	b.env.said(`the client "Child" from 127.0.0.1: its certificate is not in the list of trusted certificates`)
+	// an issuer's in front does, for as long as it is there and valid
+	b.apply(listed, users, append(list, row("everybody of CA", ca))...)
+	s := b.in(login(sibling))
+	b.refused(login(child), ua.StatusBadSecurityChecksFailed)
+	b.apply(listed, users, list...)
+	ended(t, s)
+	b.refused(login(sibling), ua.StatusBadSecurityChecksFailed)
+	oldCA := uaClientCert(t, "Old CA", "", now.Add(-2*day), now.Add(-day), nil)
+	late := uaClientCert(t, "Late", "urn:test:client", now.Add(-day), now.Add(day), &oldCA)
+	b.apply(listed, users, append(list, row("late", late, oldCA))...)
+	if _, err := b.dial(login(late)); err == nil {
+		t.Fatal("in with an issuer that has expired")
+	}
+	b.apply(listed, users, list...)
 
 	rejected := func() string { return fmt.Sprint(b.status()["rejected"]) }
 	if r := rejected(); !strings.Contains(r, other.id()) || strings.Contains(r, old.id()) || strings.Contains(r, strange.id()) || !strings.Contains(r, sibling.id()) {

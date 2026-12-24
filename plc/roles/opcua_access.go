@@ -44,8 +44,9 @@ const (
 	// back after a restart). It bounds the guesses too: each costs one, and addresses that wait take turns.
 	uaHandshakes, uaHandshakeBurst = 10, 120
 
-	uaMaxRejected     = 16   // refused certificates kept: the ones seen last
-	uaMaxRejectedSize = 8192 // bytes of one (with its issuers)
+	uaMaxRejected     = 16    // refused certificates kept: the ones seen last
+	uaMaxRejectedSize = 8192  // bytes of one (with its issuers)
+	uaMaxShown        = 65536 // bytes of what a client shows
 	uaSaveGap         = 30 * time.Second
 	uaLogLines        = 20 // refusals logged a minute
 	uaClientFile      = "opcua-client.pem"
@@ -378,30 +379,116 @@ type uaTrustedRow struct {
 	CertPem string `json:"certPem"`
 }
 
-// uaTrustList is the trust list of the rows: the first certificate of a row is trusted, those after it (its issuers)
-// only complete its chain. bad: the rows without a certificate that can be read.
-func uaTrustList(rows []uaTrustedRow) (tl *ua.TrustListDataType, bad []string) {
-	tl = &ua.TrustListDataType{SpecifiedLists: uint32(ua.TrustListMasksAll)}
+// uaTrust is the list of trusted certificates. The library's own trust list would let in every certificate that a trusted
+// one signed; many tools mark a client's own certificate as an issuer's (openssl req -x509), so here only a row that
+// begins with a real issuer's certificate does that.
+type uaTrust struct {
+	clients   map[string]bool     // fingerprints of the clients' own certificates
+	issuers   map[string]bool     // of the issuers trusted themselves: the rows that begin with one
+	roots     *x509.CertPool      // those of the list that signed themselves
+	rootCerts []*x509.Certificate // the same
+	others    []*x509.Certificate // the rest of the list
+}
+
+// uaTrustList reads the rows: the first certificate of a row is trusted, those after it (its issuers) only complete its
+// chain. bad: the rows without a certificate that can be read.
+func uaTrustList(rows []uaTrustedRow) (tl *uaTrust, bad []string) {
+	tl = &uaTrust{clients: map[string]bool{}, issuers: map[string]bool{}, roots: x509.NewCertPool()}
 	for _, r := range rows {
-		var ders [][]byte
+		var certs []*x509.Certificate
 		rest := []byte(r.CertPem)
 		for {
 			var b *pem.Block
 			if b, rest = pem.Decode(rest); b == nil {
 				break
 			}
-			if _, err := uapolicy.ParseCertificate(b.Bytes); b.Type == "CERTIFICATE" && err == nil {
-				ders = append(ders, b.Bytes)
+			if c, err := uapolicy.ParseCertificate(b.Bytes); b.Type == "CERTIFICATE" && err == nil {
+				certs = append(certs, c)
 			}
 		}
-		if len(ders) == 0 {
+		if len(certs) == 0 {
 			bad = append(bad, r.Name)
 			continue
 		}
-		tl.TrustedCertificates = append(tl.TrustedCertificates, ders[0])
-		tl.IssuerCertificates = append(tl.IssuerCertificates, ders[1:]...)
+		// a client's names its application (OPC 10000-6 table 50); without that no client could connect with it
+		if first := certs[0]; first.IsCA && len(first.URIs) == 0 {
+			tl.issuers[fingerprintOf(first.Raw)] = true
+		} else {
+			tl.clients[fingerprintOf(first.Raw)] = true
+		}
+		for _, c := range certs {
+			if uapolicy.IsSelfSigned(c) {
+				tl.roots.AddCert(c)
+				tl.rootCerts = append(tl.rootCerts, c)
+			} else {
+				tl.others = append(tl.others, c)
+			}
+		}
 	}
 	return tl, bad
+}
+
+// lacks: a certificate that was trusted is not in this list any more.
+func (tl *uaTrust) lacks(was *uaTrust) bool {
+	gone := func(old, now map[string]bool) bool {
+		for id := range old {
+			if !now[id] {
+				return true
+			}
+		}
+		return false
+	}
+	return was != nil && (gone(was.clients, tl.clients) || gone(was.issuers, tl.issuers))
+}
+
+// check is the server's ClientCertificateValidator, asked at each new channel, its renewals and each new session: the
+// steps of OPC 10000-4 6.1.3 table 100 without the revocation lists, which have no place in the project (a certificate
+// is withdrawn by taking its row out). der: the client's certificate, and its issuers' when it sent them.
+func (tl *uaTrust) check(der []byte) error {
+	if len(der) == 0 {
+		return nil // an unencrypted connection shows none
+	}
+	if len(der) > uaMaxShown {
+		return ua.StatusBadCertificateInvalid
+	}
+	certs, err := uapolicy.ParseCertificates(der)
+	if err != nil || len(certs) == 0 {
+		return ua.StatusBadCertificateInvalid
+	}
+	leaf, now := certs[0], time.Now()
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return ua.StatusBadCertificateTimeInvalid
+	}
+	roots, anchors := tl.roots, tl.rootCerts
+	if uapolicy.IsSelfSigned(leaf) { // its chain is complete, trusted or not
+		roots, anchors = x509.NewCertPool(), []*x509.Certificate{leaf}
+		roots.AddCert(leaf)
+	}
+	chains, err := uapolicy.VerifyCertificateChainsAt(append(certs, tl.others...), roots, anchors, now)
+	var invalid x509.CertificateInvalidError
+	var unknown x509.UnknownAuthorityError
+	switch {
+	case err == nil:
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return ua.StatusBadCertificateIssuerTimeInvalid
+	case errors.Is(err, ua.StatusBadCertificateIssuerUseNotAllowed):
+		return ua.StatusBadCertificateIssuerUseNotAllowed
+	case errors.As(err, &unknown):
+		return ua.StatusBadCertificateChainIncomplete
+	default:
+		return ua.StatusBadCertificateInvalid
+	}
+	trusted := tl.clients[fingerprintOf(leaf.Raw)]
+	for _, chain := range chains {
+		trusted = trusted || slices.ContainsFunc(chain[1:], func(c *x509.Certificate) bool { return tl.issuers[fingerprintOf(c.Raw)] })
+	}
+	if !trusted {
+		return ua.StatusBadCertificateUntrusted
+	}
+	if uaUseLacks(leaf) != "" {
+		return ua.StatusBadCertificateUseNotAllowed
+	}
+	return nil
 }
 
 // uaRejected is a certificate the server refused, with its issuers when the client sent them.

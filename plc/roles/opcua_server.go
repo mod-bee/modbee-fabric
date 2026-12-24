@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mod-bee/modbee-fabric/plc"
@@ -93,6 +93,8 @@ type uaServer struct {
 	saveMu         sync.Mutex     // one write at a time; taken before mu
 	live           *server.Server // the server while it runs (s.srv, for the readers of mu)
 
+	trust atomic.Pointer[uaTrust]
+
 	// space orders the server's start, stop and address-space changes (Apply, and the retry of a server whose port
 	// was taken); the library's callbacks never take it.
 	space   sync.Mutex
@@ -160,7 +162,7 @@ func (s *uaServer) Apply(ctx context.Context, n *plc.Node) error {
 	s.mu.Unlock()
 	s.takeUsers(users)
 	s.forget(func(id string) bool {
-		return slices.ContainsFunc(trust.TrustedCertificates, func(der []byte) bool { return fingerprintOf(der) == id })
+		return trust.clients[id] || trust.issuers[id]
 	})
 	if !set.encrypted() && !set.unencrypted() {
 		s.stop()
@@ -171,23 +173,19 @@ func (s *uaServer) Apply(ctx context.Context, n *plc.Node) error {
 		return err
 	}
 	old.AnonymousWrite = set.AnonymousWrite // looked up at each write
-	restart := s.srv == nil || old != set
-	if !restart && set.Clients == "listed" {
-		// ends the connections of clients that are not trusted any more
-		if err := s.srv.SetClientTrustList(trust); err != nil {
-			return fmt.Errorf("the trusted certificates: %w", err)
-		}
-	}
+	was := s.trust.Swap(trust)
+	// a certificate taken out ends the connections made with it, and the library has no call for that but Close
+	restart := s.srv == nil || old != set || set.Clients == "listed" && trust.lacks(was)
 	if restart {
 		s.stop()
-		if err := s.start(ctx, set, trust); err != nil {
+		if err := s.start(ctx, set); err != nil {
 			s.mu.Lock()
 			s.why = err.Error()
 			s.mu.Unlock()
 			// tried again until it starts (a port another program holds for a while) or the next configuration
 			rctx, cancel := context.WithCancel(ctx)
 			s.retry = cancel
-			go s.again(rctx, set, trust, vars)
+			go s.again(rctx, set, vars)
 			return err
 		}
 	} else {
@@ -207,7 +205,7 @@ func (s *uaServer) Apply(ctx context.Context, n *plc.Node) error {
 	return errors.Join(problems...)
 }
 
-func (s *uaServer) again(ctx context.Context, set uaServerSettings, trust *ua.TrustListDataType, vars []*uaVar) {
+func (s *uaServer) again(ctx context.Context, set uaServerSettings, vars []*uaVar) {
 	t := time.NewTicker(uaRestartGap)
 	defer t.Stop()
 	for {
@@ -221,7 +219,7 @@ func (s *uaServer) again(ctx context.Context, set uaServerSettings, trust *ua.Tr
 			s.space.Unlock()
 			return
 		}
-		err := s.start(ctx, set, trust)
+		err := s.start(ctx, set)
 		if err == nil {
 			s.addNodes(vars, set)
 		}
@@ -239,7 +237,7 @@ func (s *uaServer) again(ctx context.Context, set uaServerSettings, trust *ua.Tr
 	}
 }
 
-func (s *uaServer) start(ctx context.Context, set uaServerSettings, trust *ua.TrustListDataType) error {
+func (s *uaServer) start(ctx context.Context, set uaServerSettings) error {
 	host, _ := os.Hostname()
 	if host == "" {
 		host = "localhost"
@@ -266,12 +264,7 @@ func (s *uaServer) start(ctx context.Context, set uaServerSettings, trust *ua.Tr
 		}
 	}
 	if set.Clients == "listed" {
-		// revocation lists have no place in the project: a certificate is withdrawn by taking its row out
-		opts = append(opts, server.WithClientTrustList(trust), server.WithTrustListValidation(
-			ua.TrustListValidationOptionsSuppressRevocationStatusUnknown|ua.TrustListValidationOptionsSuppressIssuerRevocationStatusUnknown),
-			// many tools (openssl req -x509) mark a client's own certificate as a CA's: a person trusted this very one,
-			// and it vouches for no other
-			server.WithClientCertificateCAFlag(server.CAFlagAccept))
+		opts = append(opts, server.WithClientCertificateValidator(func(der []byte) error { return s.trust.Load().check(der) }))
 	} else {
 		opts = append(opts, server.WithInsecureAcceptUntrustedClientCertificates())
 	}
