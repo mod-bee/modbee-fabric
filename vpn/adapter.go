@@ -290,6 +290,9 @@ func (a *Adapter) Name() string { return a.name }
 // Link is how the tunnel is doing now.
 func (a *Adapter) Link() Link { return linkOf(a.dev) }
 
+// Done is closed once the tunnel has stopped: by Close, or because the adapter was taken away.
+func (a *Adapter) Done() <-chan struct{} { return a.dev.Wait() }
+
 // Close ends the session and removes the adapter and everything added for it.
 func (a *Adapter) Close() {
 	a.once.Do(func() {
