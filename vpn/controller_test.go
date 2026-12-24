@@ -1,0 +1,236 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package vpn
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeEnd struct {
+	mu     sync.Mutex
+	up     bool
+	closed bool
+}
+
+func (f *fakeEnd) Link() Link {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return Link{Up: f.up, Received: 7, Sent: 9}
+}
+func (f *fakeEnd) Connections() int { return 0 }
+func (f *fakeEnd) Close()           { f.mu.Lock(); f.closed = true; f.mu.Unlock() }
+func (f *fakeEnd) set(up bool)      { f.mu.Lock(); f.up = up; f.mu.Unlock() }
+
+type rig struct {
+	c     *Controller
+	offer Offer
+	ends  []*fakeEnd
+	cfgs  []SiteConfig
+	mu    sync.Mutex
+	said  []State
+	at    time.Time
+}
+
+func newRig(g Guard) *rig {
+	r := &rig{at: time.Unix(1e9, 0), offer: Offer{Allowed: true, Host: "broker.example", Networks: []Network{{CIDR: "192.168.1.0/24"}}, Ports: []Port{{Port: 5020, Name: "PLC"}}}}
+	r.c = NewController(func() Offer { r.mu.Lock(); defer r.mu.Unlock(); return r.offer }, g, func(s State) { r.mu.Lock(); r.said = append(r.said, s); r.mu.Unlock() }, nil)
+	r.c.open = func(c SiteConfig) (siteEnd, error) {
+		e := &fakeEnd{}
+		r.ends, r.cfgs = append(r.ends, e), append(r.cfgs, c)
+		return e, nil
+	}
+	r.c.now = func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.at }
+	return r
+}
+
+func (r *rig) pass(d time.Duration) { r.mu.Lock(); r.at = r.at.Add(d); r.mu.Unlock() }
+
+// until waits for a State in which ok holds.
+func (r *rig) until(t *testing.T, what string, ok func(State) bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		r.mu.Lock()
+		for _, s := range r.said {
+			if ok(s) {
+				r.mu.Unlock()
+				return
+			}
+		}
+		r.mu.Unlock()
+	}
+	t.Fatalf("the device never said %s", what)
+}
+
+func (r *rig) ask(t *testing.T, cmd string, args any) (Answer, json.RawMessage) {
+	t.Helper()
+	a, _ := json.Marshal(args)
+	q, _ := json.Marshal(Request{Cmd: cmd, Args: a, CorrID: "c1"})
+	var out struct {
+		Answer
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(r.c.Handle(q), &out); err != nil || out.CorrID != "c1" {
+		t.Fatalf("%s: answered %+v, %v", cmd, out, err)
+	}
+	return out.Answer, out.Result
+}
+
+func anOpen(id string) Open {
+	k, _ := NewKey()
+	return Open{Session: id, Server: ":51820", PeerKey: k.Public().String(), Address: "100.64.0.1", PeerAddress: "100.64.0.2", Seconds: 3600, Who: "Ana"}
+}
+
+func ended(id, reason string) func(State) bool {
+	return func(s State) bool {
+		for _, x := range s.Sessions {
+			if x.Session == id && x.State == StateEnded && x.Reason == reason {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func TestASessionOpensConnectsAndEndsWhenItsTimeIsOver(t *testing.T) {
+	r := newRig(nil)
+	a, res := r.ask(t, "open", anOpen("s1"))
+	var o Opened
+	if err := json.Unmarshal(res, &o); err != nil || !a.OK || o.Networks[0].CIDR != "192.168.1.0/24" || o.Ports[0].Port != 5020 {
+		t.Fatalf("open: %+v %+v %v", a, o, err)
+	}
+	if k, err := ParseKey(o.Key); err != nil || k != r.cfgs[0].Key.Public() {
+		t.Fatal("the answer does not carry the session's public key")
+	}
+	if r.cfgs[0].Server != "broker.example:51820" {
+		t.Fatalf("a server given as a port alone is at the broker's address, not %s", r.cfgs[0].Server)
+	}
+	r.ends[0].set(true)
+	r.until(t, "it is connected", func(s State) bool { return len(s.Sessions) == 1 && s.Sessions[0].State == StateConnected })
+	r.pass(50 * time.Minute)
+	if a, _ := r.ask(t, "extend", Extend{Session: "s1", Seconds: 3600}); !a.OK {
+		t.Fatal(a.Error)
+	}
+	r.pass(30 * time.Minute)
+	time.Sleep(1200 * time.Millisecond)
+	if r.c.Open() != 1 {
+		t.Fatal("an extended session ended at its first end")
+	}
+	r.pass(31 * time.Minute)
+	r.until(t, "its time was over", ended("s1", EndTime))
+	if !r.ends[0].closed {
+		t.Fatal("the tunnel stayed open")
+	}
+}
+
+func TestASessionNobodyComesToEnds(t *testing.T) {
+	r := newRig(nil)
+	r.ask(t, "open", anOpen("s1"))
+	r.pass(11 * time.Minute)
+	r.until(t, "the other end was away", ended("s1", EndIdle))
+}
+
+func TestWhatADeviceRefuses(t *testing.T) {
+	r := newRig(nil)
+	with := func(f func(*Open)) Open { o := anOpen("x"); f(&o); return o }
+	for name, c := range map[string]struct {
+		o    Open
+		code string
+	}{
+		"another network":        {with(func(o *Open) { o.Networks = []string{"10.0.0.0/8"} }), CodeInvalid},
+		"an address of a plant":  {with(func(o *Open) { o.Address = "192.168.1.5" }), CodeInvalid},
+		"no key":                 {with(func(o *Open) { o.PeerKey = "x" }), CodeInvalid},
+		"a session without end":  {with(func(o *Open) { o.Seconds = 0 }), CodeInvalid},
+		"a session of two days":  {with(func(o *Open) { o.Seconds = 2 * MaxSeconds }), CodeInvalid},
+		"no server":              {with(func(o *Open) { o.Server = "" }), CodeInvalid},
+		"the same address twice": {with(func(o *Open) { o.PeerAddress = o.Address }), CodeInvalid},
+	} {
+		if a, _ := r.ask(t, "open", c.o); a.OK || a.Code != c.code || a.Error == "" {
+			t.Errorf("%s: %+v", name, a)
+		}
+	}
+	if len(r.ends) != 0 {
+		t.Error("a refused session opened a tunnel")
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		if a, _ := r.ask(t, "open", anOpen(id)); !a.OK {
+			t.Fatal(a.Error)
+		}
+	}
+	if a, _ := r.ask(t, "open", anOpen("e")); a.Code != CodeBusy {
+		t.Errorf("a fifth person: %+v", a)
+	}
+	r.mu.Lock()
+	r.offer.Allowed = false
+	r.mu.Unlock()
+	r.c.Changed()
+	r.until(t, "switching it off ended the sessions", ended("a", EndStopped))
+	if a, _ := r.ask(t, "open", anOpen("f")); a.Code != CodeOff || r.c.Open() != 0 {
+		t.Errorf("switched off: %+v, %d open", a, r.c.Open())
+	}
+	if a, _ := r.ask(t, "close", Close{Session: "a"}); a.Code != CodeNoSession {
+		t.Errorf("ending an ended session: %+v", a)
+	}
+	if a, _ := r.ask(t, "rubbish", nil); a.Code != CodeInvalid {
+		t.Errorf("an unknown command: %+v", a)
+	}
+}
+
+func TestADeviceWithAPasswordTakesOnlySignedOpens(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	point, _ := key.PublicKey.Bytes()
+	peer := []byte(strings.Repeat("p", 32))
+	g, err := NewPasswordGuard(Password{Salt: make([]byte, 16), Pub: point[1:], Peer: peer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(g)
+	challenge := func() string {
+		_, res := r.ask(t, "challenge", nil)
+		var c Challenge
+		if json.Unmarshal(res, &c) != nil || c.Nonce == "" {
+			t.Fatal("no challenge")
+		}
+		return c.Nonce
+	}
+	sign := func(nonce, offer string) Signed {
+		h := sha256.Sum256(SignedText(nonce, offer))
+		x, y, _ := ecdsa.Sign(rand.Reader, key, h[:])
+		sig := make([]byte, 64)
+		x.FillBytes(sig[:32])
+		y.FillBytes(sig[32:])
+		return Signed{Offer: offer, Nonce: nonce, Proof: base64.StdEncoding.EncodeToString(sig)}
+	}
+	if a, _ := r.ask(t, "open", anOpen("s0")); a.Code != CodePassword {
+		t.Fatalf("an unsigned open: %+v", a)
+	}
+	b, _ := json.Marshal(anOpen("s1"))
+	good := sign(challenge(), string(b))
+	other, _ := json.Marshal(anOpen("s1"))
+	if a, _ := r.ask(t, "open", Signed{Offer: string(other), Nonce: good.Nonce, Proof: good.Proof}); a.Code != CodePassword {
+		t.Fatalf("an open changed on its way: %+v", a)
+	}
+	good = sign(challenge(), string(b))
+	a, res := r.ask(t, "open", good)
+	var s Sealed
+	if !a.OK || json.Unmarshal(res, &s) != nil || s.Seal != SealOf(peer, good.Nonce, s.Answer) {
+		t.Fatalf("a signed open: %+v %+v", a, s)
+	}
+	if a, _ := r.ask(t, "open", good); a.Code != CodePassword {
+		t.Fatalf("the same open again: %+v", a)
+	}
+	late := sign(challenge(), string(b))
+	g.now = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	if a, _ := r.ask(t, "open", late); a.Code != CodePassword {
+		t.Fatalf("a late open: %+v", a)
+	}
+}

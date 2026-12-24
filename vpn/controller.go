@@ -1,0 +1,417 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package vpn
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	// lookEvery is how often an open session looks at its own tunnel: WireGuard tells nobody when it connects.
+	lookEvery = time.Second
+	// idleEnd is how long a session waits for the other end, at its start and after it went away.
+	idleEnd = 10 * time.Minute
+	// MaxSeconds is the longest one session lasts without being extended.
+	MaxSeconds      = 24 * 60 * 60
+	defaultSessions = 4
+)
+
+// tunnel is the address block of the tunnel's own addresses: set aside for carriers, never met on a plant's network.
+var tunnel = netip.MustParsePrefix("100.64.0.0/10")
+
+// Offer is what a device lets people reach, as it is set at the device.
+type Offer struct {
+	// Allowed is the device's switch: off, every session is refused and the open ones end.
+	Allowed bool
+	// Networks people may reach; nil: those the device is on (OwnNetworks). Empty: none, only the device itself.
+	Networks []Network
+	// Ports of the device itself.
+	Ports []Port
+	// Host is the address the device reaches its MQTT broker at: where a server given as ":port" is.
+	Host string
+}
+
+// Guard checks opens on a device with a password. A device without one needs no Guard.
+type Guard interface {
+	// Challenge is what the person's program needs to sign the next open (JSON, passed on as it is).
+	Challenge() (any, error)
+	// Check accepts a signed open, once.
+	Check(s Signed) error
+	// Seal proves an answer to the program that signed.
+	Seal(answer string, s Signed) (string, error)
+}
+
+// Controller opens and closes a device's sessions as it is asked (wire.go).
+type Controller struct {
+	offer    func() Offer
+	guard    Guard
+	changed  func(State)
+	logf     func(string, ...any)
+	mu       sync.Mutex
+	sessions map[string]*session
+	max      int
+	// tell keeps the States in their order without holding mu while they are told.
+	tell sync.Mutex
+	// open is NewSite, or a test's own.
+	open func(SiteConfig) (siteEnd, error)
+	now  func() time.Time
+	idle time.Duration
+}
+
+type siteEnd interface {
+	Link() Link
+	Connections() int
+	Close()
+}
+
+type session struct {
+	id, who string
+	site    siteEnd
+	state   string
+	until   time.Time
+	heard   time.Time
+	stop    chan struct{}
+}
+
+// NewController answers for a device: `offer` is asked at each request, `changed` told each State (nil Guard: no
+// password).
+func NewController(offer func() Offer, guard Guard, changed func(State), logf func(string, ...any)) *Controller {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return &Controller{
+		offer: offer, guard: guard, changed: changed, logf: logf, sessions: map[string]*session{}, max: defaultSessions,
+		open: func(c SiteConfig) (siteEnd, error) { return NewSite(c) }, now: time.Now, idle: idleEnd,
+	}
+}
+
+type refusal struct{ code, text string }
+
+func (r *refusal) Error() string { return r.text }
+
+func refuse(code, format string, a ...any) error { return &refusal{code, fmt.Sprintf(format, a...)} }
+
+// Handle answers one request, given and answered as JSON.
+func (c *Controller) Handle(payload []byte) []byte {
+	var r Request
+	if err := json.Unmarshal(payload, &r); err != nil || r.Cmd == "" {
+		return reply(Answer{CorrID: r.CorrID, Error: "This is not a request.", Code: CodeInvalid})
+	}
+	result, err := c.Do(r.Cmd, r.Args)
+	a := Answer{CorrID: r.CorrID, OK: err == nil, Result: result}
+	if err != nil {
+		a.Result, a.Error, a.Code = nil, err.Error(), CodeOf(err)
+	}
+	return reply(a)
+}
+
+func reply(a Answer) []byte { b, _ := json.Marshal(a); return b }
+
+// CodeOf is the code of an error of Do.
+func CodeOf(err error) string {
+	var r *refusal
+	if errors.As(err, &r) {
+		return r.code
+	}
+	return CodeFailed
+}
+
+// Do carries out one command.
+func (c *Controller) Do(cmd string, args json.RawMessage) (any, error) {
+	switch cmd {
+	case "get":
+		return c.State(), nil
+	case "challenge":
+		if c.guard == nil {
+			return nil, refuse(CodeInvalid, "This device has no password.")
+		}
+		return c.guard.Challenge()
+	case "open":
+		return c.takeOpen(args)
+	case "extend":
+		var e Extend
+		if err := json.Unmarshal(args, &e); err != nil {
+			return nil, refuse(CodeInvalid, "This is not a request to extend a session.")
+		}
+		return c.extend(e)
+	case "close":
+		var e Close
+		if err := json.Unmarshal(args, &e); err != nil {
+			return nil, refuse(CodeInvalid, "This is not a request to end a session.")
+		}
+		if !c.end(e.Session, EndClosed) {
+			return nil, refuse(CodeNoSession, "The session has ended already.")
+		}
+		return map[string]any{}, nil
+	}
+	return nil, refuse(CodeInvalid, "%q is not a command of remote access.", cmd)
+}
+
+func (c *Controller) takeOpen(args json.RawMessage) (any, error) {
+	if c.guard == nil {
+		var o Open
+		if err := json.Unmarshal(args, &o); err != nil {
+			return nil, refuse(CodeInvalid, "This is not a request to open a session.")
+		}
+		return c.openSession(o)
+	}
+	var s Signed
+	if err := json.Unmarshal(args, &s); err != nil || s.Offer == "" || s.Proof == "" {
+		return nil, refuse(CodePassword, "This device asks for its password.")
+	}
+	if err := c.guard.Check(s); err != nil {
+		return nil, refuse(CodePassword, "The device did not accept the password: %v", err)
+	}
+	var o Open
+	if err := json.Unmarshal([]byte(s.Offer), &o); err != nil {
+		return nil, refuse(CodeInvalid, "This is not a request to open a session.")
+	}
+	opened, err := c.openSession(o)
+	if err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(opened)
+	seal, err := c.guard.Seal(string(b), s)
+	if err != nil {
+		c.end(o.Session, EndStopped)
+		return nil, refuse(CodeFailed, "The device could not sign its answer: %v", err)
+	}
+	return Sealed{Answer: string(b), Seal: seal}, nil
+}
+
+func tunnelAddress(s string) (netip.Addr, bool) {
+	a, err := netip.ParseAddr(s)
+	return a, err == nil && tunnel.Contains(a)
+}
+
+// offered is what the device offers, its own networks filled in.
+func (c *Controller) offered() Offer {
+	o := c.offer()
+	if o.Networks == nil {
+		o.Networks = OwnNetworks()
+	}
+	if o.Networks == nil {
+		o.Networks = []Network{}
+	}
+	if o.Ports == nil {
+		o.Ports = []Port{}
+	}
+	return o
+}
+
+func (c *Controller) openSession(o Open) (*Opened, error) {
+	of := c.offered()
+	if !of.Allowed {
+		return nil, refuse(CodeOff, "Remote access is switched off at this device.")
+	}
+	peer, err := ParseKey(o.PeerKey)
+	addr, okA := tunnelAddress(o.Address)
+	peerAddr, okP := tunnelAddress(o.PeerAddress)
+	if err != nil || o.Session == "" || !okA || !okP || addr == peerAddr {
+		return nil, refuse(CodeInvalid, "This is not a request to open a session.")
+	}
+	if o.Seconds < 1 || o.Seconds > MaxSeconds {
+		return nil, refuse(CodeInvalid, "A session lasts from a second to 24 hours.")
+	}
+	server, err := serverAt(o.Server, of.Host)
+	if err != nil {
+		return nil, err
+	}
+	nets, err := narrow(of.Networks, o.Networks)
+	if err != nil {
+		return nil, refuse(CodeInvalid, "%v", err)
+	}
+	c.mu.Lock()
+	if _, there := c.sessions[o.Session]; there {
+		c.mu.Unlock()
+		return nil, refuse(CodeInvalid, "This session is open already.")
+	}
+	if len(c.sessions) >= c.max {
+		c.mu.Unlock()
+		return nil, refuse(CodeBusy, "%d people are connected already, as many as this device takes.", c.max)
+	}
+	now := c.now()
+	s := &session{id: o.Session, who: o.Who, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stop: make(chan struct{})}
+	c.sessions[o.Session] = s
+	c.mu.Unlock()
+
+	key, err := NewKey()
+	var site siteEnd
+	if err == nil {
+		site, err = c.open(SiteConfig{Key: key, PeerKey: peer, Server: server, Address: addr, PeerAddress: peerAddr, Networks: nets, Ports: of.Ports, Logf: c.logf})
+	}
+	c.mu.Lock()
+	still := c.sessions[o.Session] == s
+	if err != nil || !still {
+		if still {
+			delete(c.sessions, o.Session)
+		}
+		c.mu.Unlock()
+		if err != nil {
+			return nil, refuse(CodeFailed, "The tunnel could not be opened: %v", err)
+		}
+		site.Close()
+		return nil, refuse(CodeNoSession, "The session was ended while it opened.")
+	}
+	s.site = site
+	c.mu.Unlock()
+	c.logf("remote access opened by %s for %s through %s", someone(o.Who), time.Duration(o.Seconds)*time.Second, server)
+	go c.watch(s)
+	c.told()
+	return &Opened{Session: o.Session, Key: key.Public().String(), Networks: nets, Ports: of.Ports, Seconds: o.Seconds}, nil
+}
+
+func someone(who string) string {
+	if who == "" {
+		return "someone"
+	}
+	return who
+}
+
+// serverAt is the server's address, the host filled in where the request leaves it to the device.
+func serverAt(server, host string) (string, error) {
+	h, p, err := net.SplitHostPort(server)
+	if err != nil || p == "" {
+		return "", refuse(CodeInvalid, "%q is not a VPN server's address.", server)
+	}
+	if h == "" {
+		if h = strings.TrimSpace(host); h == "" {
+			return "", refuse(CodeInvalid, "The VPN server's address is not known: set it at the server.")
+		}
+	}
+	return net.JoinHostPort(h, p), nil
+}
+
+func (c *Controller) extend(e Extend) (any, error) {
+	if e.Seconds < 1 || e.Seconds > MaxSeconds {
+		return nil, refuse(CodeInvalid, "A session lasts from a second to 24 hours.")
+	}
+	c.mu.Lock()
+	s := c.sessions[e.Session]
+	if s != nil {
+		s.until = c.now().Add(time.Duration(e.Seconds) * time.Second)
+	}
+	c.mu.Unlock()
+	if s == nil {
+		return nil, refuse(CodeNoSession, "The session has ended already.")
+	}
+	c.told()
+	return map[string]any{"seconds": e.Seconds}, nil
+}
+
+// watch follows one session until it ends.
+func (c *Controller) watch(s *session) {
+	tick := time.NewTicker(lookEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-tick.C:
+		}
+		link, now := s.site.Link(), c.now()
+		c.mu.Lock()
+		was, until := s.state, s.until
+		if link.Up {
+			s.state, s.heard = StateConnected, now
+		} else {
+			s.state = StateConnecting
+		}
+		changed, away := s.state != was, now.Sub(s.heard) > c.idle
+		c.mu.Unlock()
+		switch {
+		case !now.Before(until):
+			c.end(s.id, EndTime)
+			return
+		case away:
+			c.end(s.id, EndIdle)
+			return
+		case changed:
+			c.told()
+		}
+	}
+}
+
+// end closes a session and says why; false: there is none by that id.
+func (c *Controller) end(id, reason string) bool {
+	c.mu.Lock()
+	s := c.sessions[id]
+	delete(c.sessions, id)
+	c.mu.Unlock()
+	if s == nil {
+		return false
+	}
+	close(s.stop)
+	last := SessionState{Session: s.id, State: StateEnded, Who: s.who, Reason: reason}
+	if s.site != nil {
+		l := s.site.Link()
+		last.Received, last.Sent = l.Received, l.Sent
+		s.site.Close()
+	}
+	c.logf("remote access of %s ended (%s): %d bytes in, %d bytes out", someone(s.who), reason, last.Received, last.Sent)
+	c.told(last)
+	return true
+}
+
+// State is how the device's remote access is now.
+func (c *Controller) State() State {
+	o := c.offered()
+	st := State{Supported: true, Allowed: o.Allowed, Password: c.guard != nil, Networks: o.Networks, Ports: o.Ports, Sessions: []SessionState{}}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.sessions {
+		v := SessionState{Session: s.id, State: s.state, Who: s.who, SecondsLeft: int(s.until.Sub(c.now()).Round(time.Second) / time.Second)}
+		if s.site != nil {
+			l := s.site.Link()
+			v.Received, v.Sent, v.Connections = l.Received, l.Sent, s.site.Connections()
+		}
+		st.Sessions = append(st.Sessions, v)
+	}
+	sort.Slice(st.Sessions, func(a, b int) bool { return st.Sessions[a].Session < st.Sessions[b].Session })
+	return st
+}
+
+// told says how things are now, with the sessions that have just ended.
+func (c *Controller) told(ended ...SessionState) {
+	if c.changed == nil {
+		return
+	}
+	c.tell.Lock()
+	defer c.tell.Unlock()
+	st := c.State()
+	st.Sessions = append(st.Sessions, ended...)
+	c.changed(st)
+}
+
+// Changed is called when the device's own settings changed: switched off, the open sessions end.
+func (c *Controller) Changed() {
+	if !c.offer().Allowed {
+		c.Stop()
+	}
+	c.told()
+}
+
+// Stop ends every session.
+func (c *Controller) Stop() {
+	c.mu.Lock()
+	ids := make([]string, 0, len(c.sessions))
+	for id := range c.sessions {
+		ids = append(ids, id)
+	}
+	c.mu.Unlock()
+	for _, id := range ids {
+		c.end(id, EndStopped)
+	}
+}
+
+// Open is how many sessions are open.
+func (c *Controller) Open() int { c.mu.Lock(); defer c.mu.Unlock(); return len(c.sessions) }
