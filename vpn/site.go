@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -57,7 +58,9 @@ type SiteConfig struct {
 
 // Site is a session at the device: open from NewSite until Close.
 type Site struct {
-	addr   netip.Addr
+	addr netip.Addr
+	// from is the address the session's connections to the device itself come from (not valid: any).
+	from   netip.Addr
 	nets   []netip.Prefix
 	ports  map[uint16]bool
 	net    *netTun
@@ -76,7 +79,7 @@ func NewSite(c SiteConfig) (*Site, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Site{addr: c.Address, nets: nets, ports: map[uint16]bool{}, logf: c.Logf, pings: make(chan struct{}, pingsAtOnce)}
+	s := &Site{addr: c.Address, from: LocalSource(c.PeerAddress), nets: nets, ports: map[uint16]bool{}, logf: c.Logf, pings: make(chan struct{}, pingsAtOnce)}
 	if s.logf == nil {
 		s.logf = func(string, ...any) {}
 	}
@@ -177,25 +180,69 @@ func (s *Site) reaches(a netip.Addr) bool {
 	return false
 }
 
-// target is where a connection to an address and port of the tunnel goes, or false: not let through.
+// target is where a connection to an address and port of the tunnel goes, or false: not let through. The device itself
+// is reached at its offered ports only, by whichever of its addresses; a network's broadcast address is nobody's.
 func (s *Site) target(a netip.AddrPort) (string, bool) {
 	if a.Addr() == s.addr {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(a.Port()))), s.ports[a.Port()]
 	}
-	return a.String(), s.reaches(a.Addr())
+	if !s.reaches(a.Addr()) {
+		return "", false
+	}
+	own, broadcast, err := ownAddress(a.Addr())
+	if err != nil || broadcast {
+		return "", false
+	}
+	return a.String(), !own || s.ports[a.Port()]
+}
+
+// LocalSource is the address a session's connections to the device itself come from, one for each person's address in
+// the tunnel, so that a program on the device can tell the sessions apart. Not every system has these addresses: there
+// they come from 127.0.0.1.
+func LocalSource(person netip.Addr) netip.Addr {
+	if !person.Is4() || !tunnel.Contains(person) {
+		return netip.Addr{}
+	}
+	b := person.As4()
+	return netip.AddrFrom4([4]byte{127, b[1], b[2], b[3]})
+}
+
+// dial connects to what target gave.
+func (s *Site) dial(ctx context.Context, network, to string) (net.Conn, error) {
+	if ap, err := netip.ParseAddrPort(to); err == nil && ap.Addr().IsLoopback() && s.from.IsValid() {
+		var local net.Addr = &net.TCPAddr{IP: s.from.AsSlice()}
+		if network == "udp4" {
+			local = &net.UDPAddr{IP: s.from.AsSlice()}
+		}
+		out, err := (&net.Dialer{LocalAddr: local}).DialContext(ctx, network, to)
+		if err == nil || !errors.Is(err, syscall.EADDRNOTAVAIL) {
+			return out, err
+		}
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, to)
+}
+
+// slot takes one of `most` places, or says there is none.
+func slot(n *atomic.Int64, most int64) bool {
+	if n.Add(1) <= most {
+		return true
+	}
+	n.Add(-1)
+	return false
 }
 
 // tcp joins a connection to the machine it is for. The machine is connected first: one that refuses is refused at the
 // person's end too, and one that does not answer looks as it would on site.
 func (s *Site) tcp(r *tcp.ForwarderRequest) {
 	to, ok := s.target(r.ID().Local)
-	if !ok {
+	if !ok || !slot(&s.open, tcpAtOnce) {
 		r.Complete(true)
 		return
 	}
+	defer s.open.Add(-1)
 	ctx, cancel := context.WithTimeout(s.ctx, dialTimeout)
 	defer cancel()
-	out, err := (&net.Dialer{}).DialContext(ctx, "tcp4", to)
+	out, err := s.dial(ctx, "tcp4", to)
 	if err != nil {
 		r.Complete(connRefused(err))
 		return
@@ -208,8 +255,6 @@ func (s *Site) tcp(r *tcp.ForwarderRequest) {
 		return
 	}
 	r.Complete(false)
-	s.open.Add(1)
-	defer s.open.Add(-1)
 	splice(s.ctx, gonet.NewTCPConn(&wq, ep), out)
 }
 
@@ -241,21 +286,22 @@ func splice(ctx context.Context, a, b net.Conn) {
 // udp joins a flow of datagrams to the machine it is for, until neither side has sent for a while.
 func (s *Site) udp(r *udp.ForwarderRequest) bool {
 	to, ok := s.target(r.ID().Local)
-	if !ok || s.udps.Load() >= udpAtOnce {
+	if !ok || !slot(&s.udps, udpAtOnce) {
 		return true
 	}
 	var wq waiter.Queue
 	ep, terr := r.CreateEndpoint(&wq)
 	if terr != nil {
+		s.udps.Add(-1)
 		return true
 	}
 	in := gonet.NewUDPConn(&wq, ep)
-	out, err := net.Dial("udp4", to)
+	out, err := s.dial(s.ctx, "udp4", to)
 	if err != nil {
+		s.udps.Add(-1)
 		in.Close()
 		return true
 	}
-	s.udps.Add(1)
 	go func() {
 		defer s.udps.Add(-1)
 		relayDatagrams(s.ctx, in, out)

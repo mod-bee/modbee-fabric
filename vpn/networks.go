@@ -65,6 +65,39 @@ func OwnNetworks() []Network {
 	return out
 }
 
+// interfaceAddrs are the computer's own addresses, or a test's.
+var interfaceAddrs = net.InterfaceAddrs
+
+// ownAddress says whether an address is this device's own now, or the broadcast address of a network it is on.
+func ownAddress(a netip.Addr) (own, broadcast bool, err error) {
+	addrs, err := interfaceAddrs()
+	if err != nil {
+		return false, false, err
+	}
+	for _, x := range addrs {
+		p, err := netip.ParsePrefix(x.String())
+		if err != nil || !p.Addr().Is4() {
+			continue
+		}
+		if p.Addr() == a {
+			return true, false, nil
+		}
+		if p.Bits() < 31 && lastOf(p) == a {
+			broadcast = true
+		}
+	}
+	return false, broadcast, nil
+}
+
+// lastOf is the last address of an IPv4 network.
+func lastOf(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().As4()
+	for i := p.Bits(); i < 32; i++ {
+		b[i/8] |= 0x80 >> (i % 8)
+	}
+	return netip.AddrFrom4(b)
+}
+
 func insideName(name string) bool {
 	n := strings.ToLower(name)
 	for _, p := range inside {

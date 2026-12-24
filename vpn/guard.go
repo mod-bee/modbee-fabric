@@ -21,6 +21,7 @@ const (
 	noncesHeld = 16
 	// signedAs and sealedAs keep a signature made for this from being any other the password's key makes.
 	signedAs = "ModBee remote access open\x00"
+	extendAs = "ModBee remote access extend\x00"
 	sealedAs = "ModBee remote access answer\x00"
 )
 
@@ -61,7 +62,7 @@ func NewPasswordGuard(p Password) (*PasswordGuard, error) {
 	return &PasswordGuard{pub: pub, salt: p.Salt, peer: p.Peer, nonces: map[string]time.Time{}, now: time.Now}, nil
 }
 
-// Challenge makes a nonce for one open.
+// Challenge makes a nonce for one open or extend.
 func (g *PasswordGuard) Challenge() (any, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -89,8 +90,20 @@ func (g *PasswordGuard) Challenge() (any, error) {
 // SignedText is what the proof of an open is over (its SHA-256 is signed, the signature r and s, 32 bytes each).
 func SignedText(nonce, offer string) []byte { return []byte(signedAs + nonce + "\x00" + offer) }
 
-// Check takes each nonce once.
-func (g *PasswordGuard) Check(s Signed) error {
+// SignedExtendText is SignedText for an extend.
+func SignedExtendText(nonce, offer string) []byte {
+	return []byte(extendAs + nonce + "\x00" + offer)
+}
+
+// CheckOpen takes each nonce once.
+func (g *PasswordGuard) CheckOpen(s Signed) error { return g.check(s, SignedText(s.Nonce, s.Offer)) }
+
+// CheckExtend takes each nonce once.
+func (g *PasswordGuard) CheckExtend(s Signed) error {
+	return g.check(s, SignedExtendText(s.Nonce, s.Offer))
+}
+
+func (g *PasswordGuard) check(s Signed, text []byte) error {
 	g.mu.Lock()
 	at, ok := g.nonces[s.Nonce]
 	delete(g.nonces, s.Nonce)
@@ -102,7 +115,7 @@ func (g *PasswordGuard) Check(s Signed) error {
 	if err != nil || len(sig) != 64 {
 		return errors.New("it is not signed")
 	}
-	h := sha256.Sum256(SignedText(s.Nonce, s.Offer))
+	h := sha256.Sum256(text)
 	if !ecdsa.Verify(g.pub, h[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
 		return errors.New("it is wrong")
 	}

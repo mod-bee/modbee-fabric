@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,16 +37,19 @@ type Offer struct {
 	Networks []Network
 	// Ports of the device itself.
 	Ports []Port
+	// Device is what the device goes by: its MQTT login's topic prefix. One with a Guard needs it.
+	Device string
 	// Host is the address the device reaches its MQTT broker at: where a server given as ":port" is.
 	Host string
 }
 
-// Guard checks opens on a device with a password. A device without one needs no Guard.
+// Guard checks opens and extends on a device with a password. A device without one needs no Guard.
 type Guard interface {
-	// Challenge is what the person's program needs to sign the next open (JSON, passed on as it is).
+	// Challenge is what the person's program needs to sign the next open or extend (JSON, passed on as it is).
 	Challenge() (any, error)
-	// Check accepts a signed open, once.
-	Check(s Signed) error
+	// CheckOpen accepts a signed open, once; CheckExtend a signed extend.
+	CheckOpen(s Signed) error
+	CheckExtend(s Signed) error
 	// Seal proves an answer to the program that signed.
 	Seal(answer string, s Signed) (string, error)
 }
@@ -76,6 +80,7 @@ type siteEnd interface {
 type session struct {
 	id, who string
 	nets    []string
+	ports   []Port
 	site    siteEnd
 	state   string
 	until   time.Time
@@ -139,11 +144,7 @@ func (c *Controller) Do(cmd string, args json.RawMessage) (any, error) {
 	case "open":
 		return c.takeOpen(args)
 	case "extend":
-		var e Extend
-		if err := json.Unmarshal(args, &e); err != nil {
-			return nil, refuse(CodeInvalid, "This is not a request to extend a session.")
-		}
-		return c.extend(e)
+		return c.takeExtend(args)
 	case "close":
 		var e Close
 		if err := json.Unmarshal(args, &e); err != nil {
@@ -157,28 +158,70 @@ func (c *Controller) Do(cmd string, args json.RawMessage) (any, error) {
 	return nil, refuse(CodeInvalid, "%q is not a command of remote access.", cmd)
 }
 
-func (c *Controller) takeOpen(args json.RawMessage) (any, error) {
-	if c.guard == nil {
-		var o Open
-		if err := json.Unmarshal(args, &o); err != nil {
-			return nil, refuse(CodeInvalid, "This is not a request to open a session.")
-		}
-		return c.openSession(o)
-	}
+// signed reads what a person's program signed, after `check` took the signature.
+func signed(args json.RawMessage, check func(Signed) error) (Signed, error) {
 	var s Signed
 	if err := json.Unmarshal(args, &s); err != nil || s.Offer == "" || s.Proof == "" {
-		return nil, refuse(CodePassword, "This device asks for its password.")
+		return s, refuse(CodePassword, "This device asks for its password.")
 	}
-	if err := c.guard.Check(s); err != nil {
-		return nil, refuse(CodePassword, "The device did not accept the password: %v", err)
+	if err := check(s); err != nil {
+		return s, refuse(CodePassword, "The device did not accept the password: %v", err)
+	}
+	return s, nil
+}
+
+// forThis refuses a request made for another device. What a password signed must name this one.
+func (c *Controller) forThis(device string) error {
+	own := c.offer().Device
+	switch {
+	case c.guard != nil && own == "":
+		return refuse(CodeFailed, "This device does not know its own name, so it cannot check who the request is for.")
+	case device != own && (c.guard != nil || device != "" && own != ""):
+		return refuse(CodeInvalid, "This request is for another device.")
+	}
+	return nil
+}
+
+func (c *Controller) takeExtend(args json.RawMessage) (any, error) {
+	if c.guard != nil {
+		s, err := signed(args, c.guard.CheckExtend)
+		if err != nil {
+			return nil, err
+		}
+		args = json.RawMessage(s.Offer)
+	}
+	var e Extend
+	if err := json.Unmarshal(args, &e); err != nil {
+		return nil, refuse(CodeInvalid, "This is not a request to extend a session.")
+	}
+	if err := c.forThis(e.Device); err != nil {
+		return nil, err
+	}
+	return c.extend(e)
+}
+
+func (c *Controller) takeOpen(args json.RawMessage) (any, error) {
+	var s Signed
+	if c.guard != nil {
+		var err error
+		if s, err = signed(args, c.guard.CheckOpen); err != nil {
+			return nil, err
+		}
+		args = json.RawMessage(s.Offer)
 	}
 	var o Open
-	if err := json.Unmarshal([]byte(s.Offer), &o); err != nil {
+	if err := json.Unmarshal(args, &o); err != nil {
 		return nil, refuse(CodeInvalid, "This is not a request to open a session.")
+	}
+	if err := c.forThis(o.Device); err != nil {
+		return nil, err
 	}
 	opened, err := c.openSession(o)
 	if err != nil {
 		return nil, err
+	}
+	if c.guard == nil {
+		return opened, nil
 	}
 	b, _ := json.Marshal(opened)
 	seal, err := c.guard.Seal(string(b), s)
@@ -241,10 +284,15 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 		return nil, refuse(CodeBusy, "%d people are connected already, as many as this device takes.", c.max)
 	}
 	now := c.now()
-	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stop: make(chan struct{})}
+	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: of.Ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stop: make(chan struct{})}
 	c.sessions[o.Session] = s
 	c.mu.Unlock()
 
+	// A change of the settings after the look above did not see this session, so it is looked at again.
+	if !c.offered().covers(s) {
+		c.end(o.Session, EndStopped)
+		return nil, refuse(CodeOff, "Remote access was switched off, or changed, at this device while the session opened.")
+	}
 	key, err := NewKey()
 	var site siteEnd
 	if err == nil {
@@ -401,8 +449,21 @@ func cidrs(nets []Network) []string {
 	return out
 }
 
+// covers says whether an offer still holds for a session: switched on, with every network and port the session reaches.
+func (o Offer) covers(s *session) bool {
+	if _, err := narrow(o.Networks, s.nets); err != nil || !o.Allowed {
+		return false
+	}
+	for _, p := range s.ports {
+		if !slices.ContainsFunc(o.Ports, func(q Port) bool { return q.Port == p.Port }) {
+			return false
+		}
+	}
+	return true
+}
+
 // Changed is called when the device's own settings changed: switched off, the open sessions end, and so does one that
-// reaches a network no longer offered.
+// reaches a network or a port no longer offered.
 func (c *Controller) Changed() {
 	of := c.offered()
 	if !of.Allowed {
@@ -411,7 +472,7 @@ func (c *Controller) Changed() {
 	var gone []string
 	c.mu.Lock()
 	for id, s := range c.sessions {
-		if _, err := narrow(of.Networks, s.nets); err != nil {
+		if !of.covers(s) {
 			gone = append(gone, id)
 		}
 	}

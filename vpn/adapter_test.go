@@ -80,6 +80,7 @@ func (p *paper) add(r route) error {
 			return errExists
 		}
 	}
+	r.ours = true
 	p.present = append(p.present, r)
 	return nil
 }
@@ -123,7 +124,7 @@ func TestAnAdapterRoutesTheSessionsNetworksAndNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := append(slices.Clone(before), "10.20.0.0/16", "172.20.1.7/32", "100.64.7.1/32"); !slices.Equal(pc.to(), want) {
+	if want := append(slices.Clone(before), "100.64.7.1/32", "10.20.0.0/16", "172.20.1.7/32"); !slices.Equal(pc.to(), want) {
 		t.Fatalf("routes %v, want %v", pc.to(), want)
 	}
 	a.Close()
@@ -153,11 +154,12 @@ func TestAnAdapterRefusesTheComputersOwnNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := pc.to()[2:]; !slices.Equal(got, []string{"192.168.1.0/25", "192.168.1.128/25", "100.64.7.1/32"}) {
+	if got := pc.to()[2:]; !slices.Equal(got, []string{"100.64.7.1/32", "192.168.1.0/25", "192.168.1.128/25"}) {
 		t.Errorf("routes %v", got)
 	}
 	// A second session to the same addresses is told so and leaves the first alone.
 	var o *OverlapError
+	c.Address, c.PeerAddress = netip.MustParseAddr("100.64.8.2"), netip.MustParseAddr("100.64.8.1")
 	if _, err := newAdapter(c, pc); !errors.As(err, &o) || o.Network != "192.168.1.0/24" || pc.open != 1 || len(pc.present) != 5 {
 		t.Errorf("a second session to the same network: %v, routes %v", err, pc.to())
 	}
@@ -241,5 +243,26 @@ func TestThisComputersRoutesAreRead(t *testing.T) {
 	}
 	if _, ok, err := thisComputer().best(netip.MustParseAddr("127.0.0.1")); ok || err != nil {
 		t.Errorf("this computer itself is said to be on a network: %v %v", ok, err)
+	}
+}
+
+func TestARouteThatAKilledSessionLeftIsRemovedByTheNext(t *testing.T) {
+	pc := office()
+	left := route{to: netip.MustParsePrefix("10.1.2.3/32"), via: netip.MustParseAddr("10.9.9.1"), on: 7, name: "wlan0", ours: true}
+	pc.present = append(pc.present, left)
+	a, err := newAdapter(sessionTo("10.1.2.3:51820", "10.0.0.0/8"), pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _ := pc.best(netip.MustParseAddr("10.1.2.3")); r.via.String() != "192.168.1.1" {
+		t.Errorf("the server is reached by %+v", r)
+	}
+	// While a session lives, its way to the server is nobody else's to remove.
+	if err := sweep(pc); err != nil || len(pc.present) != 5 {
+		t.Errorf("a living session's routes: %v %v", pc.to(), err)
+	}
+	a.Close()
+	if len(pc.present) != 2 {
+		t.Errorf("left behind: %v", pc.to())
 	}
 }

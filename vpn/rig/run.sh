@@ -39,6 +39,7 @@ $RUN --name $P-server --network $P-out --ip $OUT.5 alpine:3.22 /rig/rig server 1
 $RUN --name $P-plc --network $P-plant --ip $PLANT.10 alpine:3.22 /rig/rig machine PLC >/dev/null || exit 1
 $RUN --name $P-site --network $P-out --ip $OUT.6 alpine:3.22 sleep 3600 >/dev/null || exit 1
 docker network connect --ip $PLANT.6 $P-plant $P-site || exit 1
+docker network connect --ip $OUT.8 $P-out $P-plc || exit 1
 docker exec -d $P-site /rig/rig machine DEVICE
 $RUN --name $P-person --network $P-out --ip $OUT.7 --cap-add NET_ADMIN --device /dev/net/tun $P-person sleep 3600 >/dev/null || exit 1
 
@@ -83,6 +84,7 @@ up "\"$PLANT.0/24\""
 has "up" "$LINE" '"ok":true'
 hear '"state":"connected"'; check "connected" $? "$LINE"
 has "the PLC answers at its own address, asked by the device" "$(in_person curl -s -m 10 http://$PLANT.10/)" "PLC asked by $PLANT.6"
+in_person curl -s -m 5 http://$PLANT.6/ >/dev/null; [ $? != 0 ]; check "a port the device does not offer is shut at its own address on the network too" $?
 has "1 MB comes over" "$(in_person sh -c "curl -s -m 20 http://$PLANT.10/big | wc -c")" 1048576
 has "udp" "$(in_person sh -c "echo hi | nc -u -w 2 $PLANT.10 80")" "PLC over udp"
 in_person ping -c 2 -W 5 $PLANT.10 >/dev/null; check "ping" $?
@@ -108,13 +110,18 @@ up "\"$OUT.0/24\"" ',"allowOverlap":true'
 has "allowed when asked for" "$LINE" '"ok":true'
 hear '"state":"connected"'; check "connected, the server being in that network" $? "$LINE"
 has "the server keeps its way" "$(in_person ip route get $OUT.5)" "dev eth0"
-has "the rest of it is at the other end" "$(in_person curl -s -m 10 http://$OUT.6/)" "DEVICE asked by"
-has "over the tunnel" "$(in_person ip route get $OUT.6)" "dev modbee0"
+has "the rest of it is at the other end" "$(in_person curl -s -m 10 http://$OUT.8/)" "PLC asked by $OUT.6"
+has "over the tunnel" "$(in_person ip route get $OUT.8)" "dev modbee0"
 docker exec $P-person pkill -9 -f 'modbee-vpn client'
 wait "$C_JOB" 2>/dev/null; exec 7<&- 8>&-
 no_adapter; check "killed, its adapter is gone" $?
 LEFT=$(diff <(echo "$BEFORE") <(computer)); echo "     left by a kill -9: ${LEFT:-nothing}"
-in_person ip route del $OUT.5/32 2>/dev/null >&2
+start root
+session $PLANT.0/24
+up "\"$PLANT.0/24\""
+hear '"state":"connected"'; check "connected again after a kill" $? "$LINE"
+ask '{"id":5,"cmd":"down","session":"s"}'; stop
+same "the next session removes what the killed one left" "$BEFORE" "$(computer)"
 
 echo "== an ordinary user, through polkit"
 docker exec $P-person sh -c 'dbus-daemon --system --fork; mkdir -p /etc/polkit-1/rules.d

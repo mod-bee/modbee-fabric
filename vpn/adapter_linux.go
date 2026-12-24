@@ -19,6 +19,9 @@ import (
 // linux is a computer whose routes are read and set over the kernel's route socket.
 type linux struct{}
 
+// routeOf marks the routes of a session: the kernel keeps who set each route, and this number is nobody else's.
+const routeOf = 77
+
 func thisComputer() computer { return linux{} }
 
 func (linux) ready() error { return nil }
@@ -85,7 +88,7 @@ func routeMessage(r route) []byte {
 	if r.via.IsValid() {
 		scope = unix.RT_SCOPE_UNIVERSE
 	}
-	msg := []byte{unix.AF_INET, byte(r.to.Bits()), 0, 0, unix.RT_TABLE_MAIN, unix.RTPROT_STATIC, scope, unix.RTN_UNICAST, 0, 0, 0, 0}
+	msg := []byte{unix.AF_INET, byte(r.to.Bits()), 0, 0, unix.RT_TABLE_MAIN, routeOf, scope, unix.RTN_UNICAST, 0, 0, 0, 0}
 	msg = attr(msg, unix.RTA_DST, r.to.Addr().AsSlice())
 	msg = attr(msg, unix.RTA_OIF, binary.NativeEndian.AppendUint32(nil, uint32(r.on)))
 	if r.via.IsValid() {
@@ -140,6 +143,7 @@ func readRoute(m syscall.NetlinkMessage) (r route, table uint32, kind byte, err 
 		return r, 0, 0, errors.New("not a route")
 	}
 	table, kind = uint32(m.Data[4]), m.Data[7]
+	r.ours = m.Data[5] == routeOf
 	to := netip.IPv4Unspecified()
 	as, err := syscall.ParseNetlinkRouteAttr(&m)
 	if err != nil {

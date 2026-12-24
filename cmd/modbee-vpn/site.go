@@ -26,6 +26,8 @@ type siteConfig struct {
 	Networks []vpn.Network `json:"networks"`
 	Ports    []vpn.Port    `json:"ports"`
 	Host     string        `json:"host"`
+	// Device is the MQTT login's topic prefix; a device with a password needs it.
+	Device   string        `json:"device"`
 	Password *vpn.Password `json:"password,omitempty"`
 }
 
@@ -43,7 +45,7 @@ func runSite(in io.Reader, out io.Writer) error {
 	offer := func() vpn.Offer {
 		cmu.Lock()
 		defer cmu.Unlock()
-		return vpn.Offer{Allowed: cfg.Allowed, Networks: cfg.Networks, Ports: cfg.Ports, Host: cfg.Host}
+		return vpn.Offer{Allowed: cfg.Allowed, Networks: cfg.Networks, Ports: cfg.Ports, Host: cfg.Host, Device: cfg.Device}
 	}
 	var c *vpn.Controller
 	var asked sync.WaitGroup

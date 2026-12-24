@@ -57,18 +57,19 @@ func (darwin) address(t tun.Device, _ int, a netip.Addr) error {
 	return system("/sbin/ifconfig", name, "inet", a.String(), a.String(), "netmask", "255.255.255.255", "up")
 }
 
-func (darwin) add(r route) error { return routeCommand("add", r) }
+// add marks the route with the flag the system leaves to programs that set routes.
+func (darwin) add(r route) error { return routeCommand("add", r, "-proto1") }
 
 func (darwin) remove(r route) error { return routeCommand("delete", r) }
 
-func routeCommand(verb string, r route) error {
+func routeCommand(verb string, r route, more ...string) error {
 	args := []string{"-q", "-n", verb, "-inet", r.to.String()}
 	if r.via.IsValid() {
 		args = append(args, r.via.String())
 	} else {
 		args = append(args, "-interface", r.name)
 	}
-	return system("/sbin/route", args...)
+	return system("/sbin/route", append(args, more...)...)
 }
 
 // system runs one of the system's programs. route ends with 0 on some failures and only says them.
@@ -117,7 +118,7 @@ func (darwin) routes() ([]route, error) {
 }
 
 func readRoute(m *netroute.RouteMessage) (route, bool) {
-	r := route{on: m.Index}
+	r := route{on: m.Index, ours: m.Flags&unix.RTF_PROTO1 != 0}
 	if len(m.Addrs) <= unix.RTAX_GATEWAY {
 		return r, false
 	}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -137,6 +138,8 @@ func TestASessionReachesMachinesOnTheDevicesNetworks(t *testing.T) {
 		}
 	}
 	port := echoServer(t, machine)
+	// This computer stands for another machine on the network: the device does not know the address as its own.
+	withAddresses(t, "127.0.0.1/8")
 	s, c := pair(t, own[:1], nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -276,4 +279,100 @@ func TestAnIdleEndIsFoundAgainByAServerThatRestarted(t *testing.T) {
 	at = [2]*net.UDPAddr{}
 	mu.Unlock()
 	both("the server did not find both ends again")
+}
+
+// withAddresses gives the computer addresses of the test's own.
+func withAddresses(t *testing.T, cidrs ...string) {
+	t.Helper()
+	was := interfaceAddrs
+	t.Cleanup(func() { interfaceAddrs = was })
+	interfaceAddrs = func() ([]net.Addr, error) {
+		var out []net.Addr
+		for _, c := range cidrs {
+			ip, n, err := net.ParseCIDR(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, &net.IPNet{IP: ip, Mask: n.Mask})
+		}
+		return out, nil
+	}
+}
+
+func TestTheDeviceIsReachedAtItsOfferedPortsOnlyByAnyOfItsAddresses(t *testing.T) {
+	withAddresses(t, "127.0.0.1/8", "192.168.1.5/24", "10.0.0.2/31")
+	s := &Site{addr: siteAddr, ports: map[uint16]bool{5020: true}, nets: []netip.Prefix{netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("10.0.0.2/31")}}
+	for to, want := range map[string]bool{
+		"100.64.7.1:5020": true, "100.64.7.1:22": false,
+		"192.168.1.5:5020": true, "192.168.1.5:22": false, "10.0.0.2:22": false,
+		"192.168.1.6:22": true, "10.0.0.3:22": true, "192.168.7.255:22": true,
+		"192.168.1.255:47808": false, "172.16.0.1:22": false,
+	} {
+		if _, ok := s.target(netip.MustParseAddrPort(to)); ok != want {
+			t.Errorf("%s is let through: %v", to, ok)
+		}
+	}
+	interfaceAddrs = func() ([]net.Addr, error) { return nil, net.ErrClosed }
+	if _, ok := s.target(netip.MustParseAddrPort("192.168.1.6:22")); ok {
+		t.Error("the device does not know its own addresses, and lets everything through")
+	}
+}
+
+func TestASessionOpensNoMoreConnectionsThanItMay(t *testing.T) {
+	port := echoServer(t, "127.0.0.1")
+	s, c := pair(t, nil, []Port{{Port: port, Name: "echo"}})
+	s.open.Store(tcpAtOnce - 1)
+	to := net.JoinHostPort(siteAddr.String(), strconv.Itoa(int(port)))
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	first, err := c.Dial(ctx, "tcp", to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err := c.Dial(ctx, "tcp", to); err == nil {
+		second.Close()
+		t.Fatal("one more connection than a session may open")
+	}
+	first.Close()
+	for end := time.Now().Add(5 * time.Second); s.open.Load() != tcpAtOnce-1; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the connection's place is not free again: %d", s.open.Load())
+		}
+	}
+	if third, err := c.Dial(ctx, "tcp", to); err != nil {
+		t.Fatalf("a freed place: %v", err)
+	} else {
+		third.Close()
+	}
+}
+
+func TestADeviceCanTellSessionsApartByWhereTheyComeFrom(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS has 127.0.0.1 only")
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	from := make(chan string, 1)
+	go func() {
+		if in, err := l.Accept(); err == nil {
+			h, _, _ := net.SplitHostPort(in.RemoteAddr().String())
+			from <- h
+			in.Close()
+		}
+	}()
+	port := uint16(l.Addr().(*net.TCPAddr).Port)
+	_, c := pair(t, nil, []Port{{Port: port, Name: "web"}})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	in, err := c.Dial(ctx, "tcp", net.JoinHostPort(siteAddr.String(), strconv.Itoa(int(port))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	if got := <-from; got != "127.64.7.2" || got != LocalSource(personAddr).String() {
+		t.Errorf("it came from %s", got)
+	}
 }

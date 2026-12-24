@@ -38,7 +38,7 @@ server roles share.
 
 ## Build and test
 
-Go 1.27.4.
+Go 1.27.5.
 
 ```bash
 go vet ./... && GOOS=windows go vet ./...

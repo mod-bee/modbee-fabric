@@ -220,6 +220,8 @@ func TestADeviceWithAPasswordTakesOnlySignedOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := newRig(g)
+	r.offer.Device = "line-1/plc-7"
+	mine := func(id string) Open { o := anOpen(id); o.Device = "line-1/plc-7"; return o }
 	challenge := func() string {
 		_, res := r.ask(t, "challenge", nil)
 		var c Challenge
@@ -228,20 +230,21 @@ func TestADeviceWithAPasswordTakesOnlySignedOpens(t *testing.T) {
 		}
 		return c.Nonce
 	}
-	sign := func(nonce, offer string) Signed {
-		h := sha256.Sum256(SignedText(nonce, offer))
+	signText := func(nonce, offer string, text []byte) Signed {
+		h := sha256.Sum256(text)
 		x, y, _ := ecdsa.Sign(rand.Reader, key, h[:])
 		sig := make([]byte, 64)
 		x.FillBytes(sig[:32])
 		y.FillBytes(sig[32:])
 		return Signed{Offer: offer, Nonce: nonce, Proof: base64.StdEncoding.EncodeToString(sig)}
 	}
+	sign := func(nonce, offer string) Signed { return signText(nonce, offer, SignedText(nonce, offer)) }
 	if a, _ := r.ask(t, "open", anOpen("s0")); a.Code != CodePassword {
 		t.Fatalf("an unsigned open: %+v", a)
 	}
-	b, _ := json.Marshal(anOpen("s1"))
+	b, _ := json.Marshal(mine("s1"))
 	good := sign(challenge(), string(b))
-	other, _ := json.Marshal(anOpen("s1"))
+	other, _ := json.Marshal(mine("s1"))
 	if a, _ := r.ask(t, "open", Signed{Offer: string(other), Nonce: good.Nonce, Proof: good.Proof}); a.Code != CodePassword {
 		t.Fatalf("an open changed on its way: %+v", a)
 	}
@@ -254,9 +257,60 @@ func TestADeviceWithAPasswordTakesOnlySignedOpens(t *testing.T) {
 	if a, _ := r.ask(t, "open", good); a.Code != CodePassword {
 		t.Fatalf("the same open again: %+v", a)
 	}
+	// More time is signed too, for this device, and an open's signature is not one for it.
+	more, _ := json.Marshal(Extend{Session: "s1", Seconds: 7200, Device: "line-1/plc-7"})
+	if a, _ := r.ask(t, "extend", Extend{Session: "s1", Seconds: 7200}); a.Code != CodePassword {
+		t.Fatalf("an unsigned extend: %+v", a)
+	}
+	if a, _ := r.ask(t, "extend", sign(challenge(), string(more))); a.Code != CodePassword {
+		t.Fatalf("an extend signed as an open: %+v", a)
+	}
+	n := challenge()
+	if a, _ := r.ask(t, "extend", signText(n, string(more), SignedExtendText(n, string(more)))); !a.OK {
+		t.Fatalf("a signed extend: %+v", a)
+	}
+	// Signed for another controller with the same password, or for none.
+	for _, name := range []string{"line-1/plc-8", ""} {
+		o := mine("s2")
+		o.Device = name
+		elsewhere, _ := json.Marshal(o)
+		if a, _ := r.ask(t, "open", sign(challenge(), string(elsewhere))); a.Code != CodeInvalid {
+			t.Fatalf("an open for %q: %+v", name, a)
+		}
+	}
 	late := sign(challenge(), string(b))
 	g.now = func() time.Time { return time.Now().Add(3 * time.Minute) }
 	if a, _ := r.ask(t, "open", late); a.Code != CodePassword {
 		t.Fatalf("a late open: %+v", a)
 	}
+}
+
+func TestASessionDoesNotOpenOnceSwitchedOffMeanwhile(t *testing.T) {
+	r := newRig(nil)
+	// The switch goes off between the controller's look at it and the session being on its list, unseen by Changed.
+	looks := 0
+	r.c.offer = func() Offer {
+		looks++
+		o := r.offer
+		o.Allowed = looks <= 2
+		return o
+	}
+	if a, _ := r.ask(t, "open", anOpen("s1")); a.OK || a.Code != CodeOff {
+		t.Fatalf("open: %+v", a)
+	}
+	if r.c.Open() != 0 || len(r.ends) != 0 {
+		t.Fatalf("%d sessions, %d tunnels", r.c.Open(), len(r.ends))
+	}
+}
+
+func TestASessionEndsWithAPortThatIsOfferedNoMore(t *testing.T) {
+	r := newRig(nil)
+	if a, _ := r.ask(t, "open", anOpen("s1")); !a.OK {
+		t.Fatalf("open: %+v", a)
+	}
+	r.mu.Lock()
+	r.offer.Ports = nil
+	r.mu.Unlock()
+	r.c.Changed()
+	r.until(t, "that it ended", ended("s1", EndStopped))
 }

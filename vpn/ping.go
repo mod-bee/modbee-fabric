@@ -35,8 +35,10 @@ func (s *Site) ping(pkt []byte) bool {
 		return true
 	}
 	to := ip.DestinationAddress()
-	if to != s.addr && !s.reaches(to) {
-		return true
+	if to != s.addr {
+		if _, broadcast, err := ownAddress(to); err != nil || broadcast || !s.reaches(to) {
+			return true
+		}
 	}
 	select {
 	case s.pings <- struct{}{}:

@@ -113,6 +113,10 @@ func (win) address(_ tun.Device, on int, a netip.Addr) error {
 	return nil
 }
 
+// routeOf marks the routes of a session, by a metric nobody chooses. It decides nothing: each is the narrowest route to
+// its addresses.
+const routeOf = 7851
+
 func routeRow(r route) (*windows.MibIpForwardRow2, error) {
 	var row windows.MibIpForwardRow2
 	if err := initRoute.Find(); err != nil {
@@ -127,7 +131,7 @@ func routeRow(r route) (*windows.MibIpForwardRow2, error) {
 		hop.Addr = r.via.As4()
 	}
 	*(*windows.RawSockaddrInet4)(unsafe.Pointer(&row.NextHop)) = hop
-	row.Metric = 0
+	row.Metric = routeOf
 	return &row, nil
 }
 
@@ -184,7 +188,7 @@ func readRoute(row *windows.MibIpForwardRow2) (route, bool) {
 	if to.Family != windows.AF_INET || row.DestinationPrefix.PrefixLength > 32 {
 		return route{}, false
 	}
-	r := route{to: netip.PrefixFrom(netip.AddrFrom4(to.Addr), int(row.DestinationPrefix.PrefixLength)).Masked(), on: int(row.InterfaceIndex)}
+	r := route{to: netip.PrefixFrom(netip.AddrFrom4(to.Addr), int(row.DestinationPrefix.PrefixLength)).Masked(), on: int(row.InterfaceIndex), ours: row.Metric == routeOf}
 	if hop := (*windows.RawSockaddrInet4)(unsafe.Pointer(&row.NextHop)); hop.Family == windows.AF_INET && hop.Addr != [4]byte{} {
 		r.via = netip.AddrFrom4(hop.Addr)
 	}

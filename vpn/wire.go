@@ -13,9 +13,9 @@ import "encoding/json"
 // opens a session by itself, and closes each when its time is over whatever became of the network.
 //
 //	get        what the device offers and its sessions, with what they carried so far
-//	challenge  a device with a password: what the person's program needs to sign the next open (Challenge)
+//	challenge  a device with a password: what the person's program needs to sign the next open or extend (Challenge)
 //	open       opens a session (Open, or Signed on a device with a password); answered with Opened, or Sealed
-//	extend     gives a session more time (Extend)
+//	extend     gives a session more time (Extend, or Signed on a device with a password)
 //	close      ends a session (Close)
 
 // Request is what a device is asked.
@@ -63,6 +63,9 @@ type Open struct {
 	Networks []string `json:"networks"`
 	// Who opened it, as the device shows it.
 	Who string `json:"who,omitempty"`
+	// Device is the device it is for (Offer.Device). One with a password takes only an open that names it, so two with
+	// the same password cannot be passed off as each other: the person's program checks the name before it signs.
+	Device string `json:"device,omitempty"`
 }
 
 // Opened is a device's end of a session.
@@ -76,7 +79,7 @@ type Opened struct {
 	Seconds  int       `json:"seconds"`
 }
 
-// Signed is an open on a device with a password. Offer is an Open as JSON text and Proof the signature the device
+// Signed is an open, or an extend, on a device with a password. Offer is an Open (an Extend) as JSON text and Proof the signature the device
 // checks over exactly that text and its challenge's nonce, so what lies between the two ends can change neither.
 type Signed struct {
 	Offer string `json:"offer"`
@@ -84,16 +87,17 @@ type Signed struct {
 	Proof string `json:"proof"`
 }
 
-// Sealed is the answer to a Signed: Answer is an Opened as JSON text, Seal what proves the device wrote it.
+// Sealed is the answer to a signed open: Answer is an Opened as JSON text, Seal what proves the device wrote it.
 type Sealed struct {
 	Answer string `json:"answer"`
 	Seal   string `json:"seal"`
 }
 
-// Extend gives a session `Seconds` from now.
+// Extend gives a session `Seconds` from now; Device as in Open.
 type Extend struct {
 	Session string `json:"session"`
 	Seconds int    `json:"seconds"`
+	Device  string `json:"device,omitempty"`
 }
 
 // Close ends a session.

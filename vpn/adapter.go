@@ -51,6 +51,8 @@ type route struct {
 	// on is the adapter's index, name its name.
 	on   int
 	name string
+	// ours: a session added it (computer.add marks them all).
+	ours bool
 }
 
 // computer is what an Adapter needs of the system it runs on.
@@ -65,7 +67,7 @@ type computer interface {
 	tunnel() (tun.Device, int, error)
 	// address gives the adapter its one address and puts it to work.
 	address(t tun.Device, on int, a netip.Addr) error
-	// add adds a route until the computer restarts; errExists: there is one to exactly that network already.
+	// add adds a route until the computer restarts, marked as a session's; errExists: there is one to exactly that network already.
 	add(route) error
 	remove(route) error
 }
@@ -73,7 +75,7 @@ type computer interface {
 // Adapter is a session at the person's computer as a network adapter: every program on the computer reaches the
 // device and its networks at their own addresses. It needs administrator rights.
 //
-// Only the session's networks and the device's address are routed to it. The default route and the name servers stay
+// Nothing at the other end reaches this computer by itself (fence). Only the session's networks and the device's address are routed to it. The default route and the name servers stay
 // as they are. Where AllowOverlap lets it take a network the computer is on, the computer's own machines at those
 // addresses are out of reach until Close; a wider network leaves the computer's own, narrower ones alone.
 type Adapter struct {
@@ -111,6 +113,9 @@ func newAdapter(c ClientConfig, pc computer) (*Adapter, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := sweep(pc); err != nil {
+		return nil, err
+	}
 	nets, routed, err := plan(c, pc)
 	if err != nil {
 		return nil, err
@@ -131,8 +136,17 @@ func newAdapter(c ClientConfig, pc computer) (*Adapter, error) {
 		_ = t.Close()
 		return nil, err
 	}
-	if a.dev, err = startWireGuard(t, c.Key, c.PeerKey, at.String(), append(nets, netip.PrefixFrom(c.PeerAddress, 32)), c.Logf); err != nil {
+	if a.dev, err = startWireGuard(newFence(t, c.Address), c.Key, c.PeerKey, at.String(), append(nets, netip.PrefixFrom(c.PeerAddress, 32)), c.Logf); err != nil {
 		return nil, err
+	}
+	// The device's address goes first: by it other sessions know that this one lives (sweep).
+	device := len(routed) - 1
+	if err = a.route(pc, route{to: routed[device], src: c.Address, on: on, name: a.name}); err != nil {
+		a.Close()
+		if errors.Is(err, errExists) {
+			return nil, &OverlapError{Network: routed[device].String(), Own: routed[device].String()}
+		}
+		return nil, fmt.Errorf("the route to %s: %w", routed[device], err)
 	}
 	if keep != nil {
 		// The server's own route may be there already; then it is not this session's to remove.
@@ -141,7 +155,7 @@ func newAdapter(c ClientConfig, pc computer) (*Adapter, error) {
 			return nil, fmt.Errorf("the route to the VPN server %s: %w", at.Addr(), err)
 		}
 	}
-	for _, n := range routed {
+	for _, n := range routed[:device] {
 		if err = a.route(pc, route{to: n, src: c.Address, on: on, name: a.name}); err != nil {
 			a.Close()
 			if errors.Is(err, errExists) {
@@ -159,6 +173,30 @@ func (a *Adapter) route(pc computer, r route) error {
 		return err
 	}
 	a.undo = append(a.undo, func() { _ = pc.remove(r) })
+	return nil
+}
+
+// sweep removes the way to a VPN server that a session left on the computer when its program was killed: on another
+// network it would lead nowhere. A session that lives has its device's address routed too.
+func sweep(pc computer) error {
+	rs, err := pc.routes()
+	if err != nil {
+		return fmt.Errorf("this computer's networks: %w", err)
+	}
+	var left []route
+	for _, r := range rs {
+		if r.ours && tunnel.Contains(r.to.Addr()) {
+			return nil
+		}
+		if r.ours {
+			left = append(left, r)
+		}
+	}
+	for _, r := range left {
+		if err := pc.remove(r); err != nil {
+			return fmt.Errorf("removing the route to %s that an earlier session left: %w", r.to, err)
+		}
+	}
 	return nil
 }
 
@@ -280,7 +318,7 @@ func serverRoute(server netip.Addr, routed []netip.Prefix, c ClientConfig, pc co
 	if !ok {
 		return nil, nil
 	}
-	r.to, r.src = netip.PrefixFrom(server, 32), netip.Addr{}
+	r.to, r.src, r.ours = netip.PrefixFrom(server, 32), netip.Addr{}, false
 	return &r, nil
 }
 

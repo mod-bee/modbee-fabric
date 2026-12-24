@@ -20,7 +20,7 @@ jobs:
           token: ${{ secrets.PLATFORM_READ_TOKEN }}
       - uses: actions/setup-go@v5
         with:
-          go-version: 1.27.4
+          go-version: 1.27.5
       - run: gofmt -l . | tee /dev/stderr | (! read)
       - run: go vet ./...
       - run: GOOS=windows go vet ./...
