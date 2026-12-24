@@ -97,6 +97,13 @@ func TestNothingAtTheOtherEndReachesThePersonsComputerByItself(t *testing.T) {
 			t.Errorf("%s is let in: %v", c.what, !c.in)
 		}
 	}
+	// A machine that goes on sending is answered for as long as it does.
+	for range 3 {
+		at = at.Add(udpAnswers - time.Second)
+		if !f.admits(packet(protoUDP, plc, personAddr, 0, datagram(47808, 40000))) {
+			t.Fatal("a stream that only comes in is cut")
+		}
+	}
 	at = at.Add(udpAnswers + time.Second)
 	if f.admits(packet(protoUDP, plc, personAddr, 0, datagram(47808, 40000))) {
 		t.Error("an answer long after the question is let in")

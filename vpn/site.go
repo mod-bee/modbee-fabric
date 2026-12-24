@@ -43,6 +43,10 @@ const (
 	flowBytes = 64 << 10
 )
 
+// halfIdle is how long a connection stays that one end has finished with while the other sends nothing: a machine that
+// never closes its side would keep the connection's place.
+var halfIdle = 2 * time.Minute
+
 // SiteConfig is one session at the device.
 type SiteConfig struct {
 	Key     Key
@@ -181,10 +185,12 @@ func (s *Site) reaches(a netip.Addr) bool {
 }
 
 // target is where a connection to an address and port of the tunnel goes, or false: not let through. The device itself
-// is reached at its offered ports only, by whichever of its addresses; a network's broadcast address is nobody's.
+// is reached at its offered ports only, and the same way by whichever of its addresses, so that its programs know the
+// session (LocalSource); a network's own and broadcast addresses are nobody's.
 func (s *Site) target(a netip.AddrPort) (string, bool) {
+	device := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(a.Port())))
 	if a.Addr() == s.addr {
-		return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(a.Port()))), s.ports[a.Port()]
+		return device, s.ports[a.Port()]
 	}
 	if !s.reaches(a.Addr()) {
 		return "", false
@@ -193,7 +199,10 @@ func (s *Site) target(a netip.AddrPort) (string, bool) {
 	if err != nil || broadcast {
 		return "", false
 	}
-	return a.String(), !own || s.ports[a.Port()]
+	if own {
+		return device, s.ports[a.Port()]
+	}
+	return a.String(), true
 }
 
 // LocalSource is the address a session's connections to the device itself come from, one for each person's address in
@@ -260,15 +269,32 @@ func (s *Site) tcp(r *tcp.ForwarderRequest) {
 
 type halfCloser interface{ CloseWrite() error }
 
-// splice carries bytes both ways until both ways have ended; one end closing its way closes it at the other.
+// lastWay reads one end of a connection: once the other way has ended, for as long as something still comes.
+type lastWay struct {
+	net.Conn
+	half *atomic.Bool
+}
+
+func (r lastWay) Read(p []byte) (int, error) {
+	if r.half.Load() {
+		_ = r.Conn.SetReadDeadline(time.Now().Add(halfIdle))
+	}
+	return r.Conn.Read(p)
+}
+
+// splice carries bytes both ways until both ways have ended; one end closing its way closes it at the other, and the
+// way that is left ends when nothing comes for a while.
 func splice(ctx context.Context, a, b net.Conn) {
 	stop := context.AfterFunc(ctx, func() { a.Close(); b.Close() })
 	defer stop()
 	var wg sync.WaitGroup
+	var half atomic.Bool
 	one := func(dst, src net.Conn) {
 		defer wg.Done()
-		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, make([]byte, flowBytes))
+		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{lastWay{src, &half}}, make([]byte, flowBytes))
 		if h, ok := dst.(halfCloser); ok && err == nil {
+			half.Store(true)
+			_ = dst.SetReadDeadline(time.Now().Add(halfIdle)) // the other way may wait for its next byte already
 			_ = h.CloseWrite()
 			return
 		}

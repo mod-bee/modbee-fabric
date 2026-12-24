@@ -17,7 +17,7 @@ const (
 	protoTCP  = 6
 	protoUDP  = 17
 
-	// udpAnswers is how long after this computer sent a datagram the machine it went to may answer.
+	// udpAnswers is how long after this computer sent a datagram, or was let one in, the machine it went to may answer.
 	udpAnswers = 3 * time.Minute
 	// flowsHeld bounds the flows that are remembered; the oldest goes first.
 	flowsHeld = 4096
@@ -138,8 +138,12 @@ func (f *fence) admits(p []byte) bool {
 		k := flow{port: binary.BigEndian.Uint16(body[2:]), to: [4]byte(p[12:16])}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		at, there := f.flows[k]
-		return there && f.now().Sub(at) <= udpAnswers
+		now := f.now()
+		if at, there := f.flows[k]; !there || now.Sub(at) > udpAnswers {
+			return false
+		}
+		f.flows[k] = now
+		return true
 	case protoICMP:
 		// An echo's answer, and what stops something this computer sent: out of reach, too long on its way, a bad header.
 		return fragment != 0 || len(body) >= 8 && (body[0] == 0 || body[0] == 3 || body[0] == 11 || body[0] == 12)

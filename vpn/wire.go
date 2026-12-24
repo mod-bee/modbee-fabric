@@ -46,7 +46,8 @@ const (
 	CodeFailed      = "failed"      // it could not be opened
 )
 
-// Open is a session as the device is asked to open it.
+// Open is a session as the device is asked to open it. A device refuses one with a name it does not know, or written in
+// another case: what it cannot read may be what narrows the session.
 type Open struct {
 	// Session is its id, chosen by the server.
 	Session string `json:"session"`
@@ -59,10 +60,10 @@ type Open struct {
 	PeerAddress string `json:"peerAddress"`
 	// Seconds is how long the session lasts (a device's clock may be wrong, so never a time of day).
 	Seconds int `json:"seconds"`
-	// Networks narrows what is reached: nil (absent) is all the device offers, empty only the device itself.
-	Networks []string `json:"networks"`
+	// Networks narrows what is reached: nil (absent; null is refused) is all the device offers, empty only the device itself.
+	Networks []string `json:"networks,omitzero"`
 	// Ports narrows the device's own ports the same way: nil (absent) is all it offers, empty none of them.
-	Ports []uint16 `json:"ports"`
+	Ports []uint16 `json:"ports,omitzero"`
 	// Who opened it, as the device shows it.
 	Who string `json:"who,omitempty"`
 	// Device is the device it is for (Offer.Device). One with a password takes only an open that names it, so two with

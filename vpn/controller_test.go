@@ -159,6 +159,12 @@ func TestWhatADeviceRefuses(t *testing.T) {
 			t.Errorf("%s: %+v", name, a)
 		}
 	}
+	plain, _ := json.Marshal(anOpen("x"))
+	for _, more := range []string{`"Networks":[]`, `"networks":null`, `"ports":null`, `"only":["10.0.0.1"]`} {
+		if a, _ := r.ask(t, "open", json.RawMessage(string(plain[:len(plain)-1])+","+more+"}")); a.OK || a.Code != CodeInvalid {
+			t.Errorf("an open with %s: %+v", more, a)
+		}
+	}
 	if len(r.ends) != 0 {
 		t.Error("a refused session opened a tunnel")
 	}

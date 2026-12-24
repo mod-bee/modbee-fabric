@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"golang.zx2c4.com/wireguard/device"
@@ -183,21 +185,27 @@ func sweep(pc computer) error {
 	if err != nil {
 		return fmt.Errorf("this computer's networks: %w", err)
 	}
-	var left []route
-	for _, r := range rs {
-		if r.ours && tunnel.Contains(r.to.Addr()) {
-			return nil
-		}
-		if r.ours {
-			left = append(left, r)
-		}
-	}
-	for _, r := range left {
+	for _, r := range leftBehind(rs) {
 		if err := pc.remove(r); err != nil {
 			return fmt.Errorf("removing the route to %s that an earlier session left: %w", r.to, err)
 		}
 	}
 	return nil
+}
+
+// leftBehind are the routes that sweep removes: to one address, on an adapter that is no tunnel's (a tunnel's routes went
+// with it, so one that is there belongs to another program that marks its routes the same way).
+func leftBehind(rs []route) []route {
+	var left []route
+	for _, r := range rs {
+		if r.ours && tunnel.Contains(r.to.Addr()) {
+			return nil
+		}
+		if r.ours && r.to.Bits() == 32 && !strings.HasPrefix(r.name, "utun") {
+			left = append(left, r)
+		}
+	}
+	return left
 }
 
 // plan checks a session and works out its networks and what is routed to the adapter for them.
@@ -230,7 +238,8 @@ func plan(c ClientConfig, pc computer) (nets, routed []netip.Prefix, err error) 
 	if err != nil {
 		return nil, nil, fmt.Errorf("this computer's networks: %w", err)
 	}
-	present = networksOf(present)
+	left := leftBehind(present)
+	present = networksOf(slices.DeleteFunc(present, func(r route) bool { return slices.Contains(left, r) }))
 	for _, n := range widestOnly(nets) {
 		same := false
 		for _, p := range present {

@@ -68,7 +68,8 @@ func OwnNetworks() []Network {
 // interfaceAddrs are the computer's own addresses, or a test's.
 var interfaceAddrs = net.InterfaceAddrs
 
-// ownAddress says whether an address is this device's own now, or the broadcast address of a network it is on.
+// ownAddress says whether an address is this device's own now, or one that is no single machine's on a network it is on:
+// the last address, and the first, which some systems take for a broadcast too.
 func ownAddress(a netip.Addr) (own, broadcast bool, err error) {
 	addrs, err := interfaceAddrs()
 	if err != nil {
@@ -82,7 +83,7 @@ func ownAddress(a netip.Addr) (own, broadcast bool, err error) {
 		if p.Addr() == a {
 			return true, false, nil
 		}
-		if p.Bits() < 31 && lastOf(p) == a {
+		if p.Bits() < 31 && (lastOf(p) == a || p.Masked().Addr() == a) {
 			broadcast = true
 		}
 	}

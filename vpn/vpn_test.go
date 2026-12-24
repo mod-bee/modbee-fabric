@@ -306,11 +306,14 @@ func TestTheDeviceIsReachedAtItsOfferedPortsOnlyByAnyOfItsAddresses(t *testing.T
 		"100.64.7.1:5020": true, "100.64.7.1:22": false,
 		"192.168.1.5:5020": true, "192.168.1.5:22": false, "10.0.0.2:22": false,
 		"192.168.1.6:22": true, "10.0.0.3:22": true, "192.168.7.255:22": true,
-		"192.168.1.255:47808": false, "172.16.0.1:22": false,
+		"192.168.1.255:47808": false, "192.168.1.0:47808": false, "172.16.0.1:22": false,
 	} {
 		if _, ok := s.target(netip.MustParseAddrPort(to)); ok != want {
 			t.Errorf("%s is let through: %v", to, ok)
 		}
+	}
+	if to, _ := s.target(netip.MustParseAddrPort("192.168.1.5:5020")); to != "127.0.0.1:5020" {
+		t.Errorf("by its own network the device is reached at %s, where it does not know the session", to)
 	}
 	interfaceAddrs = func() ([]net.Addr, error) { return nil, net.ErrClosed }
 	if _, ok := s.target(netip.MustParseAddrPort("192.168.1.6:22")); ok {
@@ -343,6 +346,57 @@ func TestASessionOpensNoMoreConnectionsThanItMay(t *testing.T) {
 		t.Fatalf("a freed place: %v", err)
 	} else {
 		third.Close()
+	}
+}
+
+func TestAConnectionOneEndFinishedWithDoesNotKeepItsPlace(t *testing.T) {
+	was := halfIdle
+	halfIdle = 300 * time.Millisecond
+	defer func() { halfIdle = was }()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	machine := make(chan net.Conn, 1)
+	go func() {
+		if in, err := l.Accept(); err == nil {
+			machine <- in
+		}
+	}()
+	port := uint16(l.Addr().(*net.TCPAddr).Port)
+	s, c := pair(t, nil, []Port{{Port: port, Name: "slow"}})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	in, err := c.Dial(ctx, "tcp", net.JoinHostPort(siteAddr.String(), strconv.Itoa(int(port))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	m := <-machine
+	defer m.Close()
+	time.Sleep(2 * halfIdle)
+	if s.open.Load() != 1 {
+		t.Fatal("a quiet connection that nobody finished with was closed")
+	}
+	if err := in.(halfCloser).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	// What the machine still sends arrives, for longer than the quiet time.
+	b := make([]byte, 1)
+	for range 5 {
+		time.Sleep(halfIdle / 2)
+		if _, err := m.Write([]byte{7}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(in, b); err != nil {
+			t.Fatalf("the machine's answer was cut: %v", err)
+		}
+	}
+	for end := time.Now().Add(5 * time.Second); s.open.Load() != 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a machine that never closes its side keeps the connection's place")
+		}
 	}
 }
 

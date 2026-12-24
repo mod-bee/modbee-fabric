@@ -249,7 +249,12 @@ func TestThisComputersRoutesAreRead(t *testing.T) {
 func TestARouteThatAKilledSessionLeftIsRemovedByTheNext(t *testing.T) {
 	pc := office()
 	left := route{to: netip.MustParsePrefix("10.1.2.3/32"), via: netip.MustParseAddr("10.9.9.1"), on: 7, name: "wlan0", ours: true}
-	pc.present = append(pc.present, left)
+	other := route{to: netip.MustParsePrefix("172.30.0.0/16"), via: netip.MustParseAddr("192.168.1.9"), on: 2, name: "eth0", ours: true}
+	tunnels := route{to: netip.MustParsePrefix("172.31.0.9/32"), on: 9, name: "utun4", ours: true}
+	pc.present = append(pc.present, left, other, tunnels)
+	if _, _, err := plan(sessionTo("10.1.2.3:51820", "10.0.0.0/8"), pc); err != nil {
+		t.Errorf("before it is removed it counts as a network of the computer: %v", err)
+	}
 	a, err := newAdapter(sessionTo("10.1.2.3:51820", "10.0.0.0/8"), pc)
 	if err != nil {
 		t.Fatal(err)
@@ -258,11 +263,11 @@ func TestARouteThatAKilledSessionLeftIsRemovedByTheNext(t *testing.T) {
 		t.Errorf("the server is reached by %+v", r)
 	}
 	// While a session lives, its way to the server is nobody else's to remove.
-	if err := sweep(pc); err != nil || len(pc.present) != 5 {
+	if err := sweep(pc); err != nil || len(pc.present) != 7 {
 		t.Errorf("a living session's routes: %v %v", pc.to(), err)
 	}
 	a.Close()
-	if len(pc.present) != 2 {
-		t.Errorf("left behind: %v", pc.to())
+	if len(pc.present) != 4 || !slices.Contains(pc.present, other) || !slices.Contains(pc.present, tunnels) {
+		t.Errorf("left behind, or taken from another program: %v", pc.to())
 	}
 }

@@ -200,6 +200,28 @@ func (c *Controller) takeExtend(args json.RawMessage) (any, error) {
 	return c.extend(e)
 }
 
+// openNames are the names an Open is written with.
+var openNames = []string{"session", "server", "peerKey", "address", "peerAddress", "seconds", "networks", "ports", "who", "device"}
+
+func readOpen(args json.RawMessage, o *Open) error {
+	var said map[string]json.RawMessage
+	if err := json.Unmarshal(args, &said); err != nil {
+		return errors.New("it cannot be read")
+	}
+	for name, v := range said {
+		if !slices.Contains(openNames, name) {
+			return fmt.Errorf("this device does not know %q", name)
+		}
+		if string(v) == "null" {
+			return fmt.Errorf("%q has no value", name)
+		}
+	}
+	if err := json.Unmarshal(args, o); err != nil {
+		return errors.New("it cannot be read")
+	}
+	return nil
+}
+
 func (c *Controller) takeOpen(args json.RawMessage) (any, error) {
 	var s Signed
 	if c.guard != nil {
@@ -210,8 +232,8 @@ func (c *Controller) takeOpen(args json.RawMessage) (any, error) {
 		args = json.RawMessage(s.Offer)
 	}
 	var o Open
-	if err := json.Unmarshal(args, &o); err != nil {
-		return nil, refuse(CodeInvalid, "This is not a request to open a session.")
+	if err := readOpen(args, &o); err != nil {
+		return nil, refuse(CodeInvalid, "This is not a request to open a session: %v", err)
 	}
 	if err := c.forThis(o.Device); err != nil {
 		return nil, err
