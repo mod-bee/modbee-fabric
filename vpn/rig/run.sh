@@ -123,6 +123,29 @@ hear '"state":"connected"'; check "connected again after a kill" $? "$LINE"
 ask '{"id":5,"cmd":"down","session":"s"}'; stop
 same "the next session removes what the killed one left" "$BEFORE" "$(computer)"
 
+echo "== a network behind another router of the site"
+FIELD=10.213.79
+docker network create --label "$MINE" --internal --subnet $FIELD.0/24 $P-field >/dev/null || exit 1
+$RUN --name $P-router --network $P-plant --ip $PLANT.20 --sysctl net.ipv4.ip_forward=1 alpine:3.22 sleep 3600 >/dev/null || exit 1
+docker network connect --ip $FIELD.20 $P-field $P-router || exit 1
+$RUN --name $P-drive --network $P-field --ip $FIELD.50 --cap-add NET_ADMIN alpine:3.22 /rig/rig machine DRIVE >/dev/null || exit 1
+$RUN --name $P-meter --network $P-field --ip $FIELD.51 --cap-add NET_ADMIN alpine:3.22 /rig/rig machine METER >/dev/null || exit 1
+# The device knows the way there, and the machines the way back: to their own router.
+docker run --rm --label "$MINE" --network container:$P-site --cap-add NET_ADMIN alpine:3.22 ip route add $FIELD.0/24 via $PLANT.20 || exit 1
+for c in drive meter; do docker exec $P-$c ip route add default via $FIELD.20 || exit 1; done
+start root
+session "$PLANT.0/24 $FIELD.50/32"
+up "\"$PLANT.0/24\",\"$FIELD.50/32\""
+has "up" "$LINE" '"ok":true'
+hear '"state":"connected"'; check "connected" $? "$LINE"
+has "a drive there answers, asked by the device" "$(in_person curl -s -m 10 http://$FIELD.50/)" "DRIVE asked by $PLANT.6"
+has "the PLC beside the device still does" "$(in_person curl -s -m 10 http://$PLANT.10/)" "PLC asked by $PLANT.6"
+in_person ip route add $FIELD.51/32 dev modbee0
+in_person curl -s -m 5 http://$FIELD.51/ >/dev/null; [ $? != 0 ]; check "the meter beside it, not listed, stays out of reach though it is sent into the tunnel" $?
+in_person ip route del $FIELD.51/32 dev modbee0 >/dev/null
+ask '{"id":5,"cmd":"down","session":"s"}'; stop
+same "nothing is left behind" "$BEFORE" "$(computer)"
+
 echo "== two sites that are copies of each other"
 # Two networks of their own, and the same addresses on both: a gateway at .2 and a PLC at .10.
 TWIN=192.168.77
