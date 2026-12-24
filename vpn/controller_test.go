@@ -185,6 +185,32 @@ func TestWhatADeviceRefuses(t *testing.T) {
 	}
 }
 
+func TestASessionEndsWhenItsNetworkIsOfferedNoMore(t *testing.T) {
+	r := newRig(nil)
+	all, some, none := anOpen("all"), anOpen("some"), anOpen("none")
+	some.Networks, none.Networks = []string{"192.168.1.10/32"}, []string{}
+	for _, o := range []Open{all, some, none} {
+		if a, _ := r.ask(t, "open", o); !a.OK {
+			t.Fatal(a.Error)
+		}
+	}
+	if n := len(r.cfgs[2].Networks); n != 0 {
+		t.Errorf("no network asked for reaches %d", n)
+	}
+	r.c.Changed()
+	if r.c.Open() != 3 {
+		t.Errorf("a change of something else left %d open", r.c.Open())
+	}
+	r.mu.Lock()
+	r.offer.Networks = []Network{{CIDR: "192.168.1.0/28"}}
+	r.mu.Unlock()
+	r.c.Changed()
+	r.until(t, "the session on the whole network ended", ended("all", EndStopped))
+	if r.c.Open() != 2 {
+		t.Errorf("%d open", r.c.Open())
+	}
+}
+
 func TestADeviceWithAPasswordTakesOnlySignedOpens(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	point, _ := key.PublicKey.Bytes()

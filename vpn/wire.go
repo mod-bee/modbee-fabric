@@ -59,8 +59,8 @@ type Open struct {
 	PeerAddress string `json:"peerAddress"`
 	// Seconds is how long the session lasts (a device's clock may be wrong, so never a time of day).
 	Seconds int `json:"seconds"`
-	// Networks narrows what is reached; none: all the device offers.
-	Networks []string `json:"networks,omitempty"`
+	// Networks narrows what is reached: nil (absent) is all the device offers, empty only the device itself.
+	Networks []string `json:"networks"`
 	// Who opened it, as the device shows it.
 	Who string `json:"who,omitempty"`
 }

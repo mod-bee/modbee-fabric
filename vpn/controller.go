@@ -75,6 +75,7 @@ type siteEnd interface {
 
 type session struct {
 	id, who string
+	nets    []string
 	site    siteEnd
 	state   string
 	until   time.Time
@@ -240,7 +241,7 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 		return nil, refuse(CodeBusy, "%d people are connected already, as many as this device takes.", c.max)
 	}
 	now := c.now()
-	s := &session{id: o.Session, who: o.Who, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stop: make(chan struct{})}
+	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stop: make(chan struct{})}
 	c.sessions[o.Session] = s
 	c.mu.Unlock()
 
@@ -392,10 +393,31 @@ func (c *Controller) told(ended ...SessionState) {
 	c.changed(st)
 }
 
-// Changed is called when the device's own settings changed: switched off, the open sessions end.
+func cidrs(nets []Network) []string {
+	out := make([]string, len(nets))
+	for i, n := range nets {
+		out[i] = n.CIDR
+	}
+	return out
+}
+
+// Changed is called when the device's own settings changed: switched off, the open sessions end, and so does one that
+// reaches a network no longer offered.
 func (c *Controller) Changed() {
-	if !c.offer().Allowed {
+	of := c.offered()
+	if !of.Allowed {
 		c.Stop()
+	}
+	var gone []string
+	c.mu.Lock()
+	for id, s := range c.sessions {
+		if _, err := narrow(of.Networks, s.nets); err != nil {
+			gone = append(gone, id)
+		}
+	}
+	c.mu.Unlock()
+	for _, id := range gone {
+		c.end(id, EndStopped)
 	}
 	c.told()
 }

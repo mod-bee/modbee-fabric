@@ -101,9 +101,9 @@ func parseNetworks(in []Network) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// narrow keeps what `asked` names of `allowed` (none asked: all of it).
+// narrow keeps what `asked` names of `allowed`; nil: all of it, empty: none of it.
 func narrow(allowed []Network, asked []string) ([]Network, error) {
-	if len(asked) == 0 {
+	if asked == nil {
 		return allowed, nil
 	}
 	have, err := parseNetworks(allowed)
