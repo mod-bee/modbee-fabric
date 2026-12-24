@@ -5,9 +5,11 @@ package roles
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +25,8 @@ import (
 // node whose NodeId is the variable's path as declared (ns=<urn:modbee:plc:variables>;s=Main.Pump1.Speed), so a
 // client's tags stay the same from one build to the next. Folders follow the path, under a folder of the controller's
 // name in Objects. A read is the newest value the runtime handed over (all from one run of the node's task); a write
-// goes into the program before the task's next run, where the list allows it and the settings let that client write.
+// goes into the program before the task's next run, where the list allows it and the client's rights do. Who may sign in,
+// with what, and which certificates are trusted: opcua_access.go.
 func init() { plc.Register("opcua-server", func(env plc.Env) plc.Role { return &uaServer{env: env} }) }
 
 const (
@@ -35,10 +38,19 @@ const (
 type uaServerSettings struct {
 	Port           int    `json:"port"`
 	Name           string `json:"name"`
-	Security       string `json:"security"` // none, both, encrypted
-	Anonymous      *bool  `json:"anonymous"`
+	Security       string `json:"security"` // encrypted, both, none
+	Anonymous      bool   `json:"anonymous"`
 	AnonymousWrite bool   `json:"anonymousWrite"`
+	PlainPasswords bool   `json:"plainPasswords"` // users may sign in over an unencrypted connection
+	Clients        string `json:"clients"`        // any, listed: the certificates of encrypted connections
 	MinSamplingMs  int    `json:"minSamplingMs"`
+}
+
+func (s uaServerSettings) encrypted() bool { return s.Security != "none" }
+
+// unencrypted: such connections are offered, and somebody could sign in over one.
+func (s uaServerSettings) unencrypted() bool {
+	return s.Security != "encrypted" && (s.Anonymous || s.PlainPasswords)
 }
 
 type uaServerRow struct {
@@ -58,16 +70,28 @@ type uaVar struct {
 type uaServer struct {
 	env plc.Env
 
-	mu      sync.Mutex // what the library's goroutines read
-	set     uaServerSettings
-	vars    []*uaVar
-	byV     map[int][]*uaVar
-	reads   uint64
-	writes  uint64
-	refused uint64
-	why     string
-	skipped []string
-	live    *server.Server // the server while it runs (s.srv, for the readers of mu)
+	mu             sync.Mutex // what the library's goroutines read
+	set            uaServerSettings
+	vars           []*uaVar
+	byV            map[int][]*uaVar
+	reads          uint64
+	writes         uint64
+	why            string
+	skipped        []string
+	users          map[string]*uaUser
+	sessions       map[string]*uaSession
+	rejected       []*uaRejected // seen last: at the end
+	cert           []byte        // the server's own
+	closing        chan struct{} // closed when the server stops: nobody waits for an answer any more
+	signInsRefused uint64
+	failures       int // wrong sign-ins of late
+	failedAt       time.Time
+	logFrom        time.Time
+	logged         int
+	saving         *time.Timer // of the rejected certificates
+	savedAt        time.Time
+	saveMu         sync.Mutex     // one write at a time; taken before mu
+	live           *server.Server // the server while it runs (s.srv, for the readers of mu)
 
 	// space orders the server's start, stop and address-space changes (Apply, and the retry of a server whose port
 	// was taken); the library's callbacks never take it.
@@ -80,16 +104,12 @@ type uaServer struct {
 }
 
 func (s *uaServer) Apply(ctx context.Context, n *plc.Node) error {
-	set := uaServerSettings{Port: 4840, Name: "ModBee PLC", Security: "none", MinSamplingMs: 50}
+	set := uaServerSettings{Port: 4840, Name: "ModBee PLC", Security: "encrypted", Clients: "any", MinSamplingMs: 50}
 	if err := n.SettingsInto(&set); err != nil {
 		return err
 	}
 	if set.Name == "" {
 		set.Name = "ModBee PLC"
-	}
-	if set.Anonymous == nil {
-		t := true
-		set.Anonymous = &t
 	}
 	if set.MinSamplingMs <= 0 {
 		set.MinSamplingMs = 50
@@ -98,6 +118,12 @@ func (s *uaServer) Apply(ctx context.Context, n *plc.Node) error {
 	if err := n.Rows("variables", &rows); err != nil {
 		return err
 	}
+	var users []uaUserRow
+	var trusted []uaTrustedRow
+	if err := errors.Join(n.Rows("users", &users), n.Rows("trusted", &trusted)); err != nil {
+		return err
+	}
+	trust, unread := uaTrustList(trusted)
 	var vars []*uaVar
 	var skipped []string
 	seen := map[string]bool{}
@@ -123,22 +149,45 @@ func (s *uaServer) Apply(ctx context.Context, n *plc.Node) error {
 		s.retry = nil
 	}
 	s.mu.Lock()
+	first := s.sessions == nil
+	if first {
+		s.sessions = map[string]*uaSession{}
+		s.loadRejected()
+	}
 	old := s.set
 	s.set = set
 	s.skipped = skipped
 	s.mu.Unlock()
-	restart := s.srv == nil || old.Port != set.Port || old.Name != set.Name || old.Security != set.Security ||
-		*old.Anonymous != *set.Anonymous || old.MinSamplingMs != set.MinSamplingMs
+	s.takeUsers(users)
+	s.forget(func(id string) bool {
+		return slices.ContainsFunc(trust.TrustedCertificates, func(der []byte) bool { return fingerprintOf(der) == id })
+	})
+	if !set.encrypted() && !set.unencrypted() {
+		s.stop()
+		err := errors.New("nobody could sign in, so the server does not run: an unencrypted connection takes no passwords, and clients without a user are not allowed")
+		s.mu.Lock()
+		s.why = err.Error()
+		s.mu.Unlock()
+		return err
+	}
+	old.AnonymousWrite = set.AnonymousWrite // looked up at each write
+	restart := s.srv == nil || old != set
+	if !restart && set.Clients == "listed" {
+		// ends the connections of clients that are not trusted any more
+		if err := s.srv.SetClientTrustList(trust); err != nil {
+			return fmt.Errorf("the trusted certificates: %w", err)
+		}
+	}
 	if restart {
 		s.stop()
-		if err := s.start(ctx, set); err != nil {
+		if err := s.start(ctx, set, trust); err != nil {
 			s.mu.Lock()
 			s.why = err.Error()
 			s.mu.Unlock()
 			// tried again until it starts (a port another program holds for a while) or the next configuration
 			rctx, cancel := context.WithCancel(ctx)
 			s.retry = cancel
-			go s.again(rctx, set, vars)
+			go s.again(rctx, set, trust, vars)
 			return err
 		}
 	} else {
@@ -148,13 +197,17 @@ func (s *uaServer) Apply(ctx context.Context, n *plc.Node) error {
 	s.mu.Lock()
 	s.why = ""
 	s.mu.Unlock()
-	if len(skipped) > 0 {
-		return fmt.Errorf("not offered (no OPC UA type for them): %s", strings.Join(skipped, ", "))
+	var problems []error
+	if len(unread) > 0 {
+		problems = append(problems, fmt.Errorf("trusted certificates that cannot be read: %s", strings.Join(unread, ", ")))
 	}
-	return nil
+	if len(skipped) > 0 {
+		problems = append(problems, fmt.Errorf("not offered (no OPC UA type for them): %s", strings.Join(skipped, ", ")))
+	}
+	return errors.Join(problems...)
 }
 
-func (s *uaServer) again(ctx context.Context, set uaServerSettings, vars []*uaVar) {
+func (s *uaServer) again(ctx context.Context, set uaServerSettings, trust *ua.TrustListDataType, vars []*uaVar) {
 	t := time.NewTicker(uaRestartGap)
 	defer t.Stop()
 	for {
@@ -168,7 +221,7 @@ func (s *uaServer) again(ctx context.Context, set uaServerSettings, vars []*uaVa
 			s.space.Unlock()
 			return
 		}
-		err := s.start(ctx, set)
+		err := s.start(ctx, set, trust)
 		if err == nil {
 			s.addNodes(vars, set)
 		}
@@ -186,7 +239,7 @@ func (s *uaServer) again(ctx context.Context, set uaServerSettings, vars []*uaVa
 	}
 }
 
-func (s *uaServer) start(ctx context.Context, set uaServerSettings) error {
+func (s *uaServer) start(ctx context.Context, set uaServerSettings, trust *ua.TrustListDataType) error {
 	host, _ := os.Hostname()
 	if host == "" {
 		host = "localhost"
@@ -197,20 +250,30 @@ func (s *uaServer) start(ctx context.Context, set uaServerSettings) error {
 		server.ServerName(set.Name),
 		server.ManufacturerName("ModBee"),
 		server.ProductName("ModBee PLC"),
-		// clients whose certificates are in no trust list are accepted (the controller has none yet)
-		server.WithInsecureAcceptUntrustedClientCertificates(),
+		server.WithAccessController(uaAccess{s}),
+		server.WithSessionObserver(uaObserver{s: s}),
+		server.WithHandshakeRate(uaHandshakes, uaHandshakeBurst),
+		server.EnableAuthMode(ua.UserTokenTypeUserName),
+		server.WithUsernameValidator(s.signIn),
 	}
-	if *set.Anonymous {
+	if set.Anonymous {
 		opts = append(opts, server.EnableAuthMode(ua.UserTokenTypeAnonymous))
-	} else {
-		// no users yet: a server without anonymous clients takes nobody (as the program's settings say)
-		opts = append(opts, server.EnableAuthMode(ua.UserTokenTypeUserName),
-			server.WithUsernameValidator(func(string, string) error { return ua.StatusBadUserAccessDenied }))
 	}
-	if set.Security != "encrypted" {
+	if set.unencrypted() {
 		opts = append(opts, server.InsecureNoSecurity())
+		if set.PlainPasswords {
+			opts = append(opts, server.AllowUsernameOnNone())
+		}
 	}
-	if set.Security == "both" || set.Security == "encrypted" {
+	if set.Clients == "listed" {
+		// revocation lists have no place in the project: a certificate is withdrawn by taking its row out
+		opts = append(opts, server.WithClientTrustList(trust), server.WithTrustListValidation(
+			ua.TrustListValidationOptionsSuppressRevocationStatusUnknown|ua.TrustListValidationOptionsSuppressIssuerRevocationStatusUnknown))
+	} else {
+		opts = append(opts, server.WithInsecureAcceptUntrustedClientCertificates())
+	}
+	var cert []byte
+	if set.encrypted() {
 		dir := s.env.Dir()
 		if dir == "" {
 			return fmt.Errorf("no folder for the server's certificate")
@@ -219,6 +282,7 @@ func (s *uaServer) start(ctx context.Context, set uaServerSettings) error {
 		if err != nil {
 			return fmt.Errorf("the server's certificate: %w", err)
 		}
+		cert = der
 		opts = append(opts, server.Certificate(der), server.PrivateKey(key))
 		for _, p := range []string{ua.SecurityPolicyURIBasic256Sha256, ua.SecurityPolicyURIAes128Sha256RsaOaep, ua.SecurityPolicyURIAes256Sha256RsaPss} {
 			opts = append(opts, server.EnableSecurity(p, ua.MessageSecurityModeSign), server.EnableSecurity(p, ua.MessageSecurityModeSignAndEncrypt))
@@ -248,7 +312,7 @@ func (s *uaServer) start(ctx context.Context, set uaServerSettings) error {
 	s.srv, s.ns, s.root = srv, ns, root
 	s.folders = map[string]*server.Node{"": root}
 	s.mu.Lock()
-	s.live = srv
+	s.live, s.cert, s.closing = srv, cert, make(chan struct{})
 	s.mu.Unlock()
 	s.env.Logf("OPC UA server on port %d (%s)", set.Port, set.Security)
 	return nil
@@ -260,8 +324,12 @@ func (s *uaServer) stop() {
 	}
 	s.mu.Lock()
 	s.vars, s.byV, s.live = nil, nil, nil
+	close(s.closing)
 	s.mu.Unlock()
 	_ = s.srv.Close()
+	s.mu.Lock()
+	clear(s.sessions)
+	s.mu.Unlock()
 	s.srv, s.ns, s.root, s.folders = nil, nil, nil, nil
 }
 
@@ -348,15 +416,6 @@ func (s *uaServer) read(x *uaVar) *ua.DataValue {
 }
 
 func (s *uaServer) write(x *uaVar, w *server.ValueWrite) ua.StatusCode {
-	s.mu.Lock()
-	anonWrite := s.set.AnonymousWrite
-	s.mu.Unlock()
-	if !anonWrite {
-		if _, anon := w.Session.Identity().(*ua.AnonymousIdentityToken); anon || w.Session.Identity() == nil {
-			s.count(&s.refused)
-			return ua.StatusBadUserAccessDenied
-		}
-	}
 	if w.Value == nil || w.Value.Value == nil {
 		return ua.StatusBadTypeMismatch
 	}
@@ -405,7 +464,8 @@ func (s *uaServer) Status() any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := map[string]any{"running": s.live != nil, "port": s.set.Port, "security": s.set.Security, "variables": len(s.vars),
-		"reads": s.reads, "writes": s.writes, "refused": s.refused}
+		"reads": s.reads, "writes": s.writes}
+	s.accessStatusLocked(st)
 	if s.why != "" {
 		st["why"] = s.why
 	}
@@ -423,6 +483,12 @@ func (s *uaServer) Close() {
 		s.retry = nil
 	}
 	s.stop()
+	s.mu.Lock()
+	unsaved := s.saving != nil
+	s.mu.Unlock()
+	if unsaved {
+		s.saveRejected()
+	}
 }
 
 // uaTypeOf is the OPC UA DataType of an IEC type (0: none). A TIME is a Duration in milliseconds, as a Double.
