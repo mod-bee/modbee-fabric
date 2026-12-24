@@ -27,10 +27,14 @@ func workplace() (dir, prog string, err error) {
 		return "", "", err
 	}
 	var st unix.Statfs_t
-	copied := unix.Statfs(prog, &st) == nil && uint32(st.Type) == unix.FUSE_SUPER_MAGIC
+	return workplaceFor(prog, unix.Statfs(prog, &st) == nil && uint32(st.Type) == unix.FUSE_SUPER_MAGIC)
+}
+
+func workplaceFor(prog string, copied bool) (dir, run string, err error) {
+	var st unix.Statfs_t
 	var under []string
-	if run := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(run) {
-		under = append(under, run)
+	if own := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(own) {
+		under = append(under, own)
 	}
 	if cache, err := os.UserCacheDir(); err == nil {
 		under = append(under, cache)
