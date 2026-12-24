@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -313,4 +314,29 @@ func TestASessionEndsWithAPortThatIsOfferedNoMore(t *testing.T) {
 	r.mu.Unlock()
 	r.c.Changed()
 	r.until(t, "that it ended", ended("s1", EndStopped))
+}
+
+func TestASessionReachesOnlyThePortsItIsAskedFor(t *testing.T) {
+	r := newRig(nil)
+	r.offer.Ports = append(r.offer.Ports, Port{Port: 8080, Name: "Pages"})
+	one, none, other := anOpen("one"), anOpen("none"), anOpen("other")
+	one.Ports, none.Ports, other.Ports = []uint16{8080}, []uint16{}, []uint16{22}
+	for i, want := range [][]Port{{{Port: 8080, Name: "Pages"}}, {}} {
+		a, res := r.ask(t, "open", []Open{one, none}[i])
+		var o Opened
+		if err := json.Unmarshal(res, &o); err != nil || !a.OK || !slices.Equal(o.Ports, want) || !slices.Equal(r.cfgs[i].Ports, want) {
+			t.Fatalf("answered %+v %+v, opened with %+v: %v", a, o.Ports, r.cfgs[i].Ports, err)
+		}
+	}
+	if a, _ := r.ask(t, "open", other); a.OK || a.Code != CodeInvalid {
+		t.Fatalf("a port that is not offered: %+v", a)
+	}
+	// A port neither asked for is no longer offered: both go on.
+	r.mu.Lock()
+	r.offer.Ports = r.offer.Ports[1:]
+	r.mu.Unlock()
+	r.c.Changed()
+	if n := r.c.Open(); n != 2 {
+		t.Fatalf("%d open", n)
+	}
 }

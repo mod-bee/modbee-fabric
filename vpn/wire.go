@@ -61,6 +61,8 @@ type Open struct {
 	Seconds int `json:"seconds"`
 	// Networks narrows what is reached: nil (absent) is all the device offers, empty only the device itself.
 	Networks []string `json:"networks"`
+	// Ports narrows the device's own ports the same way: nil (absent) is all it offers, empty none of them.
+	Ports []uint16 `json:"ports"`
 	// Who opened it, as the device shows it.
 	Who string `json:"who,omitempty"`
 	// Device is the device it is for (Offer.Device). One with a password takes only an open that names it, so two with

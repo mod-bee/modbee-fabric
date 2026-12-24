@@ -274,6 +274,10 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 	if err != nil {
 		return nil, refuse(CodeInvalid, "%v", err)
 	}
+	ports, err := narrowPorts(of.Ports, o.Ports)
+	if err != nil {
+		return nil, refuse(CodeInvalid, "%v", err)
+	}
 	c.mu.Lock()
 	if _, there := c.sessions[o.Session]; there {
 		c.mu.Unlock()
@@ -284,7 +288,7 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 		return nil, refuse(CodeBusy, "%d people are connected already, as many as this device takes.", c.max)
 	}
 	now := c.now()
-	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: of.Ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stop: make(chan struct{})}
+	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stop: make(chan struct{})}
 	c.sessions[o.Session] = s
 	c.mu.Unlock()
 
@@ -296,7 +300,7 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 	key, err := NewKey()
 	var site siteEnd
 	if err == nil {
-		site, err = c.open(SiteConfig{Key: key, PeerKey: peer, Server: server, Address: addr, PeerAddress: peerAddr, Networks: nets, Ports: of.Ports, Logf: c.logf})
+		site, err = c.open(SiteConfig{Key: key, PeerKey: peer, Server: server, Address: addr, PeerAddress: peerAddr, Networks: nets, Ports: ports, Logf: c.logf})
 	}
 	c.mu.Lock()
 	still := c.sessions[o.Session] == s
@@ -316,7 +320,7 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 	c.logf("remote access opened by %s for %s through %s", someone(o.Who), time.Duration(o.Seconds)*time.Second, server)
 	go c.watch(s)
 	c.told()
-	return &Opened{Session: o.Session, Key: key.Public().String(), Networks: nets, Ports: of.Ports, Seconds: o.Seconds}, nil
+	return &Opened{Session: o.Session, Key: key.Public().String(), Networks: nets, Ports: ports, Seconds: o.Seconds}, nil
 }
 
 func someone(who string) string {
@@ -324,6 +328,22 @@ func someone(who string) string {
 		return "someone"
 	}
 	return who
+}
+
+// narrowPorts is the ports of a session: all that are offered, or those of them that are asked for.
+func narrowPorts(offered []Port, asked []uint16) ([]Port, error) {
+	if asked == nil {
+		return offered, nil
+	}
+	out := []Port{}
+	for _, n := range asked {
+		i := slices.IndexFunc(offered, func(p Port) bool { return p.Port == n })
+		if i < 0 {
+			return nil, fmt.Errorf("port %d is not one this device offers", n)
+		}
+		out = append(out, offered[i])
+	}
+	return out, nil
 }
 
 // serverAt is the server's address, the host filled in where the request leaves it to the device.

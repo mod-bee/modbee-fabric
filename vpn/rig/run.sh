@@ -123,6 +123,62 @@ hear '"state":"connected"'; check "connected again after a kill" $? "$LINE"
 ask '{"id":5,"cmd":"down","session":"s"}'; stop
 same "the next session removes what the killed one left" "$BEFORE" "$(computer)"
 
+echo "== two sites that are copies of each other"
+# Two networks of their own, and the same addresses on both: a gateway at .2 and a PLC at .10.
+TWIN=192.168.77
+for i in 1 2; do
+  docker network create --label "$MINE" --internal --subnet 10.213.8$i.0/24 $P-twin$i >/dev/null || exit 1
+  $RUN --name $P-twinsite$i --network $P-out --cap-add NET_ADMIN alpine:3.22 sleep 3600 >/dev/null || exit 1
+  docker network connect --ip 10.213.8$i.2 $P-twin$i $P-twinsite$i || exit 1
+  $RUN --name $P-twinplc$i --network $P-twin$i --ip 10.213.8$i.10 --cap-add NET_ADMIN alpine:3.22 /rig/rig machine "PLC-$i" >/dev/null || exit 1
+  $RUN --name $P-twinserver$i --network $P-out --ip $OUT.2$i alpine:3.22 /rig/rig server 1001 1002 >/dev/null || exit 1
+  for c in twinsite$i:2 twinplc$i:10; do
+    dev=$(docker exec $P-${c%:*} ip -o -4 addr show | awk -v n="10.213.8$i." 'index($4, n) == 1 { print $2 }')
+    docker exec $P-${c%:*} ip addr add $TWIN.${c#*:}/24 dev "$dev" || exit 1
+  done
+done
+$RUN --name $P-person2 --network $P-out --ip $OUT.9 --cap-add NET_ADMIN --device /dev/net/tun $P-person sleep 3600 >/dev/null || exit 1
+# twin SITE MODE: a session with that site; in "program" mode a port of its own leads to the PLC, and is in PORT.
+twin() {
+  ask "{\"id\":1,\"cmd\":\"key\",\"session\":\"t$1\"}"
+  local pub peer; pub=$(expr "$LINE" : '.*"publicKey":"\([^"]*\)"')
+  docker exec $P-twinsite$1 pkill -f 'rig site' 2>/dev/null
+  docker exec -d $P-twinsite$1 sh -c "/rig/rig site $OUT.2$1:1001 '$pub' $TWIN.0/24 > /tmp/key 2>/tmp/log"
+  sleep 1
+  peer=$(docker exec $P-twinsite$1 cat /tmp/key)
+  ask "{\"id\":2,\"cmd\":\"up\",\"session\":\"t$1\",\"server\":\"$OUT.2$1:1002\",\"peerKey\":\"$peer\",\"address\":\"100.64.7.2\",\"peerAddress\":\"100.64.7.1\",\"networks\":[\"$TWIN.0/24\"],\"mode\":\"$2\"}"
+  UP=$LINE
+  if [ "$2" = program ]; then
+    ask "{\"id\":3,\"cmd\":\"forward\",\"session\":\"t$1\",\"to\":\"$TWIN.10:80\"}"
+    PORT=$(expr "$LINE" : '.*"port":\([0-9]*\)')
+  fi
+}
+start root
+twin 1 program; ONE=$PORT
+twin 2 program; TWO=$PORT
+for _ in 1 2 3; do
+  has "one computer, both sites at once by ports: the first" "$(in_person curl -s -m 10 "http://127.0.0.1:$ONE/")" "PLC-1 asked by $TWIN.2"
+  has "and the second" "$(in_person curl -s -m 10 "http://127.0.0.1:$TWO/")" "PLC-2 asked by $TWIN.2"
+done
+ask '{"id":5,"cmd":"down","session":"t1"}'; ask '{"id":5,"cmd":"down","session":"t2"}'
+twin 1 adapter; has "the first site as an adapter" "$UP" '"ok":true'
+has "its PLC at its own address" "$(in_person curl -s -m 15 http://$TWIN.10/)" "PLC-1 asked by $TWIN.2"
+twin 2 adapter; has "the second on the same computer is refused" "$UP" '"code":"overlap"'; echo "     $UP"
+has "the first goes on" "$(in_person curl -s -m 15 http://$TWIN.10/)" "PLC-1 asked by $TWIN.2"
+# A second person, at the second site, while the first is at the first.
+SECOND=$(docker exec -i $P-person2 sh -c 'mkfifo /tmp/in; (/rig/modbee-vpn client < /tmp/in > /tmp/out 2>&1 &) ; exec 9>/tmp/in; echo "{\"id\":1,\"cmd\":\"key\",\"session\":\"p\"}" >&9; sleep 1; cat /tmp/out; (sleep 600 >&9 &)')
+PUB=$(expr "$SECOND" : '.*"publicKey":"\([^"]*\)"')
+docker exec $P-twinsite2 pkill -f 'rig site' 2>/dev/null
+docker exec -d $P-twinsite2 sh -c "/rig/rig site $OUT.22:1001 '$PUB' $TWIN.0/24 > /tmp/key 2>/tmp/log"; sleep 1
+PEER2=$(docker exec $P-twinsite2 cat /tmp/key)
+docker exec $P-person2 sh -c "echo '{\"id\":2,\"cmd\":\"up\",\"session\":\"p\",\"server\":\"$OUT.22:1002\",\"peerKey\":\"$PEER2\",\"address\":\"100.64.7.2\",\"peerAddress\":\"100.64.7.1\",\"networks\":[\"$TWIN.0/24\"],\"mode\":\"adapter\"}' > /tmp/in"; sleep 3
+for _ in 1 2 3; do
+  has "two people at the same address at once: the first reaches the first site's PLC" "$(in_person curl -s -m 15 http://$TWIN.10/)" "PLC-1 asked by $TWIN.2"
+  has "and the second person the second's" "$(docker exec $P-person2 curl -s -m 15 http://$TWIN.10/ 2>&1)" "PLC-2 asked by $TWIN.2"
+done
+ask '{"id":5,"cmd":"down","session":"t1"}'; stop
+same "nothing is left behind" "$BEFORE" "$(computer)"
+
 echo "== an ordinary user, through polkit"
 docker exec $P-person sh -c 'dbus-daemon --system --fork; mkdir -p /etc/polkit-1/rules.d
 cat > /etc/polkit-1/rules.d/10-rig.rules <<R
