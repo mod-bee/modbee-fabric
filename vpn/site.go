@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -166,7 +165,7 @@ func (s *Site) tcp(r *tcp.ForwarderRequest) {
 	defer cancel()
 	out, err := (&net.Dialer{}).DialContext(ctx, "tcp4", to)
 	if err != nil {
-		r.Complete(errors.Is(err, syscall.ECONNREFUSED))
+		r.Complete(connRefused(err))
 		return
 	}
 	var wq waiter.Queue
@@ -251,13 +250,13 @@ func relayDatagrams(ctx context.Context, a, b net.Conn) {
 					continue
 				}
 				// A machine that says nothing listens there: the flow stays, as the sender may try again.
-				if errors.Is(err, syscall.ECONNREFUSED) {
+				if connRefused(err) {
 					continue
 				}
 				return
 			}
 			last.Store(time.Now().UnixNano())
-			if _, err := dst.Write(buf[:n]); err != nil && !errors.Is(err, syscall.ECONNREFUSED) {
+			if _, err := dst.Write(buf[:n]); err != nil && !connRefused(err) {
 				return
 			}
 		}
