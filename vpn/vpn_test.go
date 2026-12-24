@@ -208,3 +208,72 @@ func TestNetworksAPersonMayNotReach(t *testing.T) {
 		}
 	}
 }
+
+// A server that restarts knows neither end any more: data belongs to nobody until each end has made a handshake.
+func TestAnIdleEndIsFoundAgainByAServerThatRestarted(t *testing.T) {
+	was := knockAfter
+	knockAfter = 2 * time.Second
+	t.Cleanup(func() { knockAfter = was })
+	var s [2]*net.UDPConn
+	var mu sync.Mutex
+	var at [2]*net.UDPAddr
+	for i := range s {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		s[i] = c
+	}
+	for i := range s {
+		go func() {
+			buf := make([]byte, 65536)
+			for {
+				n, from, err := s[i].ReadFromUDP(buf)
+				if err != nil {
+					return
+				}
+				mu.Lock()
+				if buf[0] == 1 || buf[0] == 2 {
+					at[i] = from
+				}
+				known, to := at[i] != nil, at[1-i]
+				mu.Unlock()
+				if known && to != nil {
+					_, _ = s[1-i].WriteToUDP(buf[:n], to)
+				}
+			}
+		}()
+	}
+	sk, _ := NewKey()
+	ck, _ := NewKey()
+	site, err := NewSite(SiteConfig{Key: sk, PeerKey: ck.Public(), Server: s[0].LocalAddr().String(), Address: siteAddr, PeerAddress: personAddr, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(site.Close)
+	person, err := NewClient(ClientConfig{Key: ck, PeerKey: sk.Public(), Server: s[1].LocalAddr().String(), Address: personAddr, PeerAddress: siteAddr, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(person.Close)
+	both := func(what string) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			mu.Lock()
+			found := at[0] != nil && at[1] != nil
+			mu.Unlock()
+			if found && site.Link().Up && person.Link().Up {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	both("the ends did not meet")
+	mu.Lock()
+	at = [2]*net.UDPAddr{}
+	mu.Unlock()
+	both("the server did not find both ends again")
+}

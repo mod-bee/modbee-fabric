@@ -25,6 +25,9 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
+// knockAfter is how long an end hears nothing before it makes a new handshake: longer than the other end's keepalive.
+var knockAfter = 40 * time.Second
+
 const (
 	// keepaliveSeconds keeps the way back open through the routers and mobile networks between an end and the server.
 	keepaliveSeconds = 25
@@ -117,7 +120,36 @@ func startWireGuard(t tun.Device, key, peer Key, server string, allowed []netip.
 		d.Close()
 		return nil, err
 	}
+	go knock(d, peer, knockAfter)
 	return d, nil
+}
+
+// knock makes a new handshake while the other end is silent. A server that restarted knows where an end is by its next
+// handshake, and an end with nothing to send but keepalives makes none for minutes.
+func knock(d *device.Device, peer Key, after time.Duration) {
+	tick := time.NewTicker(after / 8)
+	defer tick.Stop()
+	var received uint64
+	heard := time.Now()
+	for {
+		select {
+		case <-d.Wait():
+			return
+		case <-tick.C:
+		}
+		l := linkOf(d)
+		if l.Received != received || l.LastHandshake.IsZero() {
+			received, heard = l.Received, time.Now()
+			continue
+		}
+		if time.Since(heard) < after {
+			continue
+		}
+		heard = time.Now()
+		if p := d.LookupPeer(device.NoisePublicKey(peer)); p != nil {
+			_ = p.SendHandshakeInitiation(false)
+		}
+	}
 }
 
 func resolve(server string) (netip.AddrPort, error) {
