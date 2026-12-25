@@ -31,6 +31,11 @@ The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com
 | Modbus TCP/RTU | `modbus` | `modbusserver` | go-modbus |
 | IEEE 2030.5, OpenADR, OCPP | `ieee20305`, `openadr`, `ocpp` | `…server`, `ocppstation` | go-ieee20305, go-openadr, go-ocpp |
 | SNMP, serial text | `snmp`, `serialtext` | | gosnmp, go-serial |
+| Network cameras (ONVIF; RTSP addresses alone) | `camera` | | its own SOAP client |
+
+`protocols/camera/cmd/camera-standin` is a network camera that is not there, for a rig or by hand:
+`go run ./protocols/camera/cmd/camera-standin -http :8000 -rtsp :8554 -user admin -password secret` (`-h` lists the faults
+it can have).
 
 A server role takes its map (`SetConfig`), the values it serves (`SetValues`) and a `Writer` for what a master writes;
 `Run` in each server package is how the gateway's process feeds it from gateway-core. `northbound` holds what the
