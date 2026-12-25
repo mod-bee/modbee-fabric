@@ -140,6 +140,27 @@ func TestASessionNobodyComesToEnds(t *testing.T) {
 	r.until(t, "the other end was away", ended("s1", EndIdle))
 }
 
+func TestASessionThatStaysWaitsForItsPersonUntilItsTimeIsOver(t *testing.T) {
+	r := newRig(nil)
+	o := anOpen("s1")
+	o.Stays, o.Seconds = true, MaxSeconds
+	if a, _ := r.ask(t, "open", o); !a.OK {
+		t.Fatalf("not opened: %s", a.Error)
+	}
+	r.pass(20 * time.Hour)
+	time.Sleep(3 * lookEvery)
+	if a, _ := r.ask(t, "extend", Extend{Session: "s1", Seconds: MaxSeconds}); !a.OK {
+		t.Fatalf("no more time: %s", a.Error)
+	}
+	r.pass(20 * time.Hour)
+	time.Sleep(3 * lookEvery)
+	if s := r.c.State().Sessions; len(s) != 1 || s[0].State == StateEnded {
+		t.Fatalf("it did not wait: %+v", s)
+	}
+	r.pass(5 * time.Hour)
+	r.until(t, "its time was over", ended("s1", EndTime))
+}
+
 func TestWhatADeviceRefuses(t *testing.T) {
 	r := newRig(nil)
 	with := func(f func(*Open)) Open { o := anOpen("x"); f(&o); return o }
