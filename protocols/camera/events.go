@@ -113,10 +113,9 @@ type topicKind struct {
 
 // events holds a camera's event subscription and what it told. It runs once somebody reads an event.
 type events struct {
-	c       *client
-	at      *url.URL // the event service; nil: the camera has none
-	recheck func(context.Context) error
-	fail    func(error)
+	c    *client
+	at   *url.URL // the event service; nil: the camera has none
+	fail func(error)
 
 	once   sync.Once
 	cancel context.CancelFunc
@@ -135,8 +134,8 @@ type events struct {
 	timer     *time.Timer
 }
 
-func newEvents(c *client, at *url.URL, recheck func(context.Context) error, fail func(error)) *events {
-	return &events{c: c, at: at, recheck: recheck, fail: fail, done: make(chan struct{}), ready: make(chan struct{}),
+func newEvents(c *client, at *url.URL, fail func(error)) *events {
+	return &events{c: c, at: at, fail: fail, done: make(chan struct{}), ready: make(chan struct{}),
 		topics: map[string]*topicState{}, outputs: map[string]bool{}, listeners: map[int]func(){}}
 }
 
@@ -230,8 +229,8 @@ func (e *events) run(ctx context.Context) {
 		d := pause
 		var no *refusal
 		if errors.As(err, &no) {
-			// The password was changed on the camera, or this user may not read events: one more request tells.
-			if err := e.recheck(ctx); err != nil {
+			// The password was changed on the camera, or this user may not read events.
+			if err := e.c.gate.shut(); err != nil {
 				e.fail(err)
 				return
 			}

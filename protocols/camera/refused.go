@@ -27,16 +27,24 @@ type refused struct {
 	why   error
 }
 
-// signIns remembers the sign-ins cameras refused, by camera, user and password: another password is tried at once.
+// way is how a sign-in is sent: the mode, and whether it is timed by the gateway's clock.
+type way struct {
+	mode signMode
+	ours bool
+}
+
+// signIns remembers the sign-ins cameras refused, by camera, user and password: another password is tried at once. Of
+// those taken it remembers the way.
 type signIns struct {
 	mu   sync.Mutex
 	salt []byte
 	kept map[[32]byte]*refused
+	ways map[[32]byte]way
 	now  func() time.Time
 }
 
 func newSignIns() *signIns {
-	return &signIns{salt: random(16), kept: map[[32]byte]*refused{}, now: time.Now}
+	return &signIns{salt: random(16), kept: map[[32]byte]*refused{}, ways: map[[32]byte]way{}, now: time.Now}
 }
 
 // key names a sign-in without holding its password.
@@ -85,10 +93,21 @@ func (s *signIns) refuse(k [32]byte, why error, locked bool) {
 	r.why, r.until = why, s.now().Add(d)
 }
 
-func (s *signIns) accept(k [32]byte) {
+func (s *signIns) accept(k [32]byte, by way) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.kept, k)
+	if _, known := s.ways[k]; known || len(s.ways) < maxRefused {
+		s.ways[k] = by
+	}
+}
+
+// taken is the way a sign-in was last taken by its camera.
+func (s *signIns) taken(k [32]byte) (way, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	by, known := s.ways[k]
+	return by, known
 }
 
 func (s *signIns) forgetOldest() {

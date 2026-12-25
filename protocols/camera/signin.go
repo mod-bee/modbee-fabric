@@ -13,18 +13,14 @@ import (
 	"fmt"
 	"hash"
 	"strings"
-	"sync"
 	"time"
 )
 
-// challenge is a server's request for a Digest sign-in (RFC 2617, RFC 7616), with how often its nonce was used.
+// challenge is a server's request for a Digest sign-in (RFC 2617, RFC 7616).
 type challenge struct {
 	realm, nonce, opaque, algorithm string
 	qop                             bool // qop=auth offered
 	stale                           bool // the last nonce was too old: the sign-in itself was not judged
-
-	mu sync.Mutex
-	nc uint32
 }
 
 // hashes are the digest algorithms a sign-in is made with, the one preferred first.
@@ -120,15 +116,9 @@ func splitChallenges(h string) []rawChallenge {
 	return out
 }
 
-// answer is the Authorization header that answers the challenge for one request, and how often its nonce has now
-// been used.
-func (c *challenge) answer(user, password, method, uri string) (string, uint32) {
-	c.mu.Lock()
-	c.nc++
-	nc := c.nc
-	c.mu.Unlock()
-	cnonce := hex.EncodeToString(random(8))
-	return c.header(user, password, method, uri, cnonce, nc), nc
+// answer is the Authorization header that answers the challenge for one request. A challenge answers one only.
+func (c *challenge) answer(user, password, method, uri string) string {
+	return c.header(user, password, method, uri, hex.EncodeToString(random(8)), 1)
 }
 
 func (c *challenge) header(user, password, method, uri, cnonce string, nc uint32) string {

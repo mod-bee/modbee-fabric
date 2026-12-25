@@ -29,8 +29,9 @@ func (c *client) information(ctx context.Context, unsigned bool) (information, e
 
 // signIn finds how the camera signs requests in and proves the user and password, with as few wrong tries as can be:
 // a request without a sign-in first, which the camera answers with a Digest challenge (HTTP Digest) or a refusal
-// (WS-Security); then the one it asked for. Only the first time a sign-in is refused is it tried a second way: many
-// cameras keep the two apart, and some check the time against a clock other than the one they tell.
+// (WS-Security); then the one it asked for. A sign-in never taken before is tried a second way the first time it is
+// refused: many cameras keep the two apart, and some check the time against a clock other than the one they tell. One
+// taken before is sent the way it was taken, once.
 func (c *client) signIn(ctx context.Context, kept *signIns) (information, error) {
 	address, user := c.cfg.address(), c.cfg.User
 	c.mu.Lock()
@@ -51,26 +52,29 @@ func (c *client) signIn(ctx context.Context, kept *signIns) (information, error)
 	if _, left := kept.held(key); left > 0 {
 		return info, waiting(address, left)
 	}
-	set := func(m signMode, d *challenge) {
+	set := func(w way) {
 		c.mu.Lock()
-		c.mode, c.digest = m, d
+		c.mode, c.ours = w.mode, w.ours
 		c.mu.Unlock()
 	}
-	digest := refusedOpen && no.digest != nil
-	if digest {
-		set(signDigest, no.digest)
-	} else {
-		set(signToken, nil)
+	by := way{mode: signToken}
+	if refusedOpen && no.digest != nil {
+		by.mode = signDigest
 	}
+	before, known := kept.taken(key)
+	if known && (before.mode == signToken || by.mode == signDigest) {
+		by = before
+	}
+	set(by)
 	info, err = c.information(ctx, false)
 	no = nil
-	if errors.As(err, &no) && !no.locked && kept.tries(key) == 0 {
+	if errors.As(err, &no) && !no.locked && !known && kept.tries(key) == 0 {
 		c.mu.Lock()
-		c.ours = !digest && c.offset.Abs() > 5*time.Second
-		again := digest || c.ours
+		far := c.offset.Abs() > 5*time.Second
 		c.mu.Unlock()
-		if again {
-			set(signToken, nil)
+		if by.mode == signDigest || far {
+			by = way{mode: signToken, ours: by.mode == signToken}
+			set(by)
 			second, err2 := c.information(ctx, false)
 			var no2 *refusal
 			switch {
@@ -95,7 +99,13 @@ func (c *client) signIn(ctx context.Context, kept *signIns) (information, error)
 		return info, err
 	}
 	// A fault here is a camera that signs the request in and then does not serve it: it says less of itself.
-	kept.accept(key)
+	kept.accept(key, by)
+	var proof *request
+	if refusedOpen {
+		r := op(c.device, nsDevice, "GetDeviceInformation", "")
+		proof = &r
+	}
+	c.gate.opens(kept, key, proof)
 	return info, nil
 }
 

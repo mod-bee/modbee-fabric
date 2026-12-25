@@ -166,7 +166,7 @@ func (c Config) rtspCheck(ctx context.Context, address string, kept *signIns) er
 		sign := ""
 		switch {
 		case d != nil:
-			sign, _ = d.answer(c.User, c.Password, "DESCRIBE", u.String())
+			sign = d.answer(c.User, c.Password, "DESCRIBE", u.String())
 		case basic:
 			sign = "Basic " + base64.StdEncoding.EncodeToString([]byte(c.User+":"+c.Password))
 		default:
@@ -190,14 +190,14 @@ func (c Config) rtspCheck(ctx context.Context, address string, kept *signIns) er
 		kept.refuse(key, why, false)
 		return why
 	}
-	kept.accept(key)
+	kept.accept(key, way{})
 	switch {
 	case a.status == 404 || a.status == 454:
 		return fmt.Errorf("the camera at %s has no stream at this address: check the path after the port (the camera's manual gives it)", u.Host)
 	case a.status >= 300 && a.status < 400:
 		return fmt.Errorf("the camera at %s sends this stream to another address: set that address in the connection", u.Host)
 	case a.status != 200:
-		return fmt.Errorf("the camera at %s refused the stream: %d %s", u.Host, a.status, withoutSecret(a.reason, c.Password))
+		return fmt.Errorf("the camera at %s refused the stream: %d %s", u.Host, a.status, maskOf(c.User, c.Password, "").hide(a.reason))
 	}
 	return nil
 }

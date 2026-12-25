@@ -45,6 +45,9 @@ type Options struct {
 	ClockOff    time.Duration // the camera's clock less the true one
 	HideClock   bool          // it does not tell its clock
 	TrueClock   bool          // it checks sign-ins against the true time, not its own clock
+	NeverStale  bool          // it does not say that a nonce was too old
+	SlowRefusal time.Duration // it waits before it answers a wrong sign-in
+	OpenInfo    bool          // it says what it is without a sign-in
 	SayTime     bool          // it says so when a sign-in's time is wrong
 	OldMedia    bool          // Media only, and no GetServices
 	NoONVIF     bool
@@ -57,13 +60,15 @@ type Options struct {
 	RTSPPort    int
 	// PasswordInAddress: the stream's address holds the sign-in, as some cameras write it
 	PasswordInAddress bool
-	MotionTopic       string // tns1:RuleEngine/CellMotionDetector/Motion unless set
-	PulseOnly         bool   // motion is told when it begins only
-	LongestPull       time.Duration
-	Parameters        bool          // subscriptions are told apart by a reference parameter
-	ShortestMove      time.Duration // the shortest Timeout a move may have
-	IgnoreTimeout     bool          // a move goes on until it is stopped
-	NoStop            bool          // Stop is not served
+	// AddressEnd is what the stream's address ends with, as a camera with a sign-in of its own writes it
+	AddressEnd    string
+	MotionTopic   string // tns1:RuleEngine/CellMotionDetector/Motion unless set
+	PulseOnly     bool   // motion is told when it begins only
+	LongestPull   time.Duration
+	Parameters    bool          // subscriptions are told apart by a reference parameter
+	ShortestMove  time.Duration // the shortest Timeout a move may have
+	IgnoreTimeout bool          // a move goes on until it is stopped
+	NoStop        bool          // Stop is not served
 
 	// Faults every answer has: Delay before it, Garbage in place of it, Huge after it.
 	Delay   time.Duration
@@ -371,16 +376,43 @@ func (c *Camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(w, fmt.Sprintf(`<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:DateTimeType>Manual</tt:DateTimeType><tt:DaylightSavings>false</tt:DaylightSavings><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`,
 			at.Hour(), at.Minute(), at.Second(), at.Year(), at.Month(), at.Day()))
 		return
+	case "GetDeviceInformation":
+		if o.OpenInfo {
+			c.serve(w, r, name, string(body))
+			return
+		}
 	case "GetServices", "GetCapabilities": // told to anyone, but a sign-in given is checked
 		if !strings.Contains(string(body), "UsernameToken") && r.Header.Get("Authorization") == "" {
 			c.serve(w, r, name, string(body))
 			return
 		}
 	}
-	if !c.signedInBy(w, r, string(body)) {
+	refused := c.State().Wrong
+	held := &held{ResponseWriter: w}
+	if !c.signedInBy(held, r, string(body)) {
+		if o.SlowRefusal > 0 && c.State().Wrong > refused {
+			time.Sleep(o.SlowRefusal)
+		}
+		held.send()
 		return
 	}
 	c.serve(w, r, name, string(body))
+}
+
+// held is an answer that is not sent yet.
+type held struct {
+	http.ResponseWriter
+	status int
+	body   []byte
+}
+
+func (h *held) WriteHeader(status int)      { h.status = status }
+func (h *held) Write(b []byte) (int, error) { h.body = append(h.body, b...); return len(b), nil }
+func (h *held) send() {
+	if h.status != 0 {
+		h.ResponseWriter.WriteHeader(h.status)
+	}
+	_, _ = h.ResponseWriter.Write(h.body)
 }
 
 // signedInBy checks a request's sign-in, and answers one that is wrong or missing.
@@ -473,7 +505,7 @@ func (c *Camera) challenge(stale bool) string {
 		alg = "MD5"
 	}
 	s := fmt.Sprintf(`Digest realm="a camera, that is not there", qop="auth", nonce="%s", algorithm=%s, opaque="abc"`, c.nonce, alg)
-	if stale {
+	if stale && !c.opt.NeverStale {
 		s += ", stale=true"
 	}
 	return s
@@ -673,7 +705,7 @@ func (c *Camera) streamURI(w http.ResponseWriter, r *http.Request, o Options, ho
 	if o.PasswordInAddress {
 		uri = fmt.Sprintf("rtsp://%s:%s@%s:%d%s?user=%s&password=%s", o.User, o.Password, host, o.RTSPPort, path, o.User, o.Password)
 	}
-	uri = html.EscapeString(uri)
+	uri = html.EscapeString(uri + o.AddressEnd)
 	if r.URL.Path == media2Path {
 		answer(w, `<tr2:GetStreamUriResponse><tr2:Uri>`+uri+`</tr2:Uri></tr2:GetStreamUriResponse>`)
 		return

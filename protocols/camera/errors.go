@@ -80,7 +80,6 @@ type refusal struct {
 	op     string
 	reason string
 	digest *challenge // the Digest sign-in the camera asks for
-	stale  bool       // the nonce was too old, the sign-in not judged
 	locked bool       // the camera says the account is locked
 	clock  bool       // the camera says the request's time is wrong
 }

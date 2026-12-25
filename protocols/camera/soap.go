@@ -6,13 +6,12 @@ package camera
 import (
 	"context"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,12 +55,13 @@ type client struct {
 
 	mu     sync.Mutex
 	mode   signMode
-	digest *challenge
 	offset time.Duration // the camera's clock less the gateway's
 	timed  bool          // the camera told its clock
 	ours   bool          // sign-ins are timed by the gateway's clock: the camera checks them by another than it tells
 	inner  *url.URL      // the device service's address as the camera itself knows it
-	out    bool          // the camera no longer takes the sign-in: it is not sent again
+
+	gate   gate
+	secret atomic.Pointer[mask]
 }
 
 func newClient(cfg Config, conn string) (*client, error) {
@@ -69,13 +69,15 @@ func newClient(cfg Config, conn string) (*client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &client{cfg: cfg, conn: conn, device: cfg.device(), http: &http.Client{
+	c := &client{cfg: cfg, conn: conn, device: cfg.device(), gate: newGate(), http: &http.Client{
 		// No proxy: a camera is on the gateway's own networks.
 		Transport: &http.Transport{TLSClientConfig: t, DialContext: (&net.Dialer{}).DialContext, DisableCompression: true, MaxIdleConnsPerHost: 2,
 			MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10},
 		// Never followed: a redirect would take the sign-in elsewhere.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	}}
+	c.secret.Store(maskOf(cfg.User, cfg.Password, ""))
+	return c, nil
 }
 
 func (c *client) close() { c.http.CloseIdleConnections() }
@@ -104,77 +106,27 @@ func (c *client) call(ctx context.Context, r request) (*node, error) {
 	if r.at == nil {
 		r.at = c.device
 	}
-	out, used, err := c.once(ctx, r, nil)
-	var no *refusal
-	if r.unsign || !errors.As(err, &no) {
-		return out, err
-	}
-	if !c.again(ctx, no, used) {
-		return nil, err
-	}
-	// By a nonce no other request uses meanwhile: some cameras take each one once.
-	fresh := no.digest
-	out, _, err = c.once(ctx, r, fresh)
-	if errors.As(err, &no) {
-		fresh = no.digest
-	}
-	c.renew(fresh)
-	return out, err
-}
-
-// again: a refused request is worth sending once more, as its sign-in was not judged. Every other one counts as wrong
-// with a camera that locks an account after a few.
-func (c *client) again(ctx context.Context, no *refusal, used uint32) bool {
 	c.mu.Lock()
-	mode, out := c.mode, c.out
+	mode := c.mode
 	c.mu.Unlock()
-	switch {
-	case out:
-		return false
-	case mode == signDigest && no.digest != nil:
-		// A nonce grows old: the camera sends a new one. A nonce refused at its first use is a refused sign-in.
-		if no.digest.stale || used > 1 {
-			return true
-		}
-		c.renew(no.digest)
-		return false
-	case mode == signToken:
-		// The camera's clock was set since it was read.
-		return c.clockMoved(ctx)
+	if r.unsign || mode == signNone {
+		return c.once(ctx, r, signNone, nil, nil)
 	}
-	return false
+	return c.signed(ctx, r)
 }
 
-// renew takes the camera's newest challenge for the next request.
-func (c *client) renew(d *challenge) {
-	if d == nil {
-		return
+// once sends a request one time, signed in by `mode` (signDigest with a challenge); `sent` is called when the camera has
+// it, if set.
+func (c *client) once(ctx context.Context, r request, mode signMode, by *challenge, sent func()) (*node, error) {
+	if mode != signNone && c.gate.shut() != nil {
+		return nil, &refusal{op: r.op}
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.mode == signDigest {
-		c.digest = d
-	}
-}
-
-// once sends a request one time, by the Digest challenge held or one of its own; `used` is how often its nonce was used.
-func (c *client) once(ctx context.Context, r request, own *challenge) (out *node, used uint32, err error) {
-	c.mu.Lock()
-	if c.out && !r.unsign {
-		c.mu.Unlock()
-		return nil, 0, &refusal{op: r.op}
-	}
-	mode, digest, now := c.mode, c.digest, time.Now()
-	if own != nil {
-		digest = own
-	}
+	now := time.Now()
 	if !c.ours {
 		now = now.Add(c.offset)
 	}
 	c.mu.Unlock()
-	if r.unsign {
-		mode = signNone
-	}
 	header := r.header
 	if mode == signToken {
 		header += userToken(c.cfg.User, c.cfg.Password, random(16), now)
@@ -185,32 +137,32 @@ func (c *client) once(ctx context.Context, r request, own *challenge) (out *node
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.at.String(), strings.NewReader(body))
 	if err != nil {
-		return nil, 0, fmt.Errorf("the camera's address: %w", c.hide(err))
+		return nil, fmt.Errorf("the camera's address: %s", c.hide(err.Error()))
 	}
 	req.Header.Set("Content-Type", `application/soap+xml; charset=utf-8; action="`+r.action+`"`)
 	req.Header.Set("User-Agent", "ModBee")
-	if mode == signDigest && digest != nil {
-		var h string
-		h, used = digest.answer(c.cfg.User, c.cfg.Password, http.MethodPost, r.at.RequestURI())
-		req.Header.Set("Authorization", h)
+	if mode == signDigest && by != nil {
+		req.Header.Set("Authorization", by.answer(c.cfg.User, c.cfg.Password, http.MethodPost, r.at.RequestURI()))
+	}
+	if sent != nil {
+		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { sent() }}))
 	}
 	drv.Trace(c.conn, "tx", nil, r.op)
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, used, reach(c.cfg.address(), limit, err)
+		return nil, reach(c.cfg.address(), limit, err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
 	if err != nil {
-		return nil, used, reach(c.cfg.address(), limit, err)
+		return nil, reach(c.cfg.address(), limit, err)
 	}
 	c.answeredAt.Store(time.Now().UnixMilli())
 	drv.Trace(c.conn, "rx", nil, fmt.Sprintf("%s: HTTP %d, %d octets", r.op, res.StatusCode, len(raw)))
 	if len(raw) > maxAnswer {
-		return nil, used, &notONVIF{long: true}
+		return nil, &notONVIF{long: true}
 	}
-	out, err = c.read(r, res, raw)
-	return out, used, err
+	return c.read(r, res, raw)
 }
 
 // read is an HTTP response as the operation's answer, or why it is none.
@@ -228,8 +180,11 @@ func (c *client) read(r request, res *http.Response, raw []byte) (*node, error) 
 	}
 	f := body.at("Fault")
 	if res.StatusCode == http.StatusUnauthorized || f != nil && isRefusal(f) {
-		no := &refusal{op: r.op, reason: c.clean(faultReason(f))}
-		no.digest, _ = challengeOf(res.Header.Values("WWW-Authenticate"))
+		by, _ := challengeOf(res.Header.Values("WWW-Authenticate"))
+		if by != nil {
+			c.knows(by.realm)
+		}
+		no := &refusal{op: r.op, reason: c.clean(faultReason(f)), digest: by}
 		said := strings.ToLower(faultReason(f))
 		no.locked = strings.Contains(said, "lock") && !strings.Contains(said, "clock") || strings.Contains(said, "too many")
 		no.clock = strings.Contains(said, "clock") || strings.Contains(said, "timestamp") || strings.Contains(said, "expired") || f.find("MessageExpired") != nil
@@ -294,34 +249,7 @@ func isRefusal(f *node) bool {
 }
 
 // clean is a text of the camera's for people, without the password should the camera repeat it.
-func (c *client) clean(s string) string { return tidy(withoutSecret(s, c.cfg.Password)) }
-
-func (c *client) hide(err error) error {
-	if err == nil || c.cfg.Password == "" || !strings.Contains(err.Error(), c.cfg.Password) {
-		return err
-	}
-	return errors.New(withoutSecret(err.Error(), c.cfg.Password))
-}
-
-// secretMark stands where an address or a text of the camera's held the password.
-const secretMark = "{password}"
-
-// withoutSecret is a text with the password, as it is or as an address escapes it, replaced by {password}. One of up to
-// three characters is replaced where it stands alone: it is part of ordinary words.
-func withoutSecret(s, password string) string {
-	if password == "" {
-		return s
-	}
-	for _, p := range []string{password, url.QueryEscape(password), url.PathEscape(password)} {
-		if len(password) > 3 {
-			s = strings.ReplaceAll(s, p, secretMark)
-			continue
-		}
-		alone := regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(p) + `($|[^\pL\pN])`)
-		s = alone.ReplaceAllString(s, "${1}"+secretMark+"${2}")
-	}
-	return s
-}
+func (c *client) clean(s string) string { return tidy(c.hide(s)) }
 
 // clock reads the camera's date and time, which it tells without a sign-in, and keeps how far it is from the
 // gateway's. A camera that does not tell is signed in to with the gateway's own time.
@@ -343,19 +271,6 @@ func (c *client) clock(ctx context.Context) error {
 		c.offset = at.Add(500 * time.Millisecond).Sub(middle)
 	}
 	return nil
-}
-
-// clockMoved reads the camera's clock again: whether it moved since, and a sign-in is worth another try.
-func (c *client) clockMoved(ctx context.Context) bool {
-	c.mu.Lock()
-	before := c.offset
-	c.mu.Unlock()
-	if err := c.clock(ctx); err != nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return (c.offset - before).Abs() > 3*time.Second
 }
 
 func dateOf(n *node) (time.Time, bool) {
@@ -422,7 +337,7 @@ func (c *client) shown(address string) string {
 			u.Host = net.JoinHostPort(c.cfg.Host, p)
 		}
 	}
-	return withoutSecret(u.String(), c.cfg.Password)
+	return c.hide(u.String())
 }
 
 func portOfText(address string) string {

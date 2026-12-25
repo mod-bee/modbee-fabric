@@ -4,7 +4,12 @@
 package camera
 
 import (
+	"context"
+	"crypto/tls"
+	"encoding/pem"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +103,75 @@ func TestRTSPTroubles(t *testing.T) {
 	_ = l.Close()
 	if err := r.refused(t); !strings.Contains(err.Error(), "nothing listens") {
 		t.Error(err)
+	}
+}
+
+// Streams over TLS from a camera with a certificate it signed itself.
+func TestRTSPOverTLS(t *testing.T) {
+	made := httptest.NewTLSServer(http.NotFoundHandler()) // for its certificate alone
+	defer made.Close()
+	mine := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: made.Certificate().Raw}))
+	for name, basic := range map[string]bool{"digest": false, "basic": true} {
+		t.Run(name, func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := standin.New(standin.Options{User: testUser, Password: testPassword})
+			secure := tls.NewListener(l, &tls.Config{Certificates: made.TLS.Certificates, MinVersion: tls.VersionTLS12})
+			defer func() { _ = secure.Close() }()
+			go func() { _ = c.ServeRTSP(secure, basic) }()
+			_, port, _ := net.SplitHostPort(l.Addr().String())
+			main := "rtsps://localhost:" + port + "/main" // a name the certificate does not have
+			r := &rig{Camera: c, p: New(), cfg: map[string]any{"mode": "rtsp", "mainUrl": main, "user": testUser, "password": testPassword, "timeoutMs": 1000}}
+			for _, pem := range []string{"", otherCertificate(t)} {
+				if err := r.refused(t, "caPem", pem); err != nil {
+					if key, _ := drv.Explain(err); key != "certificate" {
+						t.Errorf("%q %v", key, err)
+					}
+				}
+			}
+			if s := c.State(); s.SignedIn+s.Wrong != 0 {
+				t.Error("signed in over a connection that is not trusted")
+			}
+			k := r.dial(t, "caPem", mine)
+			w := subscribe(t, k, "online", "stream/main")
+			eventually(t, "online", w.is("online", true))
+			if v := read(t, k, "stream/main"); v.GetS() != main {
+				t.Errorf("main %v", v)
+			}
+			if s := c.State(); s.SignedIn != 1 || s.Wrong != 0 {
+				t.Errorf("signed in %d times, refused %d", s.SignedIn, s.Wrong)
+			}
+			_ = secure.Close()
+			select {
+			case <-k.Failed():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the connection goes on")
+			}
+		})
+	}
+}
+
+// A connection by RTSP address signs in when it is made and not after: a password changed since is refused once, by the
+// next dial.
+func TestAnRTSPPasswordChanged(t *testing.T) {
+	r, _ := rtspRig(t, standin.Options{User: testUser, Password: testPassword}, false)
+	c := r.dial(t)
+	r.Change(func(o *standin.Options) { o.Password = "another" })
+	for range 3 {
+		if err := c.cfg.rtspAlive(context.Background(), c.cfg.MainURL); err != nil {
+			t.Error(err)
+		}
+	}
+	if n := r.State().Wrong; n != 0 {
+		t.Errorf("%d refused sign-ins while connected", n)
+	}
+	for range 3 {
+		_ = r.refused(t)
+	}
+	if n := r.State().Wrong; n != 1 {
+		t.Errorf("%d refused sign-ins", n)
 	}
 }
 

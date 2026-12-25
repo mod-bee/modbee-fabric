@@ -68,14 +68,32 @@ func TestDurations(t *testing.T) {
 }
 
 func TestASecretIsTakenOut(t *testing.T) {
+	// md5, sha1 and sha256 of secret-1, admin:secret-1 and admin:IP Camera:secret-1 (made by the coreutils programs)
 	for _, c := range [][3]string{
 		{"p&ss/1", "a p&ss/1 b p%26ss%2F1 c", "a {password} b {password} c"},
 		{"abc", "rtsp://h/abc?abcd=abc", "rtsp://h/{password}?abcd={password}"},
+		{"password", "user=a&password=password", "user=a&{password}={password}"},
 		{"", "as it is", "as it is"},
+		{"secret-1", "?u=admin&p=5926ed10493e613137208e1d5360d8f3&x", "?u=admin&p={md5:password}&x"},
+		{"secret-1", "/5926ED10493E613137208E1D5360D8F3/", "/{MD5:password}/"},
+		{"secret-1", "?u=admin&p=83a5b8a7b2e181736b4cad2391e48691b4434fdb&x", "?u=admin&p={sha1:password}&x"},
+		{"secret-1", "?u=admin&p=f7e7c36e458e80e6b6a2c67d0a9ec09bd718dadd7bfa8d6bf6e7ad526e46c2f7&x", "?u=admin&p={sha256:password}&x"},
+		{"secret-1", "?u=admin&p=b1ee71bcef4da69ea59de98d8706fea1&x", "?u=admin&p={md5:user:password}&x"},
+		{"secret-1", "/B1EE71BCEF4DA69EA59DE98D8706FEA1/", "/{MD5:user:password}/"},
+		{"secret-1", "?u=admin&p=d3f4faffd74517a0f9724a6f52d580c7bf313dc4&x", "?u=admin&p={sha1:user:password}&x"},
+		{"secret-1", "?u=admin&p=e2bd5c451fc1a30aab88bfc1480524b7f94d0c9e0ad180fd593d7f574b2b4dae&x", "?u=admin&p={sha256:user:password}&x"},
+		{"secret-1", "?u=admin&p=706b8d040050134edd243c84cd9b63ab&x", "?u=admin&p={md5:user:realm=IP%20Camera:password}&x"},
+		{"secret-1", "/706B8D040050134EDD243C84CD9B63AB/", "/{MD5:user:realm=IP%20Camera:password}/"},
+		{"secret-1", "?u=admin&p=9224a6c5d36f0f3d21c60653a87d44c58ef78997&x", "?u=admin&p={sha1:user:realm=IP%20Camera:password}&x"},
+		{"secret-1", "?u=admin&p=4b393eeee175277f3fa39286bdbff2105d0000a53c2dc33914083f09dbe63438&x", "?u=admin&p={sha256:user:realm=IP%20Camera:password}&x"},
+		{"secret-1", "/5926ed10493e6131/x", "/5926ed10493e6131/x"},
 	} {
-		if got := withoutSecret(c[1], c[0]); got != c[2] {
+		if got := maskOf("admin", c[0], "IP Camera").hide(c[1]); got != c[2] {
 			t.Errorf("%q: %q, want %q", c[1], got, c[2])
 		}
+	}
+	if got := maskOf("", "secret-1", "").hide("b1ee71bcef4da69ea59de98d8706fea1"); got != "b1ee71bcef4da69ea59de98d8706fea1" {
+		t.Errorf("a hash of a user that is not set: %q", got)
 	}
 }
 

@@ -7,8 +7,8 @@
 // without ONVIF is reached by the RTSP addresses it is given (mode rtsp), and then tells only that it is there.
 //
 // The points are online, motion, event/<topic>, info/…, stream/…, snapshot, ptz/… and output/<token> (address.go). The
-// password stays in here: no error, trace or value holds it, and where a camera writes it into an address of its own
-// the address shows {password} in its place.
+// password stays in here: no error, trace or value holds it, and where a camera writes it, or a hash of it, into an
+// address of its own the address shows {password}, or how the hash is made, in its place (secret.go).
 package camera
 
 import (
@@ -85,9 +85,6 @@ type conn struct {
 	outAt     *url.URL
 	set       map[string]bool // the outputs switched through this connection
 
-	proof sync.Mutex
-	wrong error // why the camera no longer takes the sign-in
-
 	failed chan error
 	once   sync.Once
 }
@@ -127,7 +124,10 @@ func (k *conn) open(ctx context.Context) error {
 			k.motor = &motor{c: k.c, at: at, profile: p.token, node: p.ptz}
 		}
 	}
-	k.ev = newEvents(k.c, k.at[nsEvents], k.recheck, k.fail)
+	if err := k.c.gate.shut(); err != nil {
+		return err
+	}
+	k.ev = newEvents(k.c, k.at[nsEvents], k.fail)
 	return nil
 }
 
@@ -142,27 +142,6 @@ func (k *conn) turnedBy() *profile {
 		}
 	}
 	return nil
-}
-
-// recheck proves the sign-in again after a refused request: nil where only the right for it is missing. A sign-in
-// found refused is not sent by this connection again.
-func (k *conn) recheck(ctx context.Context) error {
-	k.proof.Lock()
-	defer k.proof.Unlock()
-	if k.cfg.User == "" || k.wrong != nil {
-		return k.wrong
-	}
-	_, err := k.c.information(ctx, false)
-	var no *refusal
-	if !errors.As(err, &no) {
-		return nil
-	}
-	k.c.mu.Lock()
-	k.c.out = true
-	k.c.mu.Unlock()
-	k.wrong = k.c.refusedBecause(no)
-	k.kept.refuse(k.kept.key(k.cfg.address(), k.cfg.User, k.cfg.Password), k.wrong, no.locked)
-	return k.wrong
 }
 
 // Close stops a camera left turning, ends the events' subscription and closes the connection.
@@ -327,7 +306,7 @@ func (k *conn) lost(ctx context.Context, err error) error {
 	var gone *silence
 	switch {
 	case errors.As(err, &no):
-		return k.recheck(ctx)
+		return k.c.gate.shut()
 	case errors.As(err, &gone):
 		return err
 	}
@@ -365,9 +344,9 @@ func (k *conn) value(ctx context.Context, it *pb.Item, a address, where *place) 
 		case a.kind == kindOnline:
 			return drv.ToValue(id, true, now), nil
 		case a.kind == kindStream && (a.name == "main" || k.cfg.SmallURL == ""):
-			return text(withoutSecret(k.cfg.MainURL, k.cfg.Password), nil)
+			return text(maskOf(k.cfg.User, k.cfg.Password, "").hide(k.cfg.MainURL), nil)
 		case a.kind == kindStream:
-			return text(withoutSecret(k.cfg.SmallURL, k.cfg.Password), nil)
+			return text(maskOf(k.cfg.User, k.cfg.Password, "").hide(k.cfg.SmallURL), nil)
 		}
 		return bad, nil
 	}

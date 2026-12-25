@@ -231,7 +231,7 @@ func TestAPasswordChangedOnTheCamera(t *testing.T) {
 					t.Errorf("dialled again: %q", key)
 				}
 			}
-			if s := r.State(); s.Wrong != wrong || wrong > 4 {
+			if s := r.State(); s.Wrong != wrong || wrong != 1 {
 				t.Errorf("%d wrong sign-ins, then %d", wrong, s.Wrong)
 			}
 		})

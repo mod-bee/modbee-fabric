@@ -174,7 +174,7 @@ func TestTheWaitsGrow(t *testing.T) {
 	if _, left := s.held(s.key("cam:80", "u", "q")); left != 0 {
 		t.Error("another password waits")
 	}
-	s.accept(k)
+	s.accept(k, way{})
 	s.refuse(k, errors.New("no"), true)
 	if _, left := s.held(k); left != lockedWait {
 		t.Errorf("a locked account waits %s", left)
@@ -334,6 +334,17 @@ func TestThePasswordInAnAddressIsNotShown(t *testing.T) {
 	r := newRig(t, standin.Options{PasswordInAddress: true, User: "admin", Password: "s3cret-77"})
 	c := r.dial(t)
 	if got := read(t, c, "stream/main").GetS(); got != "rtsp://127.0.0.1:554/main?user=admin&password={password}" {
+		t.Errorf("stream %s", got)
+	}
+}
+
+// A camera that writes a hash of the password: how it is made stands there, with the realm once the camera told it.
+func TestAHashOfThePasswordIsNotShown(t *testing.T) {
+	// md5 of admin:s3cret-77 and of admin:a camera, that is not there:s3cret-77
+	r := newRig(t, standin.Options{SignIn: "digest", User: "admin", Password: "s3cret-77", AddressEnd: "?a=ae60de1ab90edef2d4da8186051fdb91&b=29e0ad6573b5f81193ccddac34a2c892"})
+	c := r.dial(t)
+	want := "rtsp://127.0.0.1:554/main?a={md5:user:password}&b={md5:user:realm=a%20camera%2C%20that%20is%20not%20there:password}"
+	if got := read(t, c, "stream/main").GetS(); got != want {
 		t.Errorf("stream %s", got)
 	}
 }
