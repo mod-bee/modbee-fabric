@@ -1,0 +1,92 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Command camera-standin is a network camera that is not there, for a rig: ONVIF over HTTP, OPTIONS and DESCRIBE over
+// RTSP, and an answer to a search. It has a motor, two presets, two outputs, an input, and motion that comes and goes.
+//
+//	go run ./protocols/camera/cmd/camera-standin -http :8000 -rtsp :8554 -user admin -password secret -motion 10s
+//
+// For video, run any RTSP server on the same host with the paths /main and /small, and give its port with
+// -rtsp-port and -rtsp "" in place of -rtsp.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/mod-bee/modbee-fabric/protocols/camera/standin"
+)
+
+func main() {
+	var o standin.Options
+	at := flag.String("http", ":8000", "where ONVIF and the snapshot answer")
+	cert := flag.String("cert", "", "a certificate file (PEM): answer over HTTPS")
+	key := flag.String("key", "", "the certificate's key file (PEM)")
+	rtsp := flag.String("rtsp", ":8554", "where RTSP answers; empty: not at all")
+	basic := flag.Bool("rtsp-basic", false, "RTSP asks for Basic in place of Digest")
+	flag.IntVar(&o.RTSPPort, "rtsp-port", 0, "the port the stream addresses name (blank: -rtsp's)")
+	flag.StringVar(&o.User, "user", "admin", "the account's user; empty: no sign-in")
+	flag.StringVar(&o.Password, "password", "secret", "the account's password")
+	flag.StringVar(&o.SignIn, "sign-in", "both", "digest, token or both")
+	flag.StringVar(&o.Algorithm, "algorithm", "MD5", "the Digest's algorithm: MD5 or SHA-256")
+	flag.IntVar(&o.LockAfter, "lock-after", 0, "lock the account after this many wrong sign-ins (0: never)")
+	flag.DurationVar(&o.ClockOff, "clock-off", 0, "how far the camera's clock is off (-3h)")
+	flag.StringVar(&o.WrongHost, "wrong-host", "", "the host:port the camera names itself by in its addresses")
+	flag.BoolVar(&o.OldMedia, "old-media", false, "Media only, as cameras before Media2")
+	flag.BoolVar(&o.NoONVIF, "no-onvif", false, "ONVIF is switched off")
+	flag.BoolVar(&o.NoEvents, "no-events", false, "no events")
+	flag.BoolVar(&o.NoMotor, "no-motor", false, "no motor")
+	flag.BoolVar(&o.NoOutputs, "no-outputs", false, "no outputs")
+	flag.BoolVar(&o.ViewerOnly, "viewer", false, "the account may look only")
+	flag.StringVar(&o.MotionTopic, "motion-topic", "", "the topic motion is told by")
+	every := flag.Duration("motion", 10*time.Second, "motion comes and goes at this pace (0: never)")
+	find := flag.Bool("discovery", true, "answer searches (WS-Discovery)")
+	flag.Parse()
+	if o.RTSPPort == 0 {
+		if _, p, err := net.SplitHostPort(*rtsp); err == nil {
+			o.RTSPPort, _ = strconv.Atoi(p)
+		}
+	}
+	c := standin.New(o)
+
+	l, err := net.Listen("tcp", *at)
+	if err != nil {
+		log.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	fmt.Fprintf(os.Stderr, "camera-standin: ONVIF at port %d, user %q\n", port, o.User)
+	if *rtsp != "" {
+		r, err := net.Listen("tcp", *rtsp)
+		if err != nil {
+			log.Fatal(err)
+		}
+		go func() { log.Fatal(c.ServeRTSP(r, *basic)) }()
+	}
+	if *find {
+		if s, err := net.ListenMulticastUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 3702}); err != nil {
+			fmt.Fprintf(os.Stderr, "camera-standin: searches are not answered: %v\n", err)
+		} else {
+			go func() { log.Print(standin.ServeDiscovery(s, standin.DefaultFound(port))) }()
+		}
+	}
+	if *every > 0 {
+		go func() {
+			for on := true; ; on = !on {
+				time.Sleep(*every)
+				c.SetMotion(on)
+				c.SetInput(on)
+			}
+		}()
+	}
+	srv := &http.Server{Handler: c, ReadHeaderTimeout: 10 * time.Second}
+	if *cert != "" {
+		log.Fatal(srv.ServeTLS(l, *cert, *key))
+	}
+	log.Fatal(srv.Serve(l))
+}
