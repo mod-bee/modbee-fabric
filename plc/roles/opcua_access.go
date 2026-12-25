@@ -546,13 +546,16 @@ func (s *uaServer) saveRejectedLocked() {
 	s.saving = time.AfterFunc(max(0, uaSaveGap-time.Since(s.savedAt)), s.saveRejected)
 }
 
+// saveRejected writes the list if it is due, after a write that is under way.
 func (s *uaServer) saveRejected() {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	s.mu.Lock()
-	if s.saving != nil {
-		s.saving.Stop()
+	if s.saving == nil { // written meanwhile
+		s.mu.Unlock()
+		return
 	}
+	s.saving.Stop()
 	s.saving, s.savedAt = nil, time.Now()
 	b, err := json.Marshal(s.rejected)
 	s.mu.Unlock()

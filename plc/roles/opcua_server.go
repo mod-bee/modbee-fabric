@@ -479,12 +479,7 @@ func (s *uaServer) Close() {
 		s.retry = nil
 	}
 	s.stop()
-	s.mu.Lock()
-	unsaved := s.saving != nil
-	s.mu.Unlock()
-	if unsaved {
-		s.saveRejected()
-	}
+	s.saveRejected()
 }
 
 // uaTypeOf is the OPC UA DataType of an IEC type (0: none). A TIME is a Duration in milliseconds, as a Double.
