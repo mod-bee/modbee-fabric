@@ -41,7 +41,10 @@ type viewer struct {
 	mu       sync.Mutex
 	channel  byte
 	session  string
-	watching *Stream       // set up; nil: none
+	watching *Stream // set up; nil: none
+	voice    int     // the channel its sound to the loudspeaker comes on; -1: none
+	heard    int     // the bytes of it, and the loudest of them
+	loudest  int
 	stop     chan struct{} // ends the play; nil: none
 	ended    chan struct{}
 }
@@ -63,8 +66,9 @@ func (v *viewer) end() {
 }
 
 func (c *Camera) rtsp(n net.Conn, basic bool) {
-	v := &viewer{Conn: n}
+	v := &viewer{Conn: n, voice: -1}
 	defer v.end()
+	defer c.heard(v)
 	defer func() { _ = n.Close() }()
 	in := bufio.NewReader(n)
 	r := textproto.NewReader(in)
@@ -78,8 +82,12 @@ func (c *Camera) rtsp(n net.Conn, basic bool) {
 			if _, err := io.ReadFull(in, h[:]); err != nil {
 				return
 			}
-			if _, err := in.Discard(int(h[2])<<8 | int(h[3])); err != nil {
+			packet := make([]byte, int(h[2])<<8|int(h[3]))
+			if _, err := io.ReadFull(in, packet); err != nil {
 				return
+			}
+			if int(h[1]) == v.voice && len(packet) > 12 {
+				v.hear(packet[12:])
 			}
 			continue
 		}
@@ -129,7 +137,7 @@ func (c *Camera) rtsp(n net.Conn, basic bool) {
 		case !there:
 			say("404 Not Found", "", "")
 		case method == "DESCRIBE":
-			say("200 OK", "Content-Type: application/sdp\r\nContent-Base: "+strings.TrimSuffix(uri, "/")+"/\r\n", stream.sdp())
+			say("200 OK", "Content-Type: application/sdp\r\nContent-Base: "+strings.TrimSuffix(uri, "/")+"/\r\n", stream.sdp()+c.speaker(head.Get("Require")))
 		case stream.Film == nil:
 			say("405 Method Not Allowed", "", "")
 		case method == "SETUP":
@@ -143,7 +151,11 @@ func (c *Camera) rtsp(n net.Conn, basic bool) {
 				if v.session == "" {
 					v.session = rand.Text()[:16]
 				}
-				v.watching, v.channel = &stream, channel
+				if strings.HasSuffix(uri, "/"+speakerTrack) {
+					v.voice = int(channel)
+				} else {
+					v.watching, v.channel = &stream, channel
+				}
 				say("200 OK", fmt.Sprintf("Transport: RTP/AVP/TCP;unicast;interleaved=%d-%d\r\n", channel, channel+1), "")
 			}
 		case method == "PLAY":
@@ -237,6 +249,38 @@ func (c *Camera) play(v *viewer, s Stream) {
 }
 
 // watched counts a viewer that came or went and says so.
+// speakerTrack names the loudspeaker in a stream's description.
+const speakerTrack = "speaker"
+
+// speaker is the loudspeaker's part of a stream's description, told to who asks for the way back.
+func (c *Camera) speaker(require string) string {
+	if !c.options().Speaker || !strings.Contains(require, "backchannel") {
+		return ""
+	}
+	return "m=audio 0 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\na=sendonly\r\na=control:" + speakerTrack + "\r\n"
+}
+
+// hear counts the sound (A-law) and keeps how loud it was: 0 to 127, by the steps of the code.
+func (v *viewer) hear(sound []byte) {
+	v.heard += len(sound)
+	for _, b := range sound {
+		v.loudest = max(v.loudest, int((b^0x55)&0x7f))
+	}
+}
+
+func (c *Camera) heard(v *viewer) {
+	if v.heard > 0 {
+		c.tell(fmt.Sprintf("heard %.1f s, loudest %d", float64(v.heard)/8000, v.loudest))
+	}
+}
+
+// tell says what the camera did; the caller may hold its lock.
+func (c *Camera) tell(what string) {
+	if c.opt.Say != nil {
+		c.opt.Say(what)
+	}
+}
+
 func (c *Camera) watched(path string, by int, what string) {
 	c.mu.Lock()
 	c.playing[path] += by
@@ -255,7 +299,7 @@ func (c *Camera) stream(uri string, described bool) (Stream, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	path := "/"
-	uri = strings.TrimSuffix(uri, "/"+track)
+	uri = strings.TrimSuffix(strings.TrimSuffix(uri, "/"+track), "/"+speakerTrack)
 	if u, err := url.Parse(uri); err == nil {
 		path = u.RequestURI()
 	}

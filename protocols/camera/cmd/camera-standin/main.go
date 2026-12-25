@@ -42,6 +42,7 @@ func main() {
 	flag.DurationVar(&o.ClockOff, "clock-off", 0, "how far the camera's clock is off (-3h)")
 	flag.StringVar(&o.WrongHost, "wrong-host", "", "the host:port the camera names itself by in its addresses")
 	flag.BoolVar(&o.OldMedia, "old-media", false, "Media only, as cameras before Media2")
+	flag.BoolVar(&o.Speaker, "speaker", false, "it has a loudspeaker, and tells what it hears")
 	flag.BoolVar(&o.NoONVIF, "no-onvif", false, "ONVIF is switched off")
 	flag.Func("rtsp-streams", "the stream server's paths with the size of each picture: /live/main=1920x1080,/live/sub=640x360", func(v string) error {
 		for _, f := range strings.Split(v, ",") {

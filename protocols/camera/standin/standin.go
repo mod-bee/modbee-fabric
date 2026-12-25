@@ -56,6 +56,7 @@ type Options struct {
 	// Streams are what its stream server has; none: /main, /small with a sign-in asked before the path is looked at
 	Streams     []Stream
 	Say         func(string) // told when a viewer comes and goes; nil: nobody
+	Speaker     bool         // it has a loudspeaker: who asks for it may send it sound (A-law)
 	TellsPaths  bool         // it says that a path is not there before it asks for a sign-in
 	AnyPath     bool         // it has the first stream at every path
 	NoEvents    bool
@@ -829,6 +830,7 @@ func (c *Camera) motor(w http.ResponseWriter, name, body string, o Options, notS
 			return
 		}
 		c.preset, c.speed = t, [3]float64{}
+		c.tell("goes to preset " + element(body, "PresetToken"))
 		answer(w, "<tptz:GotoPresetResponse/>")
 	case "ContinuousMove":
 		var s [3]float64
@@ -852,6 +854,7 @@ func (c *Camera) motor(w http.ResponseWriter, name, body string, o Options, notS
 		if timeout != "" && !o.IgnoreTimeout {
 			c.stopAt = time.Now().Add(for_)
 		}
+		c.tell(fmt.Sprintf("moves pan %g tilt %g zoom %g", c.speed[0], c.speed[1], c.speed[2]))
 		answer(w, "<tptz:ContinuousMoveResponse/>")
 	case "Stop":
 		if o.NoStop {
@@ -860,6 +863,7 @@ func (c *Camera) motor(w http.ResponseWriter, name, body string, o Options, notS
 		}
 		c.stops++
 		c.speed = [3]float64{}
+		c.tell("stands still")
 		answer(w, "<tptz:StopResponse/>")
 	default:
 		notServed()
