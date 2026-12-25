@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,6 +53,25 @@ type event struct {
 	operation string // Initialized, Changed, Deleted; "" where the topic is no property
 	source    []item
 	data      []item
+	when      time.Time // when it happened, by the gateway's clock
+}
+
+// lateBy is how far from its arrival a change may say it happened.
+const lateBy = 5 * time.Minute
+
+// happened is when an event came about, by the gateway's clock: `offset` is the camera's clock less the gateway's.
+// Some cameras write their local time as UTC here, hours from the clock they tell: a change is told as it happens, so
+// one from another hour, and any from later than now, has the time it arrived.
+func (e event) happened(arrived time.Time, offset time.Duration) time.Time {
+	at, err := timeOf(e.at)
+	if err != nil {
+		return arrived
+	}
+	at = at.Add(-offset)
+	if at.After(arrived.Add(lateBy)) || e.operation != "Initialized" && at.Before(arrived.Add(-lateBy)) {
+		return arrived
+	}
+	return at
 }
 
 // state is the event's yes or no: the value of the item that says so. ok is false when it holds none.
@@ -288,6 +308,9 @@ func (e *events) session(ctx context.Context) error {
 		}
 		for _, m := range messages {
 			if ev, ok := eventOf(m); ok {
+				e.c.mu.Lock()
+				ev.when = ev.happened(time.Now(), e.c.offset)
+				e.c.mu.Unlock()
 				e.take(ev)
 				e.tell()
 			}
@@ -456,6 +479,13 @@ func (e *events) take(ev event) {
 	}
 }
 
+// knows are the topics the camera declared when its events were opened; known is false before that.
+func (e *events) knows() (list []topicKind, known bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.declared, e.declared != nil
+}
+
 // isProperty: the camera declares the topic as a state. Under e.mu.
 func (e *events) isProperty(topic string) bool {
 	for _, d := range e.declared {
@@ -512,12 +542,7 @@ func (e *events) value(it *pb.Item, a address) *pb.Value {
 	if t == nil || t.last == nil {
 		return bad
 	}
-	if at, err := timeOf(t.last.at); err == nil {
-		e.c.mu.Lock()
-		offset := e.c.offset
-		e.c.mu.Unlock()
-		ms = at.Add(-offset).UnixMilli() // when it happened, by the gateway's clock
-	}
+	ms = t.last.when.UnixMilli()
 	switch it.GetWireType() {
 	case pb.WireType_STRING:
 		if len(t.last.data) == 1 {
@@ -570,6 +595,11 @@ func plain(s string) any {
 	return s
 }
 
+// marked: the camera calls it a topic. Some mark the folders of their topics too, which nothing is ever told of.
+func marked(n *node) bool {
+	return strings.EqualFold(n.attr("topic"), "true") || n.attr("topic") == "1"
+}
+
 // topics are the event topics the camera declares.
 func (c *client) topics(ctx context.Context, at *url.URL) ([]topicKind, error) {
 	action := nsEvents + "/EventPortType/GetEventPropertiesRequest"
@@ -578,6 +608,11 @@ func (c *client) topics(ctx context.Context, at *url.URL) ([]topicKind, error) {
 	if err != nil {
 		return nil, err
 	}
+	return topicsIn(out.at("TopicSet")), nil
+}
+
+// topicsIn are the topics of a topic set.
+func topicsIn(set *node) []topicKind {
 	list := []topicKind{}
 	var walk func(n *node, path string)
 	walk = func(n *node, path string) {
@@ -590,7 +625,7 @@ func (c *client) topics(ctx context.Context, at *url.URL) ([]topicKind, error) {
 				p = path + "/" + k.name
 			}
 			d := k.at("MessageDescription")
-			if d != nil || strings.EqualFold(k.attr("topic"), "true") || k.attr("topic") == "1" {
+			if d != nil || marked(k) && !slices.ContainsFunc(k.kids, func(n *node) bool { return marked(n) || n.at("MessageDescription") != nil }) {
 				t := topicKind{topic: p, property: strings.EqualFold(d.attr("IsProperty"), "true") || d.attr("IsProperty") == "1"}
 				for _, i := range d.at("Data").all("SimpleItemDescription") {
 					t.data = append(t.data, tidy(i.attr("Name")))
@@ -608,8 +643,8 @@ func (c *client) topics(ctx context.Context, at *url.URL) ([]topicKind, error) {
 			walk(k, p)
 		}
 	}
-	if set := out.at("TopicSet"); set != nil {
+	if set != nil {
 		walk(set, "")
 	}
-	return list, nil
+	return list
 }

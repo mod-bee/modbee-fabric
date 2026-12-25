@@ -96,9 +96,12 @@ func (k *conn) level(ctx context.Context, from string) ([]*pb.BrowseNode, error)
 
 func (k *conn) top(ctx context.Context) ([]*pb.BrowseNode, error) {
 	out := []*pb.BrowseNode{point("online", "Online", drv.Say("The camera answers"))}
-	topics, err := k.declared(ctx)
-	if err != nil {
-		return nil, err
+	topics, known := k.ev.knows()
+	if !known {
+		var err error
+		if topics, err = k.declared(ctx); err != nil {
+			return nil, err
+		}
 	}
 	for _, t := range topics {
 		if isMotion(t.topic) {

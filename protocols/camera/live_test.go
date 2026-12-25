@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -107,6 +108,42 @@ func TestAnEventAsEachType(t *testing.T) {
 	}
 	if v := get(pb.WireType_STRING); v.GetS() != "15" {
 		t.Errorf("as text %v", v)
+	}
+}
+
+func TestATimeThatIsNotTheEvents(t *testing.T) {
+	now := time.Date(2026, 12, 25, 22, 0, 0, 0, time.UTC)
+	slow := -90 * time.Minute // the camera's clock is 90 minutes behind
+	for _, c := range []struct {
+		name, at, operation string
+		want                time.Time
+	}{
+		{"by its own clock", "2026-12-25T20:29:58Z", "Changed", now.Add(-2 * time.Second)},
+		{"its local time as UTC, ahead", "2026-12-26T08:30:00Z", "Changed", now},
+		{"its local time as UTC, ahead, at the start", "2026-12-26T08:30:00Z", "Initialized", now},
+		{"its local time as UTC, behind", "2026-12-25T14:30:00Z", "Changed", now},
+		{"a state that is so since the morning", "2026-12-25T06:30:00Z", "Initialized", now.Add(-14 * time.Hour)},
+		{"no time", "", "Changed", now},
+	} {
+		if got := (event{at: c.at, operation: c.operation}).happened(now, slow); !got.Equal(c.want) {
+			t.Errorf("%s: %v, not %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAFolderOfTopicsIsNoTopic(t *testing.T) {
+	set, err := parse([]byte(`<w:TopicSet xmlns:w="http://docs.oasis-open.org/wsn/t-1" xmlns:t="http://www.onvif.org/ver10/topics" xmlns:s="http://www.onvif.org/ver10/schema">
+<t:RuleEngine w:topic="true"><CellMotionDetector w:topic="true"><Motion w:topic="true"><s:MessageDescription IsProperty="true"/></Motion></CellMotionDetector></t:RuleEngine>
+<t:VideoSource w:topic="true"><SignalLoss w:topic="true"/></t:VideoSource></w:TopicSet>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, k := range topicsIn(set) {
+		got = append(got, k.topic)
+	}
+	if want := []string{"RuleEngine/CellMotionDetector/Motion", "VideoSource/SignalLoss"}; !slices.Equal(got, want) {
+		t.Errorf("%v, not %v", got, want)
 	}
 }
 
@@ -446,6 +483,17 @@ func TestACameraWithoutAMotor(t *testing.T) {
 	}
 	if e := write(t, c, "output/R1", true); !strings.Contains(e, "no output") {
 		t.Errorf("output: %q", e)
+	}
+}
+
+func TestAFixedCameraThatTellsOfAMotor(t *testing.T) {
+	r := newRig(t, standin.Options{})
+	c := r.dial(t, "fixed", true)
+	if n := browse(t, c, ""); n["ptz"] != nil || n["output"] == nil {
+		t.Errorf("browsed %v", n)
+	}
+	if e := write(t, c, "ptz/move", `{"pan":1}`); !strings.Contains(e, "no motor") {
+		t.Errorf("ptz/move: %q", e)
 	}
 }
 

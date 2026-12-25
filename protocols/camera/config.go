@@ -43,6 +43,8 @@ type Config struct {
 	// MainProfile, SmallProfile: the tokens of the camera's media profiles; blank: the largest and the smallest picture.
 	MainProfile  string `json:"mainProfile"`
 	SmallProfile string `json:"smallProfile"`
+	// Fixed: the camera neither turns nor zooms, whatever it says: many fixed ones tell of a motor they do not have.
+	Fixed bool `json:"fixed"`
 	// Path: the device service's path, for a camera that has it elsewhere than the standard says.
 	Path      string `json:"path"`
 	TimeoutMs int    `json:"timeoutMs"`

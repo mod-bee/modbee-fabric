@@ -127,7 +127,7 @@ func (k *conn) open(ctx context.Context) error {
 			return err
 		}
 	}
-	if at := k.at[nsPTZ]; at != nil {
+	if at := k.at[nsPTZ]; at != nil && !k.cfg.Fixed {
 		if p := k.turnedBy(); p != nil {
 			k.motor = &motor{c: k.c, at: at, profile: p.token, node: p.ptz}
 		}
