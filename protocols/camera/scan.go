@@ -5,6 +5,7 @@ package camera
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,12 +25,21 @@ import (
 
 // usualPorts are where cameras answer, the likeliest of each kind first: the first two are asked of every address
 // before the rest.
-var usualPorts = []doorway{{554, false}, {80, true}, {8554, false}, {8000, true}, {8080, true}, {8899, true}, {2020, true}, {10554, false}}
+var usualPorts = []doorway{{554, overRTSP}, {80, overHTTP}, {8554, overRTSP}, {8000, overHTTP}, {8080, overHTTP}, {8899, overHTTP}, {2020, overHTTP}, {443, overHTTPS}, {10554, overRTSP}}
 
-// doorway is a port to try, and whether ONVIF is looked for there; RTSP is looked for at the others.
+// speech is what is asked at a port: ONVIF, over HTTP or HTTPS, or RTSP.
+type speech int
+
+const (
+	overHTTP speech = iota // the first of these is preferred where a camera has several
+	overHTTPS
+	overRTSP
+)
+
+// doorway is a port to try, and as what.
 type doorway struct {
-	port  int
-	onvif bool
+	port int
+	as   speech
 }
 
 const (
@@ -107,11 +116,11 @@ func parseSearch(configJSON string) (searching, error) {
 	return s, nil
 }
 
-// doorways are the usual ports and the extra ones, which are tried both ways.
+// doorways are the usual ports and the extra ones, which are tried each way.
 func (s searching) doorways(usual []doorway) []doorway {
 	out := slices.Clone(usual)
 	for _, p := range s.ports {
-		for _, d := range []doorway{{p, true}, {p, false}} {
+		for _, d := range []doorway{{p, overHTTP}, {p, overRTSP}, {p, overHTTPS}} {
 			if !slices.Contains(out, d) {
 				out = append(out, d)
 			}
@@ -286,7 +295,7 @@ type scan struct {
 	finished int          // addresses asked on every port, once run has returned
 }
 
-// run asks until all is asked or ctx ends. `ready` gets each address that has a camera, when its last port was asked.
+// run asks until all is asked or ctx ends. `ready` gets each address when its last port was asked.
 func (s *scan) run(ctx context.Context, ready func(*host)) {
 	first := min(2, len(s.doors))
 	s.round(ctx, s.hosts, s.doors[:first])
@@ -304,9 +313,8 @@ func (s *scan) run(ctx context.Context, ready func(*host)) {
 			if !h.missed {
 				s.finished++
 			}
-			if len(h.answers) > 0 {
-				ready(h)
-			}
+			slices.SortFunc(h.answers, func(a, b doorway) int { return slices.Index(s.doors, a) - slices.Index(s.doors, b) })
+			ready(h)
 		}
 	}
 }
@@ -352,6 +360,7 @@ func (s *scan) round(ctx context.Context, hosts []*host, doors []doorway) {
 							j.h.mu.Lock()
 							j.h.answers = append(j.h.answers, d)
 							j.h.mu.Unlock()
+							break // a port is one thing
 						} else if ctx.Err() != nil {
 							j.h.miss()
 						}
@@ -418,8 +427,11 @@ func (d doorway) speaks(ctx context.Context, addr netip.Addr) bool {
 	at := netip.AddrPortFrom(addr, uint16(d.port)).String()
 	ctx, cancel := context.WithTimeout(ctx, askWait)
 	defer cancel()
-	if !d.onvif {
+	switch d.as {
+	case overRTSP:
 		return Config{TimeoutMs: int(askWait / time.Millisecond)}.rtspAlive(ctx, "rtsp://"+at+"/") == nil
+	case overHTTPS:
+		return speaksONVIF(ctx, "https://"+at+devicePath)
 	}
 	return speaksONVIF(ctx, "http://"+at+devicePath)
 }
@@ -427,34 +439,49 @@ func (d doorway) speaks(ctx context.Context, addr netip.Addr) bool {
 // speaksONVIF asks for the device's time. Whatever is said counts, a fault too, when it is in ONVIF's own names: a web
 // page of something else, or another SOAP service, is none.
 func speaksONVIF(ctx context.Context, address string) bool {
-	u, err := url.Parse(address)
-	if err != nil {
-		return false
-	}
-	c, err := newClient(Config{Host: u.Hostname()}, "")
-	if err != nil {
-		return false
-	}
-	defer c.close()
-	r := op(u, nsDevice, "GetSystemDateAndTime", "")
+	body := askOpenly(ctx, address, "GetSystemDateAndTime")
+	return body.at("GetSystemDateAndTimeResponse") != nil || body.at("Fault") != nil
+}
+
+// deviceID asks for what tells a device apart from every other: its endpoint reference, the id it also answers a search
+// with. "" where it does not say.
+func deviceID(ctx context.Context, address string) string {
+	return plainID(askOpenly(ctx, address, "GetEndpointReference").str("GetEndpointReferenceResponse", "GUID"))
+}
+
+// plainID is an endpoint reference without the ways it is written: urn:uuid:1419D68A-…, uuid:1419d68a-…
+func plainID(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.TrimPrefix(strings.TrimPrefix(s, "urn:"), "uuid:")
+}
+
+// openly asks what a device tells anyone. It never carries a sign-in, so whose certificate an HTTPS device shows is not
+// looked at: cameras mostly sign their own, and a sign-in goes by a client that checks (newClient).
+var openly = &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, // #nosec G402 -- as said
+	DialContext: (&net.Dialer{}).DialContext, DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}
+
+// askOpenly sends one request of the device service without a sign-in and gives the answer's body; nil where it is not
+// one of ONVIF's.
+func askOpenly(ctx context.Context, address, name string) *node {
+	r := op(nil, nsDevice, name, "")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, strings.NewReader(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="`+nsSOAP+`"><s:Body>`+r.body+`</s:Body></s:Envelope>`))
 	if err != nil {
-		return false
+		return nil
 	}
 	req.Header.Set("Content-Type", `application/soap+xml; charset=utf-8; action="`+r.action+`"`)
 	req.Header.Set("User-Agent", "ModBee")
-	res, err := c.http.Do(req)
+	res, err := openly.RoundTrip(req) // no redirect is followed
 	if err != nil {
-		return false
+		return nil
 	}
 	defer func() { _ = res.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 	if err != nil || !strings.Contains(string(raw), "www.onvif.org/ver") {
-		return false
+		return nil
 	}
 	root, err := parse(raw)
 	if err != nil || root.name != "Envelope" {
-		return false
+		return nil
 	}
-	return root.at("Body", r.op+"Response") != nil || root.at("Body", "Fault") != nil
+	return root.at("Body")
 }

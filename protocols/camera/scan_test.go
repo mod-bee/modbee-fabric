@@ -6,11 +6,13 @@ package camera
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync"
@@ -45,7 +47,7 @@ func newStreet(t *testing.T) *street {
 		*port = l.Addr().(*net.TCPAddr).Port
 		_ = l.Close()
 	}
-	s.p.usual = []doorway{{s.rtsp, false}, {s.http, true}}
+	s.p.usual = []doorway{{s.rtsp, overRTSP}, {s.http, overHTTP}}
 	s.p.own = func() ([]netip.Prefix, error) { return nil, errors.New("a test asks no network of the machine's") }
 	s.p.probe = func(context.Context, [][]byte, func(reply)) error {
 		return errors.New("a test asks no network of the machine's")
@@ -275,6 +277,127 @@ func TestACameraFoundTwiceIsOne(t *testing.T) {
 	}
 	if w := c.State().Wrong; w != 0 {
 		t.Errorf("%d wrong sign-ins", w)
+	}
+}
+
+// free is a free port of an address.
+func (s *street) free(t *testing.T, last int) int {
+	l := s.listen(t, last, 0)
+	defer func() { _ = l.Close() }()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// A camera with ONVIF over HTTPS alone, and a certificate it signed itself: it is found, and gets no sign-in.
+func TestACameraByHTTPSAlone(t *testing.T) {
+	s := newStreet(t)
+	secure := s.free(t, 4)
+	s.p.usual = append(s.p.usual, doorway{secure, overHTTPS})
+	for last, o := range map[int]standin.Options{4: {}, 5: {SignIn: "token"}} {
+		o.User, o.Password = testUser, testPassword
+		c := standin.New(o)
+		srv := httptest.NewUnstartedServer(c)
+		_ = srv.Listener.Close()
+		srv.Listener = s.listen(t, last, secure)
+		srv.StartTLS()
+		defer srv.Close()
+		s.serves(t, last, s.http, http.RedirectHandler("https://"+s.at(last)+"/", http.StatusMovedPermanently))
+		settings := map[string]any{"range": s.at(last)}
+		for range 2 {
+			found, err := s.search(t.Context(), t, 10*time.Second, settings)
+			d := found[s.at(last)]
+			if err != nil || !same(settingsOf(d), "host", s.at(last), "port", secure, "https", true) || !strings.Contains(d.GetDescription(), "does not trust its certificate") {
+				t.Errorf("%v %v", found, err)
+			}
+			settings["user"], settings["password"] = testUser, testPassword
+		}
+		if st := c.State(); st.SignedIn+st.Wrong != 0 {
+			t.Errorf("a sign-in was sent: %d taken, %d refused", st.SignedIn, st.Wrong)
+		}
+		// With its certificate it is a connection.
+		cfg := map[string]any{"host": s.at(last), "port": secure, "https": true, "user": testUser, "password": testPassword,
+			"caPem": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))}
+		js, _ := json.Marshal(cfg)
+		k, err := s.p.Dial(t.Context(), string(js))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		_ = k.Close()
+	}
+}
+
+// Several ports of one address: one camera or two, by what the devices say of themselves.
+func TestOneAddressWithSeveralPorts(t *testing.T) {
+	const one, two = "urn:uuid:AAAAAAAA-0000-4000-8000-000000000001", "uuid:bbbbbbbb-0000-4000-8000-000000000002"
+	type cam struct{ id, heardAs, serial, password string }
+	for name, x := range map[string]struct {
+		a, b    cam
+		results int // without a sign-in, and with one
+		signed  int
+		wrong   int // refused by both together
+	}{
+		"one id":                        {cam{id: one}, cam{id: strings.ToLower(one)}, 1, 1, 0},
+		"one id, wrong password":        {cam{id: one, password: "x"}, cam{id: one, password: "x"}, 1, 1, 1},
+		"no ids, one serial":            {cam{}, cam{}, 1, 1, 0},
+		"no ids, wrong password":        {cam{password: "x"}, cam{password: "x"}, 1, 1, 1},
+		"no ids, two serials":           {cam{}, cam{serial: "SN-2"}, 1, 2, 0},
+		"two ids, one serial":           {cam{id: one}, cam{id: two}, 2, 1, 0},
+		"two ids, two serials":          {cam{id: one}, cam{id: two, serial: "SN-2"}, 2, 2, 0},
+		"two ids, first refuses":        {cam{id: one, password: "x"}, cam{id: two, serial: "SN-2"}, 2, 2, 1},
+		"two ids, second refuses":       {cam{id: one}, cam{id: two, serial: "SN-2", password: "x"}, 2, 2, 1},
+		"heard twice by one id":         {cam{heardAs: one}, cam{heardAs: one}, 1, 1, 0},
+		"heard twice by two ids":        {cam{heardAs: one}, cam{heardAs: two}, 2, 1, 0},
+		"heard twice, wrong password":   {cam{heardAs: one, password: "x"}, cam{heardAs: two, password: "x"}, 2, 2, 1},
+		"heard once, the other by port": {cam{heardAs: one, id: one}, cam{id: one}, 1, 1, 0},
+		"heard once, another by port":   {cam{heardAs: one, id: one}, cam{id: two, serial: "SN-2"}, 2, 2, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStreet(t)
+			second := s.free(t, 8)
+			s.p.usual = append(s.p.usual, doorway{second, overHTTP})
+			var cams []*standin.Camera
+			var heard [][]byte
+			for i, c := range []cam{x.a, x.b} {
+				port := []int{s.http, second}[i]
+				o := standin.Options{User: testUser, Password: firstOf(c.password, testPassword), ID: c.id, Serial: c.serial}
+				cams = append(cams, standin.New(o))
+				s.serves(t, 8, port, cams[i])
+				if c.heardAs != "" {
+					f := standin.DefaultFound(port)
+					f.ID = c.heardAs
+					heard = append(heard, []byte(f.Match("x", s.at(8))))
+				}
+			}
+			s.p.probe = func(_ context.Context, _ [][]byte, got func(reply)) error {
+				for _, raw := range heard {
+					got(reply{from: netip.MustParseAddr(s.at(8)), raw: raw})
+				}
+				return nil
+			}
+			ways := []string{"both"}
+			if len(heard) == 2 {
+				ways = append(ways, "answer")
+			}
+			for _, way := range ways {
+				s.p.kept = newSignIns()
+				before := cams[0].State().Wrong + cams[1].State().Wrong
+				for user, want := range map[string]int{"": x.results, testUser: x.signed} {
+					js, _ := json.Marshal(map[string]any{"search": way, "range": s.at(8), "user": user, "password": map[bool]string{true: testPassword}[user != ""]})
+					var says []string
+					err := s.p.Discover(t.Context(), &pb.DiscoverRequest{ConfigJson: string(js), TimeoutMs: 10000}, func(d *pb.DiscoveredDevice) error {
+						says = append(says, d.GetDescription()+" "+d.GetConfigJson()+" "+d.GetVia())
+						noSecret(t, says[len(says)-1])
+						return nil
+					})
+					if err != nil || len(says) != want {
+						t.Errorf("%s, user %q: %d results, want %d: %v %v", way, user, len(says), want, err, strings.Join(says, "\n"))
+					}
+				}
+				if n := cams[0].State().Wrong + cams[1].State().Wrong - before; n != x.wrong {
+					t.Errorf("%s: %d refused sign-ins, want %d", way, n, x.wrong)
+				}
+			}
+		})
 	}
 }
 

@@ -77,6 +77,8 @@ const (
 	timeUp             // the search ended before
 	noneFound          // it has no picture at the common paths
 	unread             // it did not say
+	untrusted          // its certificate is not one the gateway trusts, and nothing more was sent
+	spared             // another camera at its address refused the sign-in, and it was not sent to this one
 )
 
 // stream is one stream of a camera a search found.
@@ -319,6 +321,9 @@ func (f *found) lookByONVIF(ctx context.Context, user, password string, kept *si
 	c.single = true
 	f.how = func() outcome {
 		if err := c.clock(ctx); err != nil && !answered(err) {
+			if key, _ := drv.Explain(err); key == "certificate" {
+				return untrusted
+			}
 			return unread
 		}
 		info, err := c.signIn(ctx, kept)
@@ -333,7 +338,7 @@ func (f *found) lookByONVIF(ctx context.Context, user, password string, kept *si
 		default:
 			return unread
 		}
-		f.maker, f.model = firstOf(info.maker, f.maker), firstOf(info.model, f.model)
+		f.maker, f.model, f.serial = firstOf(info.maker, f.maker), firstOf(info.model, f.model), info.serial
 		at, err := c.services(ctx)
 		if err != nil {
 			return unread

@@ -47,6 +47,8 @@ type Options struct {
 	TrueClock   bool          // it checks sign-ins against the true time, not its own clock
 	NeverStale  bool          // it does not say that a nonce was too old
 	SlowRefusal time.Duration // it waits before it answers a wrong sign-in
+	ID          string        // its endpoint reference; blank: it does not say
+	Serial      string        // SN-0001 unless set
 	OpenInfo    bool          // it says what it is without a sign-in
 	SayTime     bool          // it says so when a sign-in's time is wrong
 	OldMedia    bool          // Media only, and no GetServices
@@ -158,6 +160,9 @@ func New(o Options) *Camera {
 	}
 	if o.RTSPPort == 0 {
 		o.RTSPPort = 554
+	}
+	if o.Serial == "" {
+		o.Serial = "SN-0001"
 	}
 	return &Camera{opt: o, nonceUsed: map[string]bool{}, outputs: map[string]bool{"R1": false, "R2": false}, subs: map[string]*subscription{}, calls: map[string]int{}, asked: map[string]int{}}
 }
@@ -412,6 +417,11 @@ func (c *Camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(w, fmt.Sprintf(`<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:DateTimeType>Manual</tt:DateTimeType><tt:DaylightSavings>false</tt:DaylightSavings><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`,
 			at.Hour(), at.Minute(), at.Second(), at.Year(), at.Month(), at.Day()))
 		return
+	case "GetEndpointReference": // told to anyone
+		if o.ID != "" {
+			answer(w, `<tds:GetEndpointReferenceResponse><tds:GUID>`+o.ID+`</tds:GUID></tds:GetEndpointReferenceResponse>`)
+			return
+		}
 	case "GetDeviceInformation":
 		if o.OpenInfo {
 			c.serve(w, r, name, string(body))
@@ -610,7 +620,7 @@ func (c *Camera) serve(w http.ResponseWriter, r *http.Request, name, body string
 	}
 	switch name {
 	case "GetDeviceInformation":
-		answer(w, `<tds:GetDeviceInformationResponse><tds:Manufacturer>Standin</tds:Manufacturer><tds:Model>Two Eyes</tds:Model><tds:FirmwareVersion>1.2.3</tds:FirmwareVersion><tds:SerialNumber>SN-0001</tds:SerialNumber><tds:HardwareId>1</tds:HardwareId></tds:GetDeviceInformationResponse>`)
+		answer(w, `<tds:GetDeviceInformationResponse><tds:Manufacturer>Standin</tds:Manufacturer><tds:Model>Two Eyes</tds:Model><tds:FirmwareVersion>1.2.3</tds:FirmwareVersion><tds:SerialNumber>`+o.Serial+`</tds:SerialNumber><tds:HardwareId>1</tds:HardwareId></tds:GetDeviceInformationResponse>`)
 	case "GetServices":
 		if o.OldMedia {
 			notServed()

@@ -167,6 +167,7 @@ type found struct {
 	port               int
 	https              bool
 	name, maker, model string
+	serial             string // told to a sign-in only by most
 
 	rtsp    bool // it has no ONVIF: it is reached by its streams' addresses
 	heard   bool // it answered the search
@@ -213,34 +214,41 @@ func (p *Protocol) Discover(ctx context.Context, req *pb.DiscoverRequest, send f
 			return err
 		}
 	}
-	looks := looking{s: s, kept: p.kept, ctx: sctx, turns: make(chan struct{}, looksAtOnce), alone: s.Search == searchRange && len(hosts) == 1}
-	at := map[string]*found{}
-	for _, f := range list {
-		at[f.host] = f
-		if s.User != "" || s.Search != searchAnswer {
-			looks.start(f, nil)
-		}
-	}
 	sc := &scan{hosts: hosts, doors: s.doorways(p.usual), dial: p.dial}
-	if len(hosts) > 0 {
-		// Time is kept to look at what is found last.
-		ends, stop := context.WithDeadline(sctx, end.Add(-min(max(limit/5, 200*time.Millisecond), 3*time.Second)))
-		sc.run(ends, func(h *host) {
-			if f := at[h.addr.String()]; f != nil {
-				f.asked = true
-			} else if len(list) < maxFound {
-				f, ports := h.camera(sc.doors)
-				list = append(list, f)
-				looks.start(f, ports)
+	looks := looking{s: s, kept: p.kept, ctx: sctx, turns: make(chan struct{}, looksAtOnce), alone: s.Search == searchRange && len(hosts) == 1}
+	if s.User == "" && s.Search == searchAnswer {
+		looks.list = list
+	} else {
+		// The cameras of one address are looked at together, once its ports were asked.
+		at := map[string][]*found{}
+		for _, f := range list {
+			at[f.host] = append(at[f.host], f)
+		}
+		inRange := map[string]bool{}
+		for _, h := range hosts {
+			inRange[h.addr.String()] = true
+		}
+		for h, list := range at {
+			if !inRange[h] {
+				looks.start(&host{}, list)
 			}
-		})
-		stop()
+		}
+		if len(hosts) > 0 {
+			// Time is kept to look at what is found last.
+			ends, stop := context.WithDeadline(sctx, end.Add(-min(max(limit/5, 200*time.Millisecond), 3*time.Second)))
+			sc.run(ends, func(h *host) {
+				if heard := at[h.addr.String()]; len(heard)+len(h.answers) > 0 {
+					looks.start(h, heard)
+				}
+			})
+			stop()
+		}
 	}
 	looks.all.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if len(list) == 0 {
+	if list = looks.list; len(list) == 0 {
 		switch asked := sc.asked.Load(); {
 		case sc.finished < len(hosts):
 			return cut(sc.finished, len(hosts))
@@ -288,26 +296,7 @@ func (p *Protocol) hosts(s searching) ([]*host, error) {
 	return out, nil
 }
 
-// camera is an address that answered as one, by ONVIF where it has it; `ports` are those of its stream server.
-func (h *host) camera(doors []doorway) (f *found, ports []int) {
-	f = &found{host: h.addr.String(), asked: true, rtsp: true}
-	for _, d := range doors {
-		if !slices.Contains(h.answers, d) {
-			continue
-		}
-		if !d.onvif {
-			ports = append(ports, d.port)
-		} else if f.rtsp {
-			f.rtsp, f.port = false, d.port
-		}
-	}
-	if f.rtsp {
-		f.port = ports[0]
-	}
-	return f, ports
-}
-
-// looking looks at the cameras found, some at once.
+// looking looks at the cameras found, some addresses at once.
 type looking struct {
 	s     searching
 	kept  *signIns
@@ -315,27 +304,123 @@ type looking struct {
 	alone bool
 	turns chan struct{}
 	all   sync.WaitGroup
+
+	mu   sync.Mutex
+	list []*found
 }
 
-func (l *looking) start(f *found, ports []int) {
+// start looks at an address: the cameras heard from it, and what answered on its ports.
+func (l *looking) start(h *host, heard []*found) {
 	l.all.Go(func() {
+		var list []*found
 		select {
 		case l.turns <- struct{}{}:
-			defer func() { <-l.turns }()
+			list = l.look(h, heard)
+			<-l.turns
 		case <-l.ctx.Done():
-			f.how = timeUp
-			return
+			if list = heard; len(list) == 0 {
+				list = []*found{h.camera()}
+			}
+			for _, f := range list {
+				f.how = timeUp
+			}
 		}
-		if !f.rtsp {
-			f.lookByONVIF(l.ctx, l.s.User, l.s.Password, l.kept)
-			return
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.list = append(l.list, list[:min(len(list), maxFound-len(l.list))]...)
+	})
+}
+
+// camera is what answered at an address as one camera, by ONVIF where it has it.
+func (h *host) camera() *found {
+	d := h.byRank()[0]
+	return &found{host: h.addr.String(), port: d.port, https: d.as == overHTTPS, rtsp: d.as == overRTSP, asked: true}
+}
+
+// look finds out how many cameras an address has and what each streams. Several ports are one camera, unless their ids
+// or their serial numbers say otherwise (cameras behind one router). A sign-in refused by one of them is not sent to
+// the next: where they cannot be told apart, it would be the same account refusing it twice.
+func (l *looking) look(h *host, heard []*found) []*found {
+	list := heard
+	doubted := map[*found]bool{} // it may be one of those before it
+	var streams []int
+	for _, d := range h.byRank() {
+		if d.as == overRTSP {
+			streams = append(streams, d.port)
+			continue
 		}
+		f := &found{host: h.addr.String(), port: d.port, https: d.as == overHTTPS, asked: true}
+		if i := slices.IndexFunc(list, func(o *found) bool { return o.port == f.port }); i >= 0 {
+			list[i].asked = true
+			continue
+		}
+		list = append(list, f)
+	}
+	if len(list) == 0 {
+		f := h.camera()
 		by := &signer{user: l.s.User, password: l.s.Password, alone: l.alone, kept: l.kept, stop: told}
 		if by.user == "" {
 			by.stop = wantsUser
 		}
-		f.lookByRTSP(l.ctx, ports, by)
-	})
+		f.lookByRTSP(l.ctx, streams, by)
+		return []*found{f}
+	}
+	if len(list) > 1 {
+		list = l.apart(list, doubted)
+	}
+	var out []*found
+	stopped := false
+	for _, f := range list {
+		if stopped && l.s.User != "" {
+			if !doubted[f] {
+				f.how = spared
+				out = append(out, f)
+			}
+			continue
+		}
+		f.lookByONVIF(l.ctx, l.s.User, l.s.Password, l.kept)
+		stopped = stopped || f.how == refusedUse || f.how == heldBack
+		same := slices.IndexFunc(out, func(o *found) bool {
+			return doubted[f] && (f.serial == "" || o.serial == "") || f.serial != "" && f.serial == o.serial && f.maker == o.maker && f.model == o.model
+		})
+		if same < 0 {
+			out = append(out, f)
+			continue
+		}
+		o := out[same]
+		o.asked, o.heard, o.name = o.asked || f.asked, o.heard || f.heard, firstOf(o.name, f.name)
+	}
+	return out
+}
+
+// byRank are the ports that answered, the likelier first.
+func (h *host) byRank() []doorway {
+	out := slices.Clone(h.answers)
+	slices.SortStableFunc(out, func(a, b doorway) int { return int(a.as) - int(b.as) })
+	return out
+}
+
+// apart asks those of one address for their ids: the same id twice is one camera, and one without an id may be any.
+func (l *looking) apart(list []*found, doubted map[*found]bool) []*found {
+	var out []*found
+	for _, f := range list {
+		if !f.heard {
+			ctx, cancel := context.WithTimeout(l.ctx, askWait)
+			scheme := "http"
+			if f.https {
+				scheme = "https"
+			}
+			f.id = deviceID(ctx, scheme+"://"+net.JoinHostPort(f.host, strconv.Itoa(f.port))+devicePath)
+			cancel()
+		}
+		if i := slices.IndexFunc(out, func(o *found) bool { return f.id != "" && o.id == f.id }); i >= 0 {
+			out[i].asked, out[i].heard = out[i].asked || f.asked, out[i].heard || f.heard
+			continue
+		}
+		doubted[f] = len(out) > 0 && (f.id == "" || slices.ContainsFunc(out, func(o *found) bool { return o.id == "" }))
+		out = append(out, f)
+	}
+	return out
 }
 
 // heard are the cameras that answer a search, each once, however many networks and questions it answered on.
@@ -349,10 +434,11 @@ func (p *Protocol) heard(ctx context.Context) ([]*found, error) {
 	err := p.probe(pctx, questions, func(r reply) {
 		for _, f := range matches(r) {
 			mu.Lock()
-			if old, ok := byID[f.id]; ok {
-				byID[f.id] = old.with(f)
+			id := firstOf(f.id, f.host)
+			if old, ok := byID[id]; ok {
+				byID[id] = old.with(f)
 			} else if len(byID) < maxFound {
-				byID[f.id] = f
+				byID[id] = f
 			}
 			mu.Unlock()
 		}
@@ -401,7 +487,7 @@ func matches(r reply) []found {
 		if len(out) >= 16 {
 			break
 		}
-		f := found{id: m.str("EndpointReference", "Address")}
+		f := found{id: plainID(m.str("EndpointReference", "Address"))}
 		onvif, camera, other := false, strings.Contains(m.str("Types"), "NetworkVideoTransmitter"), false
 		for _, s := range strings.Fields(m.str("Scopes")) {
 			path, ok := strings.CutPrefix(s, scopePrefix)
@@ -434,9 +520,6 @@ func matches(r reply) []found {
 		}
 		if !camera && (!onvif || other) || !f.reach(m.str("XAddrs"), r.from) {
 			continue
-		}
-		if f.id == "" {
-			f.id = f.host
 		}
 		out = append(out, f)
 	}
@@ -544,6 +627,10 @@ func (f *found) words(address string) drv.Words {
 		return drv.Say("ONVIF camera at {address}: it asks for a sign-in. Search again with its user and password to see its streams", "address", address)
 	case timeUp:
 		return drv.Say("ONVIF camera at {address}: the time was up before its streams were read. Search again with this address as the range", "address", address)
+	case untrusted:
+		return drv.Say("ONVIF camera over HTTPS at {address}: the gateway does not trust its certificate yet, so no sign-in was sent. Connect it with the camera's certificate in its settings to see its streams", "address", address)
+	case spared:
+		return drv.Say("ONVIF camera at {address}: another camera at this address refused this user and password, so they were not sent to this one. Connect it with its own user and password to see its streams", "address", address)
 	case unread:
 		return drv.Say("ONVIF camera at {address}: its streams could not be read", "address", address)
 	}
