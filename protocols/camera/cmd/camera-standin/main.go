@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mod-bee/modbee-fabric/protocols/camera/standin"
@@ -40,6 +41,18 @@ func main() {
 	flag.StringVar(&o.WrongHost, "wrong-host", "", "the host:port the camera names itself by in its addresses")
 	flag.BoolVar(&o.OldMedia, "old-media", false, "Media only, as cameras before Media2")
 	flag.BoolVar(&o.NoONVIF, "no-onvif", false, "ONVIF is switched off")
+	flag.Func("rtsp-streams", "the stream server's paths with the size of each picture: /live/main=1920x1080,/live/sub=640x360", func(v string) error {
+		for _, f := range strings.Split(v, ",") {
+			path, size, _ := strings.Cut(strings.TrimSpace(f), "=")
+			st := standin.Stream{Path: path}
+			if _, err := fmt.Sscanf(size, "%dx%d", &st.Width, &st.Height); size != "" && err != nil {
+				return err
+			}
+			o.Streams = append(o.Streams, st)
+		}
+		return nil
+	})
+	flag.BoolVar(&o.TellsPaths, "rtsp-tells-paths", false, "RTSP says that a path is not there before it asks for a sign-in")
 	flag.BoolVar(&o.NoEvents, "no-events", false, "no events")
 	flag.BoolVar(&o.NoMotor, "no-motor", false, "no motor")
 	flag.BoolVar(&o.NoOutputs, "no-outputs", false, "no outputs")

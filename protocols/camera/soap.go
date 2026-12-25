@@ -60,6 +60,8 @@ type client struct {
 	ours   bool          // sign-ins are timed by the gateway's clock: the camera checks them by another than it tells
 	inner  *url.URL      // the device service's address as the camera itself knows it
 
+	single bool // a sign-in is tried one way only (a search)
+
 	gate   gate
 	secret atomic.Pointer[mask]
 }

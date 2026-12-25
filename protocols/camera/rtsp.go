@@ -24,8 +24,9 @@ import (
 // maxDescription is the longest stream description read (an SDP of some lines).
 const maxDescription = 256 << 10
 
-// rtspAnswer is an RTSP response without its body.
+// rtspAnswer is an RTSP response.
 type rtspAnswer struct {
+	body   string
 	status int
 	reason string
 	header textproto.MIMEHeader
@@ -97,9 +98,11 @@ func (l *rtspLine) ask(method string, u *url.URL, header string) (*rtspAnswer, e
 	if size < 0 || size > maxDescription {
 		return nil, errors.New("the stream's description is longer than one is")
 	}
-	if _, err := io.CopyN(io.Discard, l.r, int64(size)); err != nil {
+	body := make([]byte, size)
+	if _, err := io.ReadFull(l.r, body); err != nil {
 		return nil, err
 	}
+	a.body = string(body)
 	return a, nil
 }
 

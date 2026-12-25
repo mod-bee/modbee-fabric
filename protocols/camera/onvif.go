@@ -31,7 +31,8 @@ func (c *client) information(ctx context.Context, unsigned bool) (information, e
 // a request without a sign-in first, which the camera answers with a Digest challenge (HTTP Digest) or a refusal
 // (WS-Security); then the one it asked for. A sign-in never taken before is tried a second way the first time it is
 // refused: many cameras keep the two apart, and some check the time against a clock other than the one they tell. One
-// taken before is sent the way it was taken, once.
+// taken before is sent the way it was taken, once; so is one of a search (`single`), which leaves the second way to the
+// next try.
 func (c *client) signIn(ctx context.Context, kept *signIns) (information, error) {
 	address, user := c.cfg.address(), c.cfg.User
 	c.mu.Lock()
@@ -65,6 +66,9 @@ func (c *client) signIn(ctx context.Context, kept *signIns) (information, error)
 	if known && (before.mode == signToken || by.mode == signDigest) {
 		by = before
 	}
+	if left, ok := kept.untried(key); ok {
+		by = left
+	}
 	set(by)
 	info, err = c.information(ctx, false)
 	no = nil
@@ -72,17 +76,21 @@ func (c *client) signIn(ctx context.Context, kept *signIns) (information, error)
 		c.mu.Lock()
 		far := c.offset.Abs() > 5*time.Second
 		c.mu.Unlock()
-		if by.mode == signDigest || far {
-			by = way{mode: signToken, ours: by.mode == signToken}
-			set(by)
-			second, err2 := c.information(ctx, false)
-			var no2 *refusal
-			switch {
-			case err2 == nil:
-				info, err, no = second, nil, nil
-			case errors.As(err2, &no2):
-				no2.clock = no2.clock || no.clock
-				no = no2
+		if other := (way{mode: signToken, ours: by.mode == signToken}); by.mode == signDigest || far {
+			if c.single {
+				defer kept.leave(key, other)
+			} else {
+				by = other
+				set(by)
+				second, err2 := c.information(ctx, false)
+				var no2 *refusal
+				switch {
+				case err2 == nil:
+					info, err, no = second, nil, nil
+				case errors.As(err2, &no2):
+					no2.clock = no2.clock || no.clock
+					no = no2
+				}
 			}
 		}
 	}
@@ -185,6 +193,7 @@ type profile struct {
 	source                string // the video source it shows
 	ptz                   string // the token of the motor (PTZ node) it turns; "" for none
 	hasPTZ                bool
+	sound                 string // the codec of its sound; "" for none
 }
 
 func (p profile) area() int { return p.width * p.height }
@@ -199,12 +208,13 @@ func (p profile) size() string {
 
 const maxProfiles = 256
 
-func profileOf(p, conf, source, encoder, ptz *node) profile {
+func profileOf(p, conf, source, encoder, sound, ptz *node) profile {
 	w, _ := encoder.num("Resolution", "Width")
 	h, _ := encoder.num("Resolution", "Height")
 	return profile{token: p.attr("token"), name: tidy(p.str("Name")), encoding: tidy(encoder.str("Encoding")),
 		width: int(min(max(w, 0), 1e5)), height: int(min(max(h, 0), 1e5)), source: source.str("SourceToken"),
-		ptz: ptz.str("NodeToken"), hasPTZ: ptz != nil && conf != nil}
+		ptz: ptz.str("NodeToken"), hasPTZ: ptz != nil && conf != nil,
+		sound: tidy(sound.str("Encoding"))}
 }
 
 // profiles are the camera's media profiles, by Media2 where it has it and by Media where it has not. `second` says
@@ -217,7 +227,7 @@ func (c *client) profiles(ctx context.Context, at map[string]*url.URL) (list []p
 		}
 		for _, p := range out.all("Profiles") {
 			if k := p.at("Configurations"); p.attr("token") != "" && len(list) < maxProfiles {
-				list = append(list, profileOf(p, k, k.at("VideoSource"), k.at("VideoEncoder"), k.at("PTZ")))
+				list = append(list, profileOf(p, k, k.at("VideoSource"), k.at("VideoEncoder"), k.at("AudioEncoder"), k.at("PTZ")))
 			}
 		}
 		if len(list) > 0 || at[nsMedia] == nil {
@@ -234,7 +244,7 @@ func (c *client) profiles(ctx context.Context, at map[string]*url.URL) (list []p
 	}
 	for _, p := range out.all("Profiles") {
 		if p.attr("token") != "" && len(list) < maxProfiles {
-			list = append(list, profileOf(p, p, p.at("VideoSourceConfiguration"), p.at("VideoEncoderConfiguration"), p.at("PTZConfiguration")))
+			list = append(list, profileOf(p, p, p.at("VideoSourceConfiguration"), p.at("VideoEncoderConfiguration"), p.at("AudioEncoderConfiguration"), p.at("PTZConfiguration")))
 		}
 	}
 	return list, false, nil

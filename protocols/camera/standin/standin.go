@@ -51,6 +51,10 @@ type Options struct {
 	SayTime     bool          // it says so when a sign-in's time is wrong
 	OldMedia    bool          // Media only, and no GetServices
 	NoONVIF     bool
+	// Streams are what its stream server has; none: /main, /small with a sign-in asked before the path is looked at
+	Streams     []Stream
+	TellsPaths  bool // it says that a path is not there before it asks for a sign-in
+	AnyPath     bool // it has the first stream at every path
 	NoEvents    bool
 	NoMotor     bool
 	NoOutputs   bool
@@ -74,6 +78,32 @@ type Options struct {
 	Delay   time.Duration
 	Garbage bool
 	Huge    bool
+}
+
+// Stream is a stream at a path of the stream server.
+type Stream struct {
+	Path, Codec, Sound string // H264 and no sound unless set
+	Width, Height      int
+	Open               bool   // it asks for no sign-in
+	Fmtp               string // the codec's parameters
+}
+
+func (s Stream) sdp() string {
+	codec := s.Codec
+	if codec == "" {
+		codec = "H264"
+	}
+	out := "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=stand-in\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 " + codec + "/90000\r\n"
+	if s.Fmtp != "" {
+		out += "a=fmtp:96 " + s.Fmtp + "\r\n"
+	}
+	if s.Width > 0 {
+		out += fmt.Sprintf("a=framesize:96 %d-%d\r\n", s.Width, s.Height)
+	}
+	if s.Sound != "" {
+		out += "m=audio 0 RTP/AVP 97\r\na=rtpmap:97 " + s.Sound + "/8000\r\n"
+	}
+	return out
 }
 
 // message is one event a subscription waits for.
@@ -116,6 +146,7 @@ type Camera struct {
 	moves      []string
 	preset     string
 	badHeaders []string
+	asked      map[string]int
 }
 
 // Presets the camera has, by token.
@@ -128,7 +159,7 @@ func New(o Options) *Camera {
 	if o.RTSPPort == 0 {
 		o.RTSPPort = 554
 	}
-	return &Camera{opt: o, nonceUsed: map[string]bool{}, outputs: map[string]bool{"R1": false, "R2": false}, subs: map[string]*subscription{}, calls: map[string]int{}}
+	return &Camera{opt: o, nonceUsed: map[string]bool{}, outputs: map[string]bool{"R1": false, "R2": false}, subs: map[string]*subscription{}, calls: map[string]int{}, asked: map[string]int{}}
 }
 
 // Change changes what the camera has or suffers from while it runs.
@@ -157,7 +188,8 @@ type State struct {
 	Preset                     string
 	Outputs                    map[string]bool
 	Calls                      map[string]int
-	Problems                   []string // what was wrong with requests
+	Problems                   []string       // what was wrong with requests
+	Asked                      map[string]int // the stream server's paths, by how often a description was asked for
 }
 
 func (c *Camera) State() State {
@@ -172,6 +204,10 @@ func (c *Camera) State() State {
 	}
 	for k, v := range c.calls {
 		s.Calls[k] = v
+	}
+	s.Asked = map[string]int{}
+	for k, v := range c.asked {
+		s.Asked[k] = v
 	}
 	return s
 }
@@ -674,8 +710,8 @@ func (c *Camera) profiles(second bool, o Options) string {
 			if !o.NoMotor {
 				ptz = `<tr2:PTZ token="PTZ1"><tt:Name>PTZ</tt:Name><tt:NodeToken>N1</tt:NodeToken></tr2:PTZ>`
 			}
-			fmt.Fprintf(&b, `<tr2:Profiles token="%s" fixed="true"><tr2:Name>%s</tr2:Name><tr2:Configurations><tr2:VideoSource token="VS1"><tt:SourceToken>S1</tt:SourceToken></tr2:VideoSource><tr2:VideoEncoder token="E"><tt:Encoding>%s</tt:Encoding><tt:Resolution><tt:Width>%d</tt:Width><tt:Height>%d</tt:Height></tt:Resolution></tr2:VideoEncoder>%s</tr2:Configurations></tr2:Profiles>`,
-				p.token, p.name, p.encoding, p.w, p.h, ptz)
+			fmt.Fprintf(&b, `<tr2:Profiles token="%s" fixed="true"><tr2:Name>%s</tr2:Name><tr2:Configurations><tr2:VideoSource token="VS1"><tt:SourceToken>S1</tt:SourceToken></tr2:VideoSource><tr2:VideoEncoder token="E"><tt:Encoding>%s</tt:Encoding><tt:Resolution><tt:Width>%d</tt:Width><tt:Height>%d</tt:Height></tt:Resolution></tr2:VideoEncoder>%s%s</tr2:Configurations></tr2:Profiles>`,
+				p.token, p.name, p.encoding, p.w, p.h, sound("tr2:AudioEncoder", p.token), ptz)
 			continue
 		}
 		encoding, ptz := p.encoding, ""
@@ -685,8 +721,8 @@ func (c *Camera) profiles(second bool, o Options) string {
 		if !o.NoMotor {
 			ptz = `<tt:PTZConfiguration token="PTZ1"><tt:Name>PTZ</tt:Name><tt:NodeToken>N1</tt:NodeToken></tt:PTZConfiguration>`
 		}
-		fmt.Fprintf(&b, `<trt:Profiles token="%s" fixed="true"><tt:Name>%s</tt:Name><tt:VideoSourceConfiguration token="VS1"><tt:SourceToken>S1</tt:SourceToken></tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration token="E"><tt:Encoding>%s</tt:Encoding><tt:Resolution><tt:Width>%d</tt:Width><tt:Height>%d</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration>%s</trt:Profiles>`,
-			p.token, p.name, encoding, p.w, p.h, ptz)
+		fmt.Fprintf(&b, `<trt:Profiles token="%s" fixed="true"><tt:Name>%s</tt:Name><tt:VideoSourceConfiguration token="VS1"><tt:SourceToken>S1</tt:SourceToken></tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration token="E"><tt:Encoding>%s</tt:Encoding><tt:Resolution><tt:Width>%d</tt:Width><tt:Height>%d</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration>%s%s</trt:Profiles>`,
+			p.token, p.name, encoding, p.w, p.h, sound("tt:AudioEncoderConfiguration", p.token), ptz)
 	}
 	if second {
 		return "<tr2:GetProfilesResponse>" + b.String() + "</tr2:GetProfilesResponse>"
@@ -919,6 +955,14 @@ func topicSet(o Options) string {
 	}
 	device := `<tns1:Device><Trigger><DigitalInput wstop:topic="true"><tt:MessageDescription IsProperty="true"><tt:Source><tt:SimpleItemDescription Name="InputToken" Type="tt:ReferenceToken"/></tt:Source><tt:Data><tt:SimpleItemDescription Name="LogicalState" Type="xs:boolean"/></tt:Data></tt:MessageDescription></DigitalInput><Relay wstop:topic="true"><tt:MessageDescription IsProperty="true"><tt:Source><tt:SimpleItemDescription Name="RelayToken" Type="tt:ReferenceToken"/></tt:Source><tt:Data><tt:SimpleItemDescription Name="LogicalState" Type="tt:RelayLogicalState"/></tt:Data></tt:MessageDescription></Relay></Trigger></tns1:Device>`
 	return `<tev:GetEventPropertiesResponse><tev:TopicNamespaceLocation>http://www.onvif.org/onvif/ver10/topics/topicns.xml</tev:TopicNamespaceLocation><wsnt:FixedTopicSet>true</wsnt:FixedTopicSet><wstop:TopicSet>` + motion + device + `</wstop:TopicSet></tev:GetEventPropertiesResponse>`
+}
+
+// sound is the sound of the main profile.
+func sound(element, profile string) string {
+	if profile != "P_main" {
+		return ""
+	}
+	return `<` + element + ` token="A"><tt:Encoding>AAC</tt:Encoding></` + element + `>`
 }
 
 func envelope(body string) string {

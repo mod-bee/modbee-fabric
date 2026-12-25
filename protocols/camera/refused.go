@@ -25,6 +25,7 @@ type refused struct {
 	times int
 	until time.Time
 	why   error
+	next  *way // a way it was not tried yet; nil: none is left
 }
 
 // way is how a sign-in is sent: the mode, and whether it is timed by the gateway's clock.
@@ -72,6 +73,28 @@ func (s *signIns) tries(k [32]byte) int {
 		return r.times
 	}
 	return 0
+}
+
+// leave keeps a way a refused sign-in was not tried yet, for the next try.
+func (s *signIns) leave(k [32]byte, by way) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.kept[k]; r != nil {
+		r.next = &by
+	}
+}
+
+// untried is that way, handed out once.
+func (s *signIns) untried(k [32]byte) (way, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.kept[k]
+	if r == nil || r.next == nil {
+		return way{}, false
+	}
+	by := *r.next
+	r.next = nil
+	return by, true
 }
 
 func (s *signIns) refuse(k [32]byte, why error, locked bool) {

@@ -4,7 +4,8 @@
 // Package camera is the gateway's driver for network cameras by ONVIF, the standard their services share, with a SOAP
 // client of its own. It carries no picture: it finds the camera and its streams' addresses, tells whether it is there,
 // takes its events as they happen (motion, inputs, whatever it declares), turns it, and switches its outputs. A camera
-// without ONVIF is reached by the RTSP addresses it is given (mode rtsp), and then tells only that it is there.
+// without ONVIF is reached by the RTSP addresses it is given (mode rtsp), and then tells only that it is there. Cameras
+// are found by a search they answer, or by asking each address of a range (discover.go, scan.go), with their streams.
 //
 // The points are online, motion, event/<topic>, info/…, stream/…, snapshot, ptz/… and output/<token> (address.go). The
 // password stays in here: no error, trace or value holds it, and where a camera writes it, or a hash of it, into an
@@ -15,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -29,9 +31,15 @@ type Protocol struct {
 	kept *signIns
 	// probe is where cameras are looked for (a test looks on its own machine)
 	probe prober
+	// What a range search asks: the ports, the gateway's networks where no range is set, and by which connections
+	usual []doorway
+	own   func() ([]netip.Prefix, error)
+	dial  dialer
 }
 
-func New() *Protocol { return &Protocol{kept: newSignIns(), probe: multicast} }
+func New() *Protocol {
+	return &Protocol{kept: newSignIns(), probe: multicast, usual: usualPorts, own: ownNetworks, dial: dialTCP}
+}
 
 func (*Protocol) Info() *pb.ProtocolInfo {
 	return &pb.ProtocolInfo{Type: "camera", Label: "Camera (ONVIF)", Operations: []string{"read", "write", "subscribe", "browse", "discover", "test"}}

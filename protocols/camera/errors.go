@@ -27,11 +27,16 @@ const (
 	problemClock     = "camera-clock"          // the camera refuses the sign-in's time
 	problemNoONVIF   = "camera-no-onvif"       // something answers, but not ONVIF
 	problemHTTPS     = "camera-https"          // the camera sends plain HTTP on to HTTPS
+	problemRange     = "camera-range"          // a search's range has more addresses than one search asks (count, most)
+	problemCut       = "camera-search-cut"     // a search ended before its whole range was asked, and found nothing (done, all)
 )
 
 // problem is an error the gateway words by its key, with the camera's address among its values.
 func problem(key, address, text string, nameValues ...string) error {
-	v := map[string]string{"address": address}
+	v := map[string]string{}
+	if address != "" {
+		v["address"] = address
+	}
 	for i := 0; i+1 < len(nameValues); i += 2 {
 		v[nameValues[i]] = nameValues[i+1]
 	}

@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"net"
 	"net/textproto"
+	"net/url"
 	"strings"
+	"time"
 )
 
 // ServeRTSP answers OPTIONS and DESCRIBE on a listener, with the camera's sign-in, for /main and /small; there is no
@@ -36,6 +38,7 @@ func (c *Camera) rtsp(n net.Conn, basic bool) {
 		if err != nil {
 			return
 		}
+		time.Sleep(c.options().Delay)
 		method, rest, _ := strings.Cut(line, " ")
 		uri, _, _ := strings.Cut(rest, " ")
 		say := func(status, header, body string) {
@@ -48,6 +51,14 @@ func (c *Camera) rtsp(n net.Conn, basic bool) {
 			say("200 OK", "Public: OPTIONS, DESCRIBE\r\n", "")
 			continue
 		}
+		stream, there := c.stream(uri)
+		if o := c.options(); !there && o.TellsPaths {
+			say("404 Not Found", "", "")
+			continue
+		} else if stream.Open {
+			say("200 OK", "Content-Type: application/sdp\r\n", stream.sdp())
+			continue
+		}
 		if ask := c.rtspRefuses(head.Get("Authorization"), method, uri, basic); ask != "" {
 			say("401 Unauthorized", "WWW-Authenticate: "+ask+"\r\n", "")
 			continue
@@ -55,12 +66,36 @@ func (c *Camera) rtsp(n net.Conn, basic bool) {
 		switch {
 		case method != "DESCRIBE":
 			say("405 Method Not Allowed", "", "")
-		case strings.HasSuffix(uri, "/main"), strings.HasSuffix(uri, "/small"):
-			say("200 OK", "Content-Type: application/sdp\r\n", "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=stand-in\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n")
+		case there:
+			say("200 OK", "Content-Type: application/sdp\r\n", stream.sdp())
 		default:
 			say("404 Not Found", "", "")
 		}
 	}
+}
+
+// stream is what is at an address of the stream server.
+func (c *Camera) stream(uri string) (Stream, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	path := "/"
+	if u, err := url.Parse(uri); err == nil {
+		path = u.RequestURI()
+	}
+	c.asked[path]++
+	list := c.opt.Streams
+	if len(list) == 0 {
+		list = []Stream{{Path: "/main"}, {Path: "/small"}}
+	}
+	for _, s := range list {
+		if s.Path == path {
+			return s, true
+		}
+	}
+	if c.opt.AnyPath {
+		return list[0], true
+	}
+	return Stream{}, false
 }
 
 // rtspRefuses is the challenge that answers a missing or wrong sign-in; "" for a right one.
@@ -70,8 +105,11 @@ func (c *Camera) rtspRefuses(given, method, uri string, basic bool) string {
 	if c.opt.User == "" {
 		return ""
 	}
+	if c.opt.LockAfter > 0 && c.wrong >= c.opt.LockAfter {
+		c.locked = true
+	}
 	if basic {
-		if given == "Basic "+base64.StdEncoding.EncodeToString([]byte(c.opt.User+":"+c.opt.Password)) {
+		if !c.locked && given == "Basic "+base64.StdEncoding.EncodeToString([]byte(c.opt.User+":"+c.opt.Password)) {
 			c.signedIn++
 			return ""
 		}
