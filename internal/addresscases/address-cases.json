@@ -122,5 +122,9 @@
   "beebus": {
     "accept": ["5/topic/temperature", "5/topic/#12", "1/topic/#32767", "254/topic/pump 2 fault", "5/topic/a/b", "5/hreg/40", "5/hreg/0", "5/ireg/65535", "5/coil/3", "5/ists/7", " 5/topic/temperature ", "local/topic/#1", "local/topic/#1/setpoint", "local/topic/#300/line speed", "local/hreg/100", "local/coil/0", "local/ists/9", "local/ireg/30", "$bus/members", "$bus/rotationMs", "$bus/state", "$bus/nodes", "$bus/crcErrors", "$node/5/alive", "$node/254/topics", "$node/1/hopMs"],
     "refuse": ["", "0/topic/x", "255/topic/x", "05/topic/x", "5/topic/", "5/topic/#0", "5/topic/#32768", "5/topic/#012", "5/topic/te*mp", "5/topic/te?mp", "5/topic/#abc", "5/topic/ x", "5/topic//x", "5/hreg/65536", "5/hreg/01", "5/HREG/40", "5/holding/40", "5/hreg", "local/topic/temperature", "local/topic/#0", "local/topic/#1/", "local/hreg/-1", "local/5/hreg", "$bus/nope", "$bus/", "$node/0/alive", "$node/5/nope", "$node/5", "topic/x", "5/topic/#12/x"]
+  },
+  "camera": {
+    "accept": ["online", " online ", "motion", "snapshot", "info/maker", "info/model", "info/firmware", "info/serial", "stream/main", "stream/small", "stream/profile/Profile_1", "stream/profile/a/b", "event/RuleEngine/CellMotionDetector/Motion", "event/tns1:Device/Trigger/DigitalInput", "event/tns1:RuleEngine/tnsown:Motion", "event/Alarm", "ptz/pan", "ptz/tilt", "ptz/zoom", "ptz/moving", "ptz/move", "ptz/stop", "ptz/preset", "output/1", "output/Relay 1"],
+    "refuse": ["", "Online", "online/1", "info", "info/", "info/name", "stream", "stream/large", "stream/profile", "stream/profile/", "event/", "event/a//b", "event/a/", "event/1a", "event/a b", "event/1:a", "ptz", "ptz/left", "ptz/preset/1", "output", "output/", "camera/online"]
   }
 }

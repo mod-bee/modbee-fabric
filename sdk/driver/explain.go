@@ -20,7 +20,9 @@ import (
 //
 // The keys the gateway words: refused, unreachable, timeout, no-such-host, certificate, tls, closed, permission,
 // no-such-device, address-in-use; for a serial port, serial-parity, serial-framing, serial-break, serial-lost,
-// serial-cts-low and serial-dsr-low. Values: address (host:port), host, path, count (characters).
+// serial-cts-low and serial-dsr-low; for a camera, camera-sign-in, camera-sign-in-needed, camera-waiting, camera-locked,
+// camera-clock, camera-no-onvif and camera-https. Values: address (host:port), host, path, count (characters), minutes
+// (a wait), off (how far a clock is).
 type Problem struct {
 	Key    string
 	Values map[string]string
