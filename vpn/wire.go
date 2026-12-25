@@ -69,6 +69,9 @@ type Open struct {
 	// Device is the device it is for (Offer.Device). One with a password takes only an open that names it, so two with
 	// the same password cannot be passed off as each other: the person's program checks the name before it signs.
 	Device string `json:"device,omitempty"`
+	// Stays: the session waits for the person's end however long it is away; it ends when its time is over, and the
+	// server gives it more for as long as it is wanted.
+	Stays bool `json:"stays,omitempty"`
 }
 
 // Opened is a device's end of a session.
@@ -147,7 +150,9 @@ type State struct {
 	Supported bool `json:"supported"`
 	Allowed   bool `json:"allowed"`
 	// Password: the device takes only signed opens.
-	Password bool           `json:"password,omitempty"`
+	Password bool `json:"password,omitempty"`
+	// Stays: it knows an open that waits (Open.Stays).
+	Stays    bool           `json:"stays,omitempty"`
 	Networks []Network      `json:"networks"`
 	Ports    []Port         `json:"ports"`
 	Sessions []SessionState `json:"sessions"`

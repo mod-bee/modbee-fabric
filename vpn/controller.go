@@ -85,6 +85,7 @@ type session struct {
 	state   string
 	until   time.Time
 	heard   time.Time
+	stays   bool
 	stop    chan struct{}
 }
 
@@ -201,7 +202,7 @@ func (c *Controller) takeExtend(args json.RawMessage) (any, error) {
 }
 
 // openNames are the names an Open is written with.
-var openNames = []string{"session", "server", "peerKey", "address", "peerAddress", "seconds", "networks", "ports", "who", "device"}
+var openNames = []string{"session", "server", "peerKey", "address", "peerAddress", "seconds", "stays", "networks", "ports", "who", "device"}
 
 func readOpen(args json.RawMessage, o *Open) error {
 	var said map[string]json.RawMessage
@@ -310,7 +311,7 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 		return nil, refuse(CodeBusy, "%d people are connected already, as many as this device takes.", c.max)
 	}
 	now := c.now()
-	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stop: make(chan struct{})}
+	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stays: o.Stays, stop: make(chan struct{})}
 	c.sessions[o.Session] = s
 	c.mu.Unlock()
 
@@ -417,7 +418,7 @@ func (c *Controller) watch(s *session) {
 		} else {
 			s.state = StateConnecting
 		}
-		changed, away := s.state != was, now.Sub(s.heard) > c.idle
+		changed, away := s.state != was, !s.stays && now.Sub(s.heard) > c.idle
 		c.mu.Unlock()
 		switch {
 		case !now.Before(until):
@@ -456,7 +457,7 @@ func (c *Controller) end(id, reason string) bool {
 // State is how the device's remote access is now.
 func (c *Controller) State() State {
 	o := c.offered()
-	st := State{Supported: true, Allowed: o.Allowed, Password: c.guard != nil, Networks: o.Networks, Ports: o.Ports, Sessions: []SessionState{}}
+	st := State{Supported: true, Stays: true, Allowed: o.Allowed, Password: c.guard != nil, Networks: o.Networks, Ports: o.Ports, Sessions: []SessionState{}}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, s := range c.sessions {
