@@ -6,6 +6,8 @@ package camera
 import (
 	"strings"
 	"testing"
+
+	"github.com/mod-bee/modbee-fabric/protocols/camera/sps"
 )
 
 // The parameter sets are those three encoders made for pictures of these sizes.
@@ -42,7 +44,7 @@ func FuzzPicture(f *testing.F) {
 		if s := pictureOf(sdp).text(); len(s) > 400 || strings.Contains(s, "-") && !strings.Contains(sdp, "-") && strings.Contains(s, " x -") {
 			t.Error(s)
 		}
-		sizeH264(unit)
-		sizeH265(unit)
+		sps.H264(unit)
+		sps.H265(unit)
 	})
 }

@@ -55,8 +55,9 @@ type Options struct {
 	NoONVIF     bool
 	// Streams are what its stream server has; none: /main, /small with a sign-in asked before the path is looked at
 	Streams     []Stream
-	TellsPaths  bool // it says that a path is not there before it asks for a sign-in
-	AnyPath     bool // it has the first stream at every path
+	Say         func(string) // told when a viewer comes and goes; nil: nobody
+	TellsPaths  bool         // it says that a path is not there before it asks for a sign-in
+	AnyPath     bool         // it has the first stream at every path
 	NoEvents    bool
 	NoMotor     bool
 	NoOutputs   bool
@@ -88,14 +89,18 @@ type Stream struct {
 	Width, Height      int
 	Open               bool   // it asks for no sign-in
 	Fmtp               string // the codec's parameters
+	Film               *Film  // what PLAY sends; nil: there is no video
 }
 
 func (s Stream) sdp() string {
+	if s.Film != nil {
+		s.Codec, s.Fmtp, s.Width, s.Height = s.Film.Codec, s.Film.fmtp(), s.Film.Width, s.Film.Height
+	}
 	codec := s.Codec
 	if codec == "" {
 		codec = "H264"
 	}
-	out := "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=stand-in\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 " + codec + "/90000\r\n"
+	out := "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=stand-in\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 " + codec + "/90000\r\na=control:" + track + "\r\n"
 	if s.Fmtp != "" {
 		out += "a=fmtp:96 " + s.Fmtp + "\r\n"
 	}
@@ -149,6 +154,9 @@ type Camera struct {
 	preset     string
 	badHeaders []string
 	asked      map[string]int
+	playing    map[string]int
+	plays      int
+	born       time.Time
 }
 
 // Presets the camera has, by token.
@@ -164,7 +172,7 @@ func New(o Options) *Camera {
 	if o.Serial == "" {
 		o.Serial = "SN-0001"
 	}
-	return &Camera{opt: o, nonceUsed: map[string]bool{}, outputs: map[string]bool{"R1": false, "R2": false}, subs: map[string]*subscription{}, calls: map[string]int{}, asked: map[string]int{}}
+	return &Camera{opt: o, nonceUsed: map[string]bool{}, outputs: map[string]bool{"R1": false, "R2": false}, subs: map[string]*subscription{}, calls: map[string]int{}, asked: map[string]int{}, playing: map[string]int{}, born: time.Now()}
 }
 
 // Change changes what the camera has or suffers from while it runs.
@@ -194,6 +202,8 @@ type State struct {
 	Outputs                    map[string]bool
 	Calls                      map[string]int
 	Problems                   []string       // what was wrong with requests
+	Playing                    map[string]int // the viewers of each path now
+	Plays                      int            // how many there have been
 	Asked                      map[string]int // the stream server's paths, by how often a description was asked for
 }
 
@@ -210,7 +220,10 @@ func (c *Camera) State() State {
 	for k, v := range c.calls {
 		s.Calls[k] = v
 	}
-	s.Asked = map[string]int{}
+	s.Asked, s.Playing, s.Plays = map[string]int{}, map[string]int{}, c.plays
+	for k, v := range c.playing {
+		s.Playing[k] = v
+	}
 	for k, v := range c.asked {
 		s.Asked[k] = v
 	}
@@ -574,7 +587,11 @@ func (c *Camera) digestOK(header, method, uri string) (ok, stale bool) {
 		h.Write([]byte(s))
 		return hex.EncodeToString(h.Sum(nil))
 	}
-	want := sum(sum(p["username"]+":"+p["realm"]+":"+c.opt.Password) + ":" + p["nonce"] + ":" + p["nc"] + ":" + p["cnonce"] + ":" + p["qop"] + ":" + sum(method+":"+uri))
+	between := ":" + p["nonce"] + ":"
+	if p["qop"] != "" { // left out by many RTSP viewers, as RFC 2617 lets them
+		between += p["nc"] + ":" + p["cnonce"] + ":" + p["qop"] + ":"
+	}
+	want := sum(sum(p["username"]+":"+p["realm"]+":"+c.opt.Password) + between + sum(method+":"+uri))
 	if c.locked || p["username"] != c.opt.User || p["response"] != want || p["uri"] != uri {
 		c.wrong++
 		return false, false
@@ -709,12 +726,27 @@ func (c *Camera) services(o Options) [][2]string {
 	return s
 }
 
+// film is what is played at a path; nil: nothing.
+func (o Options) film(path string) *Film {
+	for _, s := range o.Streams {
+		if s.Path == path {
+			return s.Film
+		}
+	}
+	return nil
+}
+
 func (c *Camera) profiles(second bool, o Options) string {
 	var b strings.Builder
 	for _, p := range []struct {
 		token, name, encoding string
 		w, h                  int
 	}{{"P_small", "Sub", "H264", 640, 360}, {"P_main", "Main", "H265", 2560, 1440}, {"P_still", "Still", "JPEG", 3840, 2160}} {
+		sound := sound
+		if f := o.film(map[string]string{"P_main": "/main", "P_small": "/small"}[p.token]); f != nil {
+			p.encoding, p.w, p.h = f.Codec, f.Width, f.Height
+			sound = func(string, string) string { return "" }
+		}
 		if second {
 			ptz := ""
 			if !o.NoMotor {
@@ -725,8 +757,8 @@ func (c *Camera) profiles(second bool, o Options) string {
 			continue
 		}
 		encoding, ptz := p.encoding, ""
-		if encoding == "H265" {
-			encoding = "H264" // Media knows no other
+		if encoding == "H265" || encoding == "VP8" {
+			encoding = "H264" // Media knows neither
 		}
 		if !o.NoMotor {
 			ptz = `<tt:PTZConfiguration token="PTZ1"><tt:Name>PTZ</tt:Name><tt:NodeToken>N1</tt:NodeToken></tt:PTZConfiguration>`

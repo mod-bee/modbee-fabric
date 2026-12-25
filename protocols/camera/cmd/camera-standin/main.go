@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Command camera-standin is a network camera that is not there, for a rig: ONVIF over HTTP, OPTIONS and DESCRIBE over
-// RTSP, and an answer to a search. It has a motor, two presets, two outputs, an input, and motion that comes and goes.
+// Command camera-standin is a network camera that is not there, for a rig: ONVIF over HTTP, streams over RTSP, and an
+// answer to a search. It has a motor, two presets, two outputs, an input, and motion that comes and goes.
 //
-//	go run ./protocols/camera/cmd/camera-standin -http :8000 -rtsp :8554 -user admin -password secret -motion 10s
+//	go run ./protocols/camera/cmd/camera-standin -http :8000 -rtsp :8554 -user admin -password secret -motion 10s \
+//	  -main protocols/camera/standin/testdata/main.ivf -small protocols/camera/standin/testdata/small.ivf
 //
-// For video, run any RTSP server on the same host with the paths /main and /small, and give its port with
-// -rtsp-port and -rtsp "" in place of -rtsp.
+// Without -main and -small the streams are described and have no video. A line tells when a viewer comes and goes.
+// Another RTSP server on the same host can play in its place, with the paths /main and /small: -rtsp "" and its port in
+// -rtsp-port.
 package main
 
 import (
@@ -52,6 +54,9 @@ func main() {
 		}
 		return nil
 	})
+	mainFilm := flag.String("main", "", "a film the main stream plays in a loop: H.264 (.h264, Annex B, without B pictures) or VP8 (.ivf)")
+	smallFilm := flag.String("small", "", "the small stream's film")
+	fps := flag.Float64("fps", 15, "the pictures a second of an H.264 film; a VP8 one has its own times")
 	flag.BoolVar(&o.TellsPaths, "rtsp-tells-paths", false, "RTSP says that a path is not there before it asks for a sign-in")
 	flag.BoolVar(&o.NoEvents, "no-events", false, "no events")
 	flag.BoolVar(&o.NoMotor, "no-motor", false, "no motor")
@@ -66,6 +71,23 @@ func main() {
 			o.RTSPPort, _ = strconv.Atoi(p)
 		}
 	}
+	for i, name := range []string{*mainFilm, *smallFilm} {
+		if name == "" {
+			continue
+		}
+		for len(o.Streams) <= i {
+			o.Streams = append(o.Streams, standin.Stream{Path: []string{"/main", "/small"}[len(o.Streams)]})
+		}
+		f, err := standin.LoadFilm(name, *fps)
+		if err != nil {
+			log.Fatal(err)
+		}
+		o.Streams[i].Film = f
+	}
+	if *mainFilm != "" && len(o.Streams) == 1 {
+		o.Streams = append(o.Streams, standin.Stream{Path: "/small"})
+	}
+	o.Say = func(what string) { fmt.Fprintln(os.Stderr, "camera-standin:", what) }
 	c := standin.New(o)
 
 	l, err := net.Listen("tcp", *at)

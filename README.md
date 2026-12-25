@@ -36,6 +36,9 @@ The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com
 `protocols/camera/cmd/camera-standin` is a network camera that is not there, for a rig or by hand:
 `go run ./protocols/camera/cmd/camera-standin -http :8000 -rtsp :8554 -user admin -password secret` (`-h` lists the faults
 it can have); `-no-onvif -rtsp-streams /live/main=1920x1080,/live/sub=640x360` is one without ONVIF.
+With `-main protocols/camera/standin/testdata/main.h264 -small protocols/camera/standin/testdata/small.h264` (or the
+`.ivf` ones, VP8) its streams play those films in a loop, over TCP, and it prints a line when somebody starts or stops
+watching; without a film they have no picture.
 
 A server role takes its map (`SetConfig`), the values it serves (`SetValues`) and a `Writer` for what a master writes;
 `Run` in each server package is how the gateway's process feeds it from gateway-core. `northbound` holds what the
