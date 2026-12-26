@@ -380,16 +380,6 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 		c.mu.Unlock()
 		return nil, refuse(CodeInvalid, "This session is open already.")
 	}
-	if len(c.sessions) >= c.max { // one that was to end anyway gives its place
-		for id, s := range c.sessions {
-			if !s.left.IsZero() {
-				c.mu.Unlock()
-				c.end(id, EndClosed)
-				c.mu.Lock()
-				break
-			}
-		}
-	}
 	if len(c.sessions) >= c.max {
 		c.mu.Unlock()
 		return nil, refuse(CodeBusy, "%d people are connected already, as many as this device takes.", c.max)

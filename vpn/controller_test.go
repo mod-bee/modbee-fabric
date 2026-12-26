@@ -4,8 +4,10 @@
 package vpn
 
 import (
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -243,9 +245,11 @@ func TestASessionEndsWhenItsNetworkIsOfferedNoMore(t *testing.T) {
 	}
 }
 
+func ownKey() []byte { k, _ := ecdh.P256().GenerateKey(rand.Reader); return k.Bytes() }
+
 func hide(t *testing.T, nonce string, sig []byte) (string, []byte) {
 	t.Helper()
-	proof, x, err := Hide(nonce, sig)
+	proof, x, err := Hide(nonce, sig, Ticket{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +264,7 @@ func guarded(t *testing.T) (*rig, *PasswordGuard, func(what func(nonce, offer st
 	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	point, _ := key.PublicKey.Bytes()
-	g, err := NewPasswordGuard(Password{Salt: make([]byte, 16), Pub: point[1:], Peer: []byte(strings.Repeat("p", 32))})
+	g, err := NewPasswordGuard(Password{Salt: make([]byte, 16), Pub: point[1:], Peer: []byte(strings.Repeat("p", 32)), Own: ownKey()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,11 +399,101 @@ func TestOnlyWhoKnowsThePasswordEndsALiveSession(t *testing.T) {
 	}
 }
 
+func TestALiveSessionKeepsItsPlaceWhateverIsAskedUnsigned(t *testing.T) {
+	r, _, sign := guarded(t)
+	open := func(id string) Answer {
+		o := anOpen(id)
+		o.Device = "line-1/plc-7"
+		a, _ := r.ask(t, "open", sign(SignedText, o))
+		return a
+	}
+	for i := range defaultSessions {
+		if a := open(fmt.Sprint("s", i)); !a.OK {
+			t.Fatalf("%+v", a)
+		}
+		r.ends[i].set(true)
+	}
+	_, _ = r.ask(t, "close", Close{Session: "s0"})
+	if a := open("one more"); a.Code != CodeBusy {
+		t.Fatalf("a stranger's close gave a live session's place to the next: %+v", a)
+	}
+}
+
+func TestWhoLoggedInBeforeHasATurnBesideTheStrangers(t *testing.T) {
+	_, g, sign := guarded(t)
+	o := anOpen("s1")
+	o.Device = "line-1/plc-7"
+	// what the controller made of a login (its protocol.cpp ticketOf)
+	login := []byte("the login's 16 B")
+	m := hmac.New(sha256.New, g.own.Bytes())
+	m.Write(g.salt)
+	m.Write(login)
+	mine := Ticket{Login: login, Ticket: m.Sum(nil)}
+	with := func(s Signed, by Ticket) Signed { // the same proof, with a ticket
+		p, _ := base64.StdEncoding.DecodeString(s.Proof)
+		p = append(p[:hiddenEnd], by.Login...)
+		s.Proof = base64.StdEncoding.EncodeToString(append(p, by.mark(s.Nonce, p)...))
+		return s
+	}
+	for range 5 {
+		if err := g.CheckOpen(sign(nil, o)); errors.Is(err, ErrWrong) {
+			continue
+		}
+		good := sign(SignedText, o)
+		if err := g.CheckOpen(good); !errors.Is(err, ErrWait) {
+			t.Fatalf("without a ticket: %v", err)
+		}
+		if err := g.CheckOpen(with(good, Ticket{Login: login, Ticket: make([]byte, 32)})); !errors.Is(err, ErrWait) {
+			t.Fatalf("with one that is not right: %v", err)
+		}
+		if err := g.CheckOpen(with(good, mine)); err != nil {
+			t.Fatalf("with a ticket: %v", err)
+		}
+	}
+	// it opens nothing, and those who guess with one wait for each other
+	for i := range 3 {
+		if err := g.CheckOpen(with(sign(nil, o), mine)); i < freeWrongs && !errors.Is(err, ErrWrong) || i == freeWrongs && !errors.Is(err, ErrWait) {
+			t.Fatalf("a wrong one with a ticket, %d: %v", i, err)
+		}
+	}
+}
+
+func TestAPointInTheMiddleReadsNoSignature(t *testing.T) {
+	// somebody who carries the messages puts his point in the place of the one for this once: it takes the device's own too
+	_, g, _ := guarded(t)
+	c, _ := g.Challenge()
+	n, _ := base64.StdEncoding.DecodeString(c.(Challenge).Nonce)
+	his, _ := ecdh.P256().GenerateKey(rand.Reader)
+	copy(n[pointAt:], compressed(his.PublicKey()))
+	proof, _ := hide(t, base64.StdEncoding.EncodeToString(n), make([]byte, 64))
+	p, _ := base64.StdEncoding.DecodeString(proof)
+	theirs, _ := pointOf(p[:33])
+	x, _ := his.ECDH(theirs)
+	for _, x := range [][]byte{x, append(x[:32:32], x...), append(x[:32:32], make([]byte, 32)...)} {
+		a, _ := proofCipher(x, base64.StdEncoding.EncodeToString(n), p[:33])
+		if _, err := a.Open(nil, make([]byte, a.NonceSize()), p[33:hiddenEnd], nil); err == nil {
+			t.Fatal("he read the signature")
+		}
+	}
+}
+
+func TestAChallengeWhosePointSomebodyChangedIsNotTaken(t *testing.T) {
+	_, g, _ := guarded(t)
+	c, _ := g.Challenge()
+	n, _ := base64.StdEncoding.DecodeString(c.(Challenge).Nonce)
+	his, _ := ecdh.P256().GenerateKey(rand.Reader)
+	copy(n[pointAt:], compressed(his.PublicKey()))
+	err := g.CheckOpen(Signed{Offer: "{}", Nonce: base64.StdEncoding.EncodeToString(n), Proof: "AAAA"})
+	if err == nil || errors.Is(err, ErrWrong) {
+		t.Fatalf("it was looked at: %v", err)
+	}
+}
+
 func TestADeviceWithAPasswordTakesOnlySignedOpens(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	point, _ := key.PublicKey.Bytes()
 	peer := []byte(strings.Repeat("p", 32))
-	g, err := NewPasswordGuard(Password{Salt: make([]byte, 16), Pub: point[1:], Peer: peer})
+	g, err := NewPasswordGuard(Password{Salt: make([]byte, 16), Pub: point[1:], Peer: peer, Own: ownKey()})
 	if err != nil {
 		t.Fatal(err)
 	}

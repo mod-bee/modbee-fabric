@@ -23,7 +23,8 @@ import (
 const (
 	nonceLasts = 2 * time.Minute
 	// freeWrongs wrong signatures are looked at as they come; from then on one in lookWait, until none was wrong for
-	// forgetWrongs. The wait is everybody's: over a broker nobody can tell who asks.
+	// forgetWrongs. The wait is everybody's, for over a broker nobody can tell who asks, but for who shows the ticket of a
+	// login before: those have a count and a turn of their own.
 	freeWrongs   = 2
 	lookWait     = time.Second
 	forgetWrongs = 10 * time.Minute
@@ -33,6 +34,7 @@ const (
 	closeAs  = "ModBee remote access close\x00"
 	sealedAs = "ModBee remote access answer\x00"
 	hiddenAs = "ModBee remote access proof\x00"
+	turnAs   = "ModBee remote access turn\x00"
 )
 
 var (
@@ -43,23 +45,42 @@ var (
 )
 
 // Password is what a ModBee PLC keeps of its password, which opens nothing by itself: the salt, the public point (X, Y)
-// of the P-256 key the password makes with it, and the secret by which a person's program knows the controller.
+// of the P-256 key the password makes with it, and the secret by which a person's program knows the controller. Own is the
+// private half of the controller's own P-256 key, whose public half that program remembers.
 type Password struct {
 	Salt []byte `json:"salt"`
 	Pub  []byte `json:"pub"`
 	Peer []byte `json:"peer"`
+	Own  []byte `json:"own"`
 }
 
 // Challenge is what a person's program needs to sign an open: from the password and the salt it makes the key pair and
 // the peer secret, as for the controller's other protected commands. Nonce goes back as it is. It is the base64 of a
-// time (8 bytes), random bytes (16), the device's mark on both (16) and a P-256 point (33, compressed) of the device, to
-// which the signature is encrypted: whoever carries it cannot try passwords against it.
+// time (8 bytes), random bytes (16), the device's mark on all the rest (16) and two P-256 points (33 each, compressed): one
+// for this once, and the device's own, by which a person's program knows it again. The signature is encrypted to both
+// (Noise's pattern KN): whoever carries it cannot try passwords against it, nor who puts a point of his own in their place.
 type Challenge struct {
 	Nonce string `json:"nonce"`
 	Salt  string `json:"salt"`
 }
 
-const nonceBytes, markAt, pointAt = 73, 24, 40
+const (
+	nonceBytes, markAt, pointAt, ownAt = 106, 24, 40, 73
+	// a proof: a point for this once, the signature encrypted, and the ticket's part (Hide)
+	hiddenEnd, proofBytes = 33 + 64 + 16, 33 + 64 + 16 + 16 + 16
+)
+
+// Ticket is what a right login at the controller (its protocol's AUTH_RESPONSE) left a person's program: the login's proof
+// (16 bytes), and the ticket the controller made of it (32), told inside the encrypted session. It opens nothing; with it a
+// proof has its turn beside the strangers' ones. The zero value: none.
+type Ticket struct{ Login, Ticket []byte }
+
+func (t Ticket) mark(nonce string, proof []byte) []byte {
+	m := hmac.New(sha256.New, t.Ticket)
+	m.Write([]byte(turnAs + nonce + "\x00"))
+	m.Write(proof)
+	return m.Sum(nil)[:16]
+}
 
 // PasswordGuard lets only people who know the device's password open sessions. Of a challenge it keeps nothing: any
 // number of them take nobody else's.
@@ -67,25 +88,27 @@ type PasswordGuard struct {
 	pub    *ecdsa.PublicKey
 	salt   []byte
 	peer   []byte
+	own    *ecdh.PrivateKey
 	secret []byte // of this start: marks the challenges and makes their points
 	mu     sync.Mutex
 	used   map[string]time.Time // the nonces that opened something
-	wrongs int
-	wrong  time.Time // the last wrong one
-	looked time.Time
+	turns  [2]turn              // everybody's, and that of who has a ticket
 	now    func() time.Time
+}
+
+type turn struct {
+	wrongs        int
+	wrong, looked time.Time // the last wrong one, and the last that was looked at
 }
 
 // NewPasswordGuard reads what a device keeps of its password.
 func NewPasswordGuard(p Password) (*PasswordGuard, error) {
-	if len(p.Pub) != 64 || len(p.Salt) != 16 || len(p.Peer) != 32 {
-		return nil, errors.New("this is not a controller's password record")
-	}
 	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append([]byte{4}, p.Pub...))
-	if err != nil {
+	own, err2 := ecdh.P256().NewPrivateKey(p.Own)
+	if len(p.Salt) != 16 || len(p.Peer) != 32 || err != nil || err2 != nil {
 		return nil, errors.New("this is not a controller's password record")
 	}
-	g := &PasswordGuard{pub: pub, salt: p.Salt, peer: p.Peer, secret: make([]byte, 32), used: map[string]time.Time{}, now: time.Now}
+	g := &PasswordGuard{pub: pub, salt: p.Salt, peer: p.Peer, own: own, secret: make([]byte, 32), used: map[string]time.Time{}, now: time.Now}
 	_, err = rand.Read(g.secret)
 	return g, err
 }
@@ -115,8 +138,9 @@ func (g *PasswordGuard) Challenge() (any, error) {
 	if _, err := rand.Read(b[8:markAt]); err != nil {
 		return nil, err
 	}
-	copy(b[markAt:], g.mac("nonce", b[:markAt]))
 	b = append(b, compressed(g.keyOf(b[8:markAt]).PublicKey())...)
+	b = append(b, compressed(g.own.PublicKey())...)
+	copy(b[markAt:pointAt], g.mac("nonce", b[:markAt], b[pointAt:]))
 	return Challenge{Nonce: base64.StdEncoding.EncodeToString(b), Salt: base64.StdEncoding.EncodeToString(g.salt)}, nil
 }
 
@@ -149,7 +173,7 @@ func (g *PasswordGuard) CheckClose(s Signed) error {
 func (g *PasswordGuard) check(s Signed, text []byte) error {
 	late := errors.New("it took too long, try again")
 	n, err := base64.StdEncoding.DecodeString(s.Nonce)
-	if err != nil || len(n) != nonceBytes || !hmac.Equal(n[markAt:pointAt], g.mac("nonce", n[:markAt])[:pointAt-markAt]) {
+	if err != nil || len(n) != nonceBytes || !hmac.Equal(n[markAt:pointAt], g.mac("nonce", n[:markAt], n[pointAt:])[:pointAt-markAt]) {
 		return late // not this device's, or of its last start
 	}
 	now := g.now()
@@ -164,43 +188,64 @@ func (g *PasswordGuard) check(s Signed, text []byte) error {
 	if _, was := g.used[s.Nonce]; was || now.Sub(made) > nonceLasts || made.After(now) {
 		return late
 	}
-	if now.Sub(g.wrong) > forgetWrongs {
-		g.wrongs = 0
+	proof, _ := base64.StdEncoding.DecodeString(s.Proof)
+	at := &g.turns[0]
+	if g.hasTicket(s.Nonce, proof) {
+		at = &g.turns[1]
 	}
-	if g.wrongs >= freeWrongs && now.Sub(g.looked) < lookWait {
+	if now.Sub(at.wrong) > forgetWrongs {
+		at.wrongs = 0
+	}
+	if at.wrongs >= freeWrongs && now.Sub(at.looked) < lookWait {
 		return ErrWait
 	}
-	g.looked = now
-	x, sig, ok := g.reveal(n, s.Proof)
+	at.looked = now
+	x, sig, ok := g.reveal(n, proof)
 	h := sha256.Sum256(text)
 	if x == nil || !ok || !ecdsa.Verify(g.pub, h[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
-		g.wrongs++
-		g.wrong = now
+		at.wrongs++
+		at.wrong = now
 		return ErrWrong
 	}
-	g.wrongs = 0
+	at.wrongs = 0
 	g.used[s.Nonce] = made
 	return nil
 }
 
-// reveal decrypts a proof: the X both ends share, and the signature.
-func (g *PasswordGuard) reveal(nonce []byte, proof string) (x, sig []byte, ok bool) {
-	p, err := base64.StdEncoding.DecodeString(proof)
-	if err != nil || len(p) != 33+64+16 {
+// hasTicket: the proof comes from who logged in at the controller before, with the password it has now.
+func (g *PasswordGuard) hasTicket(nonce string, proof []byte) bool {
+	if len(proof) != proofBytes {
+		return false
+	}
+	t := Ticket{Login: proof[hiddenEnd : hiddenEnd+16]}
+	m := hmac.New(sha256.New, g.own.Bytes())
+	m.Write(g.salt)
+	m.Write(t.Login)
+	t.Ticket = m.Sum(nil)
+	return hmac.Equal(proof[hiddenEnd+16:], t.mark(nonce, proof[:hiddenEnd+16]))
+}
+
+// reveal decrypts a proof: the X both ends share, of both keys of the device, and the signature.
+func (g *PasswordGuard) reveal(nonce, p []byte) (x, sig []byte, ok bool) {
+	if len(p) != proofBytes {
 		return nil, nil, false
 	}
 	theirs, err := pointOf(p[:33])
 	if err != nil {
 		return nil, nil, false
 	}
-	if x, err = g.keyOf(nonce[8:markAt]).ECDH(theirs); err != nil {
-		return nil, nil, false
+	for _, k := range []*ecdh.PrivateKey{g.keyOf(nonce[8:markAt]), g.own} {
+		one, err := k.ECDH(theirs)
+		if err != nil {
+			return nil, nil, false
+		}
+		x = append(x, one...)
 	}
 	a, err := proofCipher(x, base64.StdEncoding.EncodeToString(nonce), p[:33])
 	if err != nil {
 		return nil, nil, false
 	}
-	sig, err = a.Open(nil, make([]byte, a.NonceSize()), p[33:], nil)
+	sig, err = a.Open(nil, make([]byte, a.NonceSize()), p[33:hiddenEnd], nil)
 	return x, sig, err == nil
 }
 
@@ -217,30 +262,39 @@ func proofCipher(x []byte, nonce string, point []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(b)
 }
 
-// Hide is what a person's program puts into Proof: a point of its own for this once (33 bytes, compressed), and the
-// signature encrypted for the point in the nonce. x is what the device's answer is sealed with (SealOf).
-func Hide(nonce string, sig []byte) (proof string, x []byte, err error) {
+// Hide is what a person's program puts into Proof: a point of its own for this once (33 bytes, compressed), the signature
+// encrypted for the two points in the nonce, and the ticket's login with a mark on all of it. x is what the device's answer
+// is sealed with (SealOf).
+func Hide(nonce string, sig []byte, ticket Ticket) (proof string, x []byte, err error) {
 	n, err := base64.StdEncoding.DecodeString(nonce)
 	if err != nil || len(n) != nonceBytes {
 		return "", nil, errors.New("this is not a device's challenge")
 	}
-	theirs, err := pointOf(n[pointAt:])
+	mine, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
 		return "", nil, err
 	}
-	own, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		return "", nil, err
+	for _, at := range []int{pointAt, ownAt} {
+		theirs, err := pointOf(n[at : at+33])
+		if err != nil {
+			return "", nil, err
+		}
+		one, err := mine.ECDH(theirs)
+		if err != nil {
+			return "", nil, err
+		}
+		x = append(x, one...)
 	}
-	if x, err = own.ECDH(theirs); err != nil {
-		return "", nil, err
-	}
-	point := compressed(own.PublicKey())
+	point := compressed(mine.PublicKey())
 	a, err := proofCipher(x, nonce, point)
 	if err != nil {
 		return "", nil, err
 	}
-	return base64.StdEncoding.EncodeToString(a.Seal(point, make([]byte, a.NonceSize()), sig, nil)), x, nil
+	if ticket.Login == nil {
+		ticket = Ticket{Login: make([]byte, 16), Ticket: make([]byte, 32)}
+	}
+	p := append(a.Seal(point, make([]byte, a.NonceSize()), sig, nil), ticket.Login...)
+	return base64.StdEncoding.EncodeToString(append(p, ticket.mark(nonce, p)...)), x, nil
 }
 
 func compressed(k *ecdh.PublicKey) []byte {
@@ -262,7 +316,8 @@ func (g *PasswordGuard) Seal(answer string, s Signed) (string, error) {
 	if err != nil || len(n) != nonceBytes {
 		return "", errors.New("this is not a challenge of this device")
 	}
-	x, _, ok := g.reveal(n, s.Proof)
+	proof, _ := base64.StdEncoding.DecodeString(s.Proof)
+	x, _, ok := g.reveal(n, proof)
 	if !ok {
 		return "", errors.New("there is no proof")
 	}
