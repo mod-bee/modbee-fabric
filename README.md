@@ -10,6 +10,7 @@ The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com
 | `plc/`, `plc/roles` | The ModBee PLC's fabric program (`plc.Main`, which `modbee-plc-fabric` calls): the wire to the Linux runtime (the PLC's `ide/docs/spec/fabric.md`), and its roles, one per protocol id of the IDE: the clients (`opcua-client`, `opcua-pubsub`, `ethernetip-scanner`, `profinet-controller`, `bacnet-client`, `canopen-master`, `s7-client`, `dnp3-master`, `iec104-client`, `iec61850-client`, `iec61850-goose-subscriber`, `iec61850-sv-subscriber`, `knx-client`) on the drivers above, the servers (`opcua-server`, `ethernetip-adapter`, `profinet-device`, `bacnet-server`, `canopen-node`, `s7-server`, `dnp3-outstation`, `iec104-server`, `iec61850-server`, `knx-device`) and the publishers (`opcua-publisher`, `iec61850-goose-publisher`) |
 | `vpn`, `cmd/modbee-vpn` | Remote access to a device and the networks it is on, over WireGuard: the device's end (`Site`) and the person's, inside a program (`Client`) or as a network adapter (`Adapter`). `modbee-vpn client` is the program on the person's computer: requests and answers as JSON lines on stdin and stdout. On Windows the adapter needs `wintun.dll` beside the program |
 | `vpn/rig` | `vpn/rig/run.sh` proves the network adapter on Linux in docker containers and networks of its own, which it removes (`NET_ADMIN` and `/dev/net/tun` in the person's container only) |
+| `netprobe`, `netprobe/maker` | Polite questions to a plant's network (ping, who has an address, a port, a scan, the way), all through one budget, and who made a device by its hardware address (the list from the npm package `oui-data`, BSD-2-Clause) |
 | `internal/addresscases` | The address cases every protocol's `Validate` must agree with (`address-cases.json`, the same file as the gateway's catalog, which the platform checks) |
 | `internal/rig` | Finds the platform's test rig for the tests that need its simulators or third-party files |
 
@@ -31,6 +32,7 @@ The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com
 | Modbus TCP/RTU | `modbus` | `modbusserver` | go-modbus |
 | IEEE 2030.5, OpenADR, OCPP | `ieee20305`, `openadr`, `ocpp` | `…server`, `ocppstation` | go-ieee20305, go-openadr, go-ocpp |
 | SNMP, serial text | `snmp`, `serialtext` | | gosnmp, go-serial |
+| Watching a network (ping, a port, who has an address) | `network` | | `netprobe`, its own |
 | Network cameras (ONVIF; RTSP addresses alone) | `camera` | | its own SOAP client |
 
 `protocols/camera/cmd/camera-standin` is a network camera that is not there, for a rig or by hand:

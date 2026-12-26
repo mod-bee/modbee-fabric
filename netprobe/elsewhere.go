@@ -22,6 +22,9 @@ func notHere(what string) error {
 	return fmt.Errorf("%s is not possible on %s", what, runtime.GOOS)
 }
 
+// Neighbours: what this system remembers of its networks is not read.
+func Neighbours() ([]Neighbour, error) { return nil, nil }
+
 func speed(string) int { return 0 }
 
 func routers() map[int]netip.Addr { return nil }

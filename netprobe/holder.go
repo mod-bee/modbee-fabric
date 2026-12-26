@@ -50,3 +50,14 @@ func WhoHas(ctx context.Context, to netip.Addr, wait time.Duration) (macs []net.
 	}
 	return macs, false, err
 }
+
+// Who is the hardware address of who has an address that was just sent something, as the system learnt it: nil where
+// nobody has it. near is false where the address is on none of these network ports' own networks.
+func Who(ctx context.Context, ports []Adapter, to netip.Addr) (mac net.HardwareAddr, near bool, err error) {
+	a, network, near := wire(ports, to)
+	if !near {
+		return nil, false, nil
+	}
+	mac, err = holder(ctx, a, network.Addr(), to)
+	return mac, true, err
+}

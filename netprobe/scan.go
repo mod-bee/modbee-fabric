@@ -95,14 +95,12 @@ func Scan(ctx context.Context, b *Budget, addrs []netip.Addr, wait time.Duration
 		for _, to := range list {
 			err := ask(to, func(e Echoed) {
 				f := Found{Addr: to, Pings: e.Answer == Replied, Took: e.Took}
-				a, network, near := wire(ports, to)
-				if near {
-					var err error
-					if f.MAC, err = holder(ctx, a, network.Addr(), to); err != nil {
-						stop(err)
-						return
-					}
+				mac, near, err := Who(ctx, ports, to)
+				if err != nil {
+					stop(err)
+					return
 				}
+				f.MAC = mac
 				switch {
 				case f.Pings || f.MAC != nil:
 					over(&f)

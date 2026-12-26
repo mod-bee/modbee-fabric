@@ -126,5 +126,9 @@
   "camera": {
     "accept": ["online", " online ", "motion", "snapshot", "info/maker", "info/model", "info/firmware", "info/serial", "stream/main", "stream/small", "stream/profile/Profile_1", "stream/profile/a/b", "event/RuleEngine/CellMotionDetector/Motion", "event/tns1:Device/Trigger/DigitalInput", "event/tns1:RuleEngine/tnsown:Motion", "event/Alarm", "ptz/pan", "ptz/tilt", "ptz/zoom", "ptz/moving", "ptz/move", "ptz/stop", "ptz/preset", "output/1", "output/Relay 1"],
     "refuse": ["", "Online", "online/1", "info", "info/", "info/name", "stream", "stream/large", "stream/profile", "stream/profile/", "event/", "event/a//b", "event/a/", "event/1a", "event/a b", "event/1:a", "ptz", "ptz/left", "ptz/preset/1", "output", "output/", "camera/online"]
+  },
+  "network": {
+    "accept": ["seen", " seen ", "ping/192.168.1.10/online", "ping/192.168.1.10/ms", "port/192.168.1.10:502/open", "port/192.168.1.10:65535/open", "holder/192.168.1.10"],
+    "refuse": ["", "Seen", "ping", "ping/192.168.1.10", "ping/plc-1/online", "ping/192.168.1.10/up", "ping/192.168.1.256/online", "ping/192.168.1/online", "ping/::1/online", "port/192.168.1.10/open", "port/192.168.1.10:0/open", "port/192.168.1.10:0502/open", "port/192.168.1.10:70000/open", "port/192.168.1.10:502", "holder/", "holder/192.168.1.10/mac"]
   }
 }

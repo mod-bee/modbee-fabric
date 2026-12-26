@@ -67,6 +67,12 @@ func wire(all []Adapter, to netip.Addr) (Adapter, netip.Prefix, bool) {
 	return best, network.Masked(), network.IsValid()
 }
 
+// On is the adapter a network is on, and whether there is one: the packets for it need no router.
+func On(all []Adapter, network netip.Prefix) (Adapter, bool) {
+	a, at, ok := wire(all, network.Addr())
+	return a, ok && at.Bits() <= network.Bits()
+}
+
 // own says whether `to` is this computer's own address.
 func own(all []Adapter, to netip.Addr) (Adapter, bool) {
 	for _, a := range all {
