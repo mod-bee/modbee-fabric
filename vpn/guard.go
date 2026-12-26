@@ -75,9 +75,12 @@ const (
 // proof has its turn beside the strangers' ones. The zero value: none.
 type Ticket struct{ Login, Ticket []byte }
 
-func (t Ticket) mark(nonce string, proof []byte) []byte {
+// mark is over all that is asked: text is what is signed (its use, the nonce and the offer).
+func (t Ticket) mark(text, proof []byte) []byte {
 	m := hmac.New(sha256.New, t.Ticket)
-	m.Write([]byte(turnAs + nonce + "\x00"))
+	m.Write([]byte(turnAs))
+	m.Write(text)
+	m.Write([]byte{0})
 	m.Write(proof)
 	return m.Sum(nil)[:16]
 }
@@ -91,7 +94,7 @@ type PasswordGuard struct {
 	own    *ecdh.PrivateKey
 	secret []byte // of this start: marks the challenges and makes their points
 	mu     sync.Mutex
-	used   map[string]time.Time // the nonces that opened something
+	used   map[string]time.Time // the nonces that opened something, or were looked at with a ticket
 	turns  [2]turn              // everybody's, and that of who has a ticket
 	now    func() time.Time
 }
@@ -189,8 +192,8 @@ func (g *PasswordGuard) check(s Signed, text []byte) error {
 		return late
 	}
 	proof, _ := base64.StdEncoding.DecodeString(s.Proof)
-	at := &g.turns[0]
-	if g.hasTicket(s.Nonce, proof) {
+	at, ticket := &g.turns[0], g.hasTicket(text, proof)
+	if ticket {
 		at = &g.turns[1]
 	}
 	if now.Sub(at.wrong) > forgetWrongs {
@@ -200,6 +203,9 @@ func (g *PasswordGuard) check(s Signed, text []byte) error {
 		return ErrWait
 	}
 	at.looked = now
+	if ticket { // right or wrong: who held it back cannot use up that turn with it again and again
+		g.used[s.Nonce] = made
+	}
 	x, sig, ok := g.reveal(n, proof)
 	h := sha256.Sum256(text)
 	if x == nil || !ok || !ecdsa.Verify(g.pub, h[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
@@ -213,7 +219,7 @@ func (g *PasswordGuard) check(s Signed, text []byte) error {
 }
 
 // hasTicket: the proof comes from who logged in at the controller before, with the password it has now.
-func (g *PasswordGuard) hasTicket(nonce string, proof []byte) bool {
+func (g *PasswordGuard) hasTicket(text, proof []byte) bool {
 	if len(proof) != proofBytes {
 		return false
 	}
@@ -222,7 +228,7 @@ func (g *PasswordGuard) hasTicket(nonce string, proof []byte) bool {
 	m.Write(g.salt)
 	m.Write(t.Login)
 	t.Ticket = m.Sum(nil)
-	return hmac.Equal(proof[hiddenEnd+16:], t.mark(nonce, proof[:hiddenEnd+16]))
+	return hmac.Equal(proof[hiddenEnd+16:], t.mark(text, proof[:hiddenEnd+16]))
 }
 
 // reveal decrypts a proof: the X both ends share, of both keys of the device, and the signature.
@@ -263,9 +269,9 @@ func proofCipher(x []byte, nonce string, point []byte) (cipher.AEAD, error) {
 }
 
 // Hide is what a person's program puts into Proof: a point of its own for this once (33 bytes, compressed), the signature
-// encrypted for the two points in the nonce, and the ticket's login with a mark on all of it. x is what the device's answer
-// is sealed with (SealOf).
-func Hide(nonce string, sig []byte, ticket Ticket) (proof string, x []byte, err error) {
+// encrypted for the two points in the nonce, and the ticket's login with a mark on all of it and on text, which sig is of
+// (SignedText and the like). x is what the device's answer is sealed with (SealOf).
+func Hide(nonce string, text, sig []byte, ticket Ticket) (proof string, x []byte, err error) {
 	n, err := base64.StdEncoding.DecodeString(nonce)
 	if err != nil || len(n) != nonceBytes {
 		return "", nil, errors.New("this is not a device's challenge")
@@ -294,7 +300,7 @@ func Hide(nonce string, sig []byte, ticket Ticket) (proof string, x []byte, err 
 		ticket = Ticket{Login: make([]byte, 16), Ticket: make([]byte, 32)}
 	}
 	p := append(a.Seal(point, make([]byte, a.NonceSize()), sig, nil), ticket.Login...)
-	return base64.StdEncoding.EncodeToString(append(p, ticket.mark(nonce, p)...)), x, nil
+	return base64.StdEncoding.EncodeToString(append(p, ticket.mark(text, p)...)), x, nil
 }
 
 func compressed(k *ecdh.PublicKey) []byte {

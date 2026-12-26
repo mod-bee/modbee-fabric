@@ -249,7 +249,7 @@ func ownKey() []byte { k, _ := ecdh.P256().GenerateKey(rand.Reader); return k.By
 
 func hide(t *testing.T, nonce string, sig []byte) (string, []byte) {
 	t.Helper()
-	proof, x, err := Hide(nonce, sig, Ticket{})
+	proof, x, err := Hide(nonce, nil, sig, Ticket{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestWhoLoggedInBeforeHasATurnBesideTheStrangers(t *testing.T) {
 	with := func(s Signed, by Ticket) Signed { // the same proof, with a ticket
 		p, _ := base64.StdEncoding.DecodeString(s.Proof)
 		p = append(p[:hiddenEnd], by.Login...)
-		s.Proof = base64.StdEncoding.EncodeToString(append(p, by.mark(s.Nonce, p)...))
+		s.Proof = base64.StdEncoding.EncodeToString(append(p, by.mark(SignedText(s.Nonce, s.Offer), p)...))
 		return s
 	}
 	for range 5 {
@@ -449,6 +449,24 @@ func TestWhoLoggedInBeforeHasATurnBesideTheStrangers(t *testing.T) {
 		if err := g.CheckOpen(with(good, mine)); err != nil {
 			t.Fatalf("with a ticket: %v", err)
 		}
+	}
+	// one that somebody held back is worth nothing with another offer, nor a second time: neither takes the ticket's turn
+	held := with(sign(SignedText, o), mine)
+	other := held
+	other.Offer = `{"session":"s2"}`
+	for range 9 {
+		if err := g.CheckOpen(other); errors.Is(err, ErrWrong) && g.turns[1].wrongs > 0 {
+			t.Fatal("another offer counts as a wrong password of somebody with a ticket")
+		}
+	}
+	wrong := with(sign(nil, o), mine)
+	for i := range 9 {
+		if err := g.CheckOpen(wrong); errors.Is(err, ErrWrong) != (i == 0) || errors.Is(err, ErrWait) {
+			t.Fatalf("the same wrong one again, %d: %v", i, err)
+		}
+	}
+	if err := g.CheckOpen(held); err != nil {
+		t.Fatalf("the one held back: %v", err)
 	}
 	// it opens nothing, and those who guess with one wait for each other
 	for i := range 3 {
