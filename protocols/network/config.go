@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"time"
 
@@ -23,7 +24,7 @@ type Config struct {
 	// Missed answers in a row make a device offline, Good ones in a row online again.
 	Missed int `json:"missed"`
 	Good   int `json:"good"`
-	// Rate is how many devices are asked in a second.
+	// Rate is how many devices are asked in a second; 0: as many as it takes to ask each once in EveryS.
 	Rate int `json:"rate"`
 	// Never are the addresses and networks nothing is sent to.
 	Never []netip.Prefix `json:"never"`
@@ -52,6 +53,15 @@ func parseConfig(s string) (Config, error) {
 	c.Network = c.Network.Masked()
 	c.every = time.Duration(or(c.EveryS, 30, 5, 3600)) * time.Second
 	c.Missed, c.Good = or(c.Missed, 3, 1, 20), or(c.Good, 2, 1, 20)
-	c.Rate = or(c.Rate, netprobe.UsualRate, 1, netprobe.MostRate)
+	c.Rate = or(c.Rate, 0, 1, netprobe.MostRate)
 	return c, nil
+}
+
+// pace is how many devices are asked in a second where there are this many: half as many again as it takes to ask each
+// once in its time, as one whose state is in the balance is asked more often.
+func (c Config) pace(devices int) int {
+	if c.Rate > 0 {
+		return c.Rate
+	}
+	return max(netprobe.UsualRate, min(int(math.Ceil(1.5*float64(devices)/c.every.Seconds())), netprobe.MostRate))
 }

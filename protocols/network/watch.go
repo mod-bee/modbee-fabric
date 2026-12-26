@@ -107,6 +107,7 @@ func (k *conn) want(points []point) {
 			}
 		}
 	}
+	k.budget.SetRate(k.cfg.Network, k.cfg.pace(len(k.checks)))
 	k.again()
 }
 

@@ -85,7 +85,7 @@ func (p *Protocol) Dial(_ context.Context, configJSON string) (drv.Conn, error) 
 	}
 	k := &conn{cfg: cfg, wire: p.wire, budget: netprobe.NewBudget(), checks: map[key]*check{}, holders: map[netip.Addr]*holding{}, subs: map[*sub]bool{}, failed: make(chan error, 1), wake: make(chan struct{}, 1)}
 	k.budget.SetNever(cfg.Never)
-	k.budget.SetRate(cfg.Network, cfg.Rate)
+	k.budget.SetRate(cfg.Network, cfg.pace(0))
 	if err := k.there(); err != nil {
 		return nil, err
 	}

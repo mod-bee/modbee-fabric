@@ -251,7 +251,7 @@ func TestAPort(t *testing.T) {
 	})
 }
 
-// 200 devices at 5 a second: never faster, everyone asked, and each less often than set rather than faster.
+// 200 devices at the 5 a second that are set: never faster, everyone asked, and each less often rather than faster.
 func TestThePaceHolds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPlant()
@@ -261,7 +261,7 @@ func TestThePaceHolds(t *testing.T) {
 			p.on[a] = i%2 == 0
 			points = append(points, "ping/"+a+"/online")
 		}
-		watch(t, p, usual, points...)
+		watch(t, p, `{"network":"192.168.1.0/24","rate":5}`, points...)
 		time.Sleep(5 * time.Minute)
 		synctest.Wait()
 		p.mu.Lock()
@@ -280,6 +280,22 @@ func TestThePaceHolds(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestEverybodyIsAskedInTheirTimeHoweverManyTheyAre(t *testing.T) {
+	c, err := parseConfig(`{"network":"10.0.0.0/22","everyS":30}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for devices, want := range map[int]int{0: 5, 40: 5, 480: 24, 5000: 50} {
+		if got := c.pace(devices); got != want {
+			t.Errorf("%d devices: %d a second, want %d", devices, got, want)
+		}
+	}
+	c.Rate = 2
+	if got := c.pace(480); got != 2 {
+		t.Errorf("a pace that is set: %d a second, want 2", got)
+	}
 }
 
 func TestNothingIsSentToWhatIsNeverTouched(t *testing.T) {
