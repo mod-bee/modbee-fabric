@@ -64,7 +64,7 @@ func wire(all []Adapter, to netip.Addr) (Adapter, netip.Prefix, bool) {
 			}
 		}
 	}
-	return best, network, network.IsValid()
+	return best, network.Masked(), network.IsValid()
 }
 
 // own says whether `to` is this computer's own address.

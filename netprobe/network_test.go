@@ -41,8 +41,12 @@ func TestWireTakesTheNarrowestAndTheOneWithACable(t *testing.T) {
 		{Name: "plugged", On: true, Cable: true, Networks: net("192.168.1.6/24")},
 	}
 	for to, want := range map[string]string{"10.1.2.3": "narrow", "10.2.2.3": "wide", "192.168.1.9": "plugged"} {
-		if a, _, ok := wire(all, addr(to)); !ok || a.Name != want {
+		a, network, ok := wire(all, addr(to))
+		if !ok || a.Name != want {
 			t.Errorf("%s goes out of %q", to, a.Name)
+		}
+		if network != network.Masked() {
+			t.Errorf("%s: its own address %s was given for the network", to, network)
 		}
 	}
 	if _, _, ok := wire(all, addr("172.16.0.1")); ok {
