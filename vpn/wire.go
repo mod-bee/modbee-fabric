@@ -13,10 +13,11 @@ import "encoding/json"
 // opens a session by itself, and closes each when its time is over whatever became of the network.
 //
 //	get        what the device offers and its sessions, with what they carried so far
-//	challenge  a device with a password: what the person's program needs to sign the next open or extend (Challenge)
+//	challenge  a device with a password: what the person's program needs to sign one open, extend or close (Challenge)
 //	open       opens a session (Open, or Signed on a device with a password); answered with Opened, or Sealed
 //	extend     gives a session more time (Extend, or Signed on a device with a password)
-//	close      ends a session (Close)
+//	close      ends a session (Close, or Signed on a device with a password). Unsigned at a device with a password it
+//	           ends one whose other end sends nothing any more: anybody who may publish there could have asked
 
 // Request is what a device is asked.
 type Request struct {
@@ -40,6 +41,7 @@ const (
 	CodeOff         = "off"         // remote access is switched off at the device
 	CodeUnsupported = "unsupported" // the device has no VPN
 	CodePassword    = "password"    // the device needs its password, or the signature is wrong
+	CodeWait        = "wait"        // wrong passwords came just before: ask again in a second
 	CodeBusy        = "busy"        // as many sessions as it takes are open
 	CodeNoSession   = "no-session"  // no such session (it ended)
 	CodeInvalid     = "invalid"     // the request makes no sense
@@ -85,8 +87,9 @@ type Opened struct {
 	Seconds  int       `json:"seconds"`
 }
 
-// Signed is an open, or an extend, on a device with a password. Offer is an Open (an Extend) as JSON text and Proof the signature the device
-// checks over exactly that text and its challenge's nonce, so what lies between the two ends can change neither.
+// Signed is an open, an extend or a close on a device with a password. Offer is an Open (an Extend, a Close) as JSON text
+// and Proof the signature the device checks over exactly that text and its challenge's nonce (Hide), so what lies between
+// the two ends can change neither, nor try passwords against it.
 type Signed struct {
 	Offer string `json:"offer"`
 	Nonce string `json:"nonce"`
@@ -109,6 +112,8 @@ type Extend struct {
 // Close ends a session.
 type Close struct {
 	Session string `json:"session"`
+	// Device as in Open; one with a password takes only a signed close that names it.
+	Device string `json:"device,omitempty"`
 	// Who ended it, as the device shows it.
 	Who string `json:"who,omitempty"`
 }
@@ -132,7 +137,8 @@ const (
 type SessionState struct {
 	Session string `json:"session"`
 	State   string `json:"state"`
-	Who     string `json:"who,omitempty"`
+	// Who opened it: for the device's own use. A device with a password does not tell it to those who ask (get).
+	Who string `json:"who,omitempty"`
 	// Reason: why it ended (End…); Error: what goes wrong while it connects, in plain words.
 	Reason string `json:"reason,omitempty"`
 	Error  string `json:"error,omitempty"`

@@ -24,6 +24,10 @@ const (
 	// MaxSeconds is the longest one session lasts without being extended.
 	MaxSeconds      = 24 * 60 * 60
 	defaultSessions = 4
+	// leftFor is how long a session whose end was asked for may still bring something that was on its way.
+	leftFor = 5 * time.Second
+	// wrongEvery is how often wrong passwords are written into the log.
+	wrongEvery = time.Minute
 )
 
 // tunnel is the address block of the tunnel's own addresses: set aside for carriers, never met on a plant's network.
@@ -43,13 +47,15 @@ type Offer struct {
 	Host string
 }
 
-// Guard checks opens and extends on a device with a password. A device without one needs no Guard.
+// Guard checks what is asked of a device with a password. A device without one needs no Guard.
 type Guard interface {
-	// Challenge is what the person's program needs to sign the next open or extend (JSON, passed on as it is).
+	// Challenge is what the person's program needs to sign one open, extend or close (JSON, passed on as it is).
 	Challenge() (any, error)
-	// CheckOpen accepts a signed open, once; CheckExtend a signed extend.
+	// CheckOpen accepts a signed open, once; CheckExtend a signed extend, CheckClose a signed close. ErrWrong: the
+	// password is; ErrWait: it was not looked at.
 	CheckOpen(s Signed) error
 	CheckExtend(s Signed) error
+	CheckClose(s Signed) error
 	// Seal proves an answer to the program that signed.
 	Seal(answer string, s Signed) (string, error)
 }
@@ -69,6 +75,9 @@ type Controller struct {
 	open func(SiteConfig) (siteEnd, error)
 	now  func() time.Time
 	idle time.Duration
+	// wrongs since the log last said so, at said.
+	wrongs int
+	said   time.Time
 }
 
 type siteEnd interface {
@@ -85,8 +94,13 @@ type session struct {
 	state   string
 	until   time.Time
 	heard   time.Time
-	stays   bool
-	stop    chan struct{}
+	// received so far, and when it last became more. left: when somebody who did not sign asked for its end; zero: nobody,
+	// or the other end was heard after that.
+	received uint64
+	came     time.Time
+	left     time.Time
+	stays    bool
+	stop     chan struct{}
 }
 
 // NewController answers for a device: `offer` is asked at each request, `changed` told each State (nil Guard: no
@@ -136,7 +150,13 @@ func CodeOf(err error) string {
 func (c *Controller) Do(cmd string, args json.RawMessage) (any, error) {
 	switch cmd {
 	case "get":
-		return c.State(), nil
+		st := c.State()
+		if c.guard != nil {
+			for i := range st.Sessions {
+				st.Sessions[i].Who = ""
+			}
+		}
+		return st, nil
 	case "challenge":
 		if c.guard == nil {
 			return nil, refuse(CodeInvalid, "This device has no password.")
@@ -147,29 +167,83 @@ func (c *Controller) Do(cmd string, args json.RawMessage) (any, error) {
 	case "extend":
 		return c.takeExtend(args)
 	case "close":
-		var e Close
-		if err := json.Unmarshal(args, &e); err != nil {
-			return nil, refuse(CodeInvalid, "This is not a request to end a session.")
-		}
-		if !c.end(e.Session, EndClosed) {
-			return nil, refuse(CodeNoSession, "The session has ended already.")
-		}
-		return map[string]any{}, nil
+		return c.takeClose(args)
 	}
 	return nil, refuse(CodeInvalid, "%q is not a command of remote access.", cmd)
 }
 
 // signed reads what a person's program signed, after `check` took the signature.
-func signed(args json.RawMessage, check func(Signed) error) (Signed, error) {
+func (c *Controller) signed(args json.RawMessage, check func(Signed) error) (Signed, error) {
 	var s Signed
 	if err := json.Unmarshal(args, &s); err != nil || s.Offer == "" || s.Proof == "" {
 		return s, refuse(CodePassword, "This device asks for its password.")
 	}
-	if err := check(s); err != nil {
+	err := check(s)
+	if errors.Is(err, ErrWait) {
+		return s, refuse(CodeWait, "Wrong passwords were tried at this device just now, so it looks at one a second. Try again.")
+	}
+	if errors.Is(err, ErrWrong) {
+		c.wrong()
+	}
+	if err != nil {
 		return s, refuse(CodePassword, "The device did not accept the password: %v", err)
 	}
 	return s, nil
 }
+
+// wrong says in the log that somebody tries passwords, not at each of them.
+func (c *Controller) wrong() {
+	c.mu.Lock()
+	c.wrongs++
+	n, now := c.wrongs, c.now()
+	quiet := !c.said.IsZero() && now.Sub(c.said) < wrongEvery
+	if !quiet {
+		c.wrongs, c.said = 0, now
+	}
+	c.mu.Unlock()
+	if !quiet {
+		c.logf("remote access: wrong password (%d since this was last said)", n)
+	}
+}
+
+// takeClose ends a session. A device with a password ends a live one only for somebody who knows it: a close that is not
+// signed counts once the other end is silent (watch).
+func (c *Controller) takeClose(args json.RawMessage) (any, error) {
+	unsigned := c.guard != nil
+	var s Signed
+	if c.guard != nil && json.Unmarshal(args, &s) == nil && s.Proof != "" {
+		if _, err := c.signed(args, c.guard.CheckClose); err != nil {
+			return nil, err
+		}
+		unsigned, args = false, json.RawMessage(s.Offer)
+	}
+	var e Close
+	if err := json.Unmarshal(args, &e); err != nil {
+		return nil, refuse(CodeInvalid, "This is not a request to end a session.")
+	}
+	if unsigned {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		one := c.sessions[e.Session]
+		if one == nil {
+			return nil, refuse(CodeNoSession, "The session has ended already.")
+		}
+		one.left = c.now()
+		return map[string]any{}, nil
+	}
+	if c.guard != nil {
+		if err := c.forThis(e.Device); err != nil {
+			return nil, err
+		}
+	}
+	if !c.end(e.Session, EndClosed) {
+		return nil, refuse(CodeNoSession, "The session has ended already.")
+	}
+	return map[string]any{}, nil
+}
+
+// Close ends a session for somebody at the device itself; false: there is none by that id.
+func (c *Controller) Close(session string) bool { return c.end(session, EndClosed) }
 
 // forThis refuses a request made for another device. What a password signed must name this one.
 func (c *Controller) forThis(device string) error {
@@ -185,7 +259,7 @@ func (c *Controller) forThis(device string) error {
 
 func (c *Controller) takeExtend(args json.RawMessage) (any, error) {
 	if c.guard != nil {
-		s, err := signed(args, c.guard.CheckExtend)
+		s, err := c.signed(args, c.guard.CheckExtend)
 		if err != nil {
 			return nil, err
 		}
@@ -227,7 +301,7 @@ func (c *Controller) takeOpen(args json.RawMessage) (any, error) {
 	var s Signed
 	if c.guard != nil {
 		var err error
-		if s, err = signed(args, c.guard.CheckOpen); err != nil {
+		if s, err = c.signed(args, c.guard.CheckOpen); err != nil {
 			return nil, err
 		}
 		args = json.RawMessage(s.Offer)
@@ -306,12 +380,22 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 		c.mu.Unlock()
 		return nil, refuse(CodeInvalid, "This session is open already.")
 	}
+	if len(c.sessions) >= c.max { // one that was to end anyway gives its place
+		for id, s := range c.sessions {
+			if !s.left.IsZero() {
+				c.mu.Unlock()
+				c.end(id, EndClosed)
+				c.mu.Lock()
+				break
+			}
+		}
+	}
 	if len(c.sessions) >= c.max {
 		c.mu.Unlock()
 		return nil, refuse(CodeBusy, "%d people are connected already, as many as this device takes.", c.max)
 	}
 	now := c.now()
-	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, stays: o.Stays, stop: make(chan struct{})}
+	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, came: now, stays: o.Stays, stop: make(chan struct{})}
 	c.sessions[o.Session] = s
 	c.mu.Unlock()
 
@@ -418,11 +502,21 @@ func (c *Controller) watch(s *session) {
 		} else {
 			s.state = StateConnecting
 		}
+		if link.Received != s.received {
+			s.received, s.came = link.Received, now
+			if now.Sub(s.left) > leftFor {
+				s.left = time.Time{}
+			}
+		}
 		changed, away := s.state != was, !s.stays && now.Sub(s.heard) > c.idle
+		closed := !s.left.IsZero() && now.Sub(s.came) > knockAfter // (a live end sends at least its keepalives)
 		c.mu.Unlock()
 		switch {
 		case !now.Before(until):
 			c.end(s.id, EndTime)
+			return
+		case closed:
+			c.end(s.id, EndClosed)
 			return
 		case away:
 			c.end(s.id, EndIdle)

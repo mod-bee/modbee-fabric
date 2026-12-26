@@ -10,6 +10,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 	"sync"
@@ -21,12 +24,13 @@ type fakeEnd struct {
 	mu     sync.Mutex
 	up     bool
 	closed bool
+	more   uint64
 }
 
 func (f *fakeEnd) Link() Link {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return Link{Up: f.up, Received: 7, Sent: 9}
+	return Link{Up: f.up, Received: 7 + f.more, Sent: 9}
 }
 func (f *fakeEnd) Connections() int { return 0 }
 func (f *fakeEnd) Close()           { f.mu.Lock(); f.closed = true; f.mu.Unlock() }
@@ -239,6 +243,158 @@ func TestASessionEndsWhenItsNetworkIsOfferedNoMore(t *testing.T) {
 	}
 }
 
+func hide(t *testing.T, nonce string, sig []byte) (string, []byte) {
+	t.Helper()
+	proof, x, err := Hide(nonce, sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nonce) > 200 || len(proof) > 200 { // what a gateway passes on
+		t.Fatalf("a nonce of %d and a proof of %d characters", len(nonce), len(proof))
+	}
+	return proof, x
+}
+
+// guarded is a device with a password, and its password's key.
+func guarded(t *testing.T) (*rig, *PasswordGuard, func(what func(nonce, offer string) []byte, v any) Signed) {
+	t.Helper()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	point, _ := key.PublicKey.Bytes()
+	g, err := NewPasswordGuard(Password{Salt: make([]byte, 16), Pub: point[1:], Peer: []byte(strings.Repeat("p", 32))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(g)
+	g.now = r.c.now
+	r.offer.Device = "line-1/plc-7"
+	return r, g, func(what func(nonce, offer string) []byte, v any) Signed {
+		c, _ := g.Challenge()
+		n := c.(Challenge).Nonce
+		b, _ := json.Marshal(v)
+		sig := make([]byte, 64)
+		if what != nil {
+			h := sha256.Sum256(what(n, string(b)))
+			a, b, _ := ecdsa.Sign(rand.Reader, key, h[:])
+			a.FillBytes(sig[:32])
+			b.FillBytes(sig[32:])
+		}
+		proof, _ := hide(t, n, sig)
+		return Signed{Offer: string(b), Nonce: n, Proof: proof}
+	}
+}
+
+func TestWrongPasswordsWaitAndTheRightOneStillGetsIn(t *testing.T) {
+	r, g, sign := guarded(t)
+	var said []string
+	r.c.logf = func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) }
+	mine := anOpen("s1")
+	mine.Device = "line-1/plc-7"
+	good := sign(SignedText, mine)
+	// a stranger's challenges do not take the place of the engineer's
+	for range 1000 {
+		_, _ = g.Challenge()
+	}
+	looked := 0
+	for range 1000 { // ten seconds of a hundred a second
+		if a, _ := r.ask(t, "open", sign(nil, mine)); a.Code == CodePassword {
+			looked++
+		} else if a.Code != CodeWait {
+			t.Fatalf("%+v", a)
+		}
+		r.pass(10 * time.Millisecond)
+	}
+	if looked > 12 {
+		t.Errorf("%d of 1000 wrong ones were looked at in 10 s", looked)
+	}
+	if len(said) != 1 {
+		t.Errorf("the log says %q", said)
+	}
+	if a, _ := r.ask(t, "open", good); a.Code != CodeWait && !a.OK {
+		t.Fatalf("the right one: %+v", a)
+	} else if !a.OK {
+		r.pass(time.Second)
+		if a, _ := r.ask(t, "open", good); !a.OK {
+			t.Fatalf("the right one a second later, the same: %+v", a)
+		}
+	}
+	if a, _ := r.ask(t, "open", good); a.Code != CodePassword {
+		t.Fatalf("again: %+v", a)
+	}
+}
+
+func TestTheProofShowsNobodyTheSignature(t *testing.T) {
+	_, g, sign := guarded(t)
+	s := sign(SignedText, anOpen("s1"))
+	b, _ := base64.StdEncoding.DecodeString(s.Proof)
+	h := sha256.Sum256(SignedText(s.Nonce, s.Offer))
+	for i := 0; i+64 <= len(b); i++ {
+		if ecdsa.Verify(g.pub, h[:], new(big.Int).SetBytes(b[i:i+32]), new(big.Int).SetBytes(b[i+32:i+64])) {
+			t.Fatal("the signature is in the proof")
+		}
+	}
+	if err := g.CheckOpen(s); err != nil {
+		t.Fatal(err)
+	}
+	// Another start of the device knows nothing of it.
+	other, _, _ := guarded(t)
+	if err := other.c.guard.CheckOpen(s); err == nil || errors.Is(err, ErrWrong) {
+		t.Fatal(err)
+	}
+}
+
+func TestOnlyWhoKnowsThePasswordEndsALiveSession(t *testing.T) {
+	was := knockAfter
+	knockAfter = 3 * time.Second
+	defer func() { knockAfter = was }()
+	r, _, sign := guarded(t)
+	open := func(id string) {
+		o := anOpen(id)
+		o.Device = "line-1/plc-7"
+		if a, _ := r.ask(t, "open", sign(SignedText, o)); !a.OK {
+			t.Fatalf("%+v", a)
+		}
+		r.ends[len(r.ends)-1].set(true)
+	}
+	open("s1")
+	if _, res := r.ask(t, "get", nil); strings.Contains(string(res), "Ana") {
+		t.Errorf("anybody reads who is in: %s", res)
+	}
+	if a, _ := r.ask(t, "close", Close{Session: "s1"}); !a.OK {
+		t.Fatalf("%+v", a)
+	}
+	for range 4 { // it is alive: something comes
+		r.ends[0].mu.Lock()
+		r.ends[0].more++
+		r.ends[0].mu.Unlock()
+		time.Sleep(lookEvery + 100*time.Millisecond)
+		r.pass(2 * time.Second)
+	}
+	if r.c.Open() != 1 {
+		t.Fatal("somebody without the password ended a live session")
+	}
+	r.pass(4 * time.Second)
+	time.Sleep(lookEvery + 100*time.Millisecond)
+	if r.c.Open() != 1 {
+		t.Fatal("it ended at its first silence, long after somebody had asked for its end in vain")
+	}
+	_, _ = r.ask(t, "close", Close{Session: "s1"})
+	r.until(t, "it ends once its other end is silent", ended("s1", EndClosed))
+	open("s2")
+	for _, bad := range []Signed{sign(nil, Close{Session: "s2", Device: "line-1/plc-7"}), sign(SignedExtendText, Close{Session: "s2", Device: "line-1/plc-7"}), sign(SignedCloseText, Close{Session: "s2", Device: "line-1/plc-8"})} {
+		if a, _ := r.ask(t, "close", bad); a.OK || r.c.Open() != 1 {
+			t.Fatalf("%+v", a)
+		}
+		r.pass(time.Second)
+	}
+	if a, _ := r.ask(t, "close", sign(SignedCloseText, Close{Session: "s2", Device: "line-1/plc-7"})); !a.OK || r.c.Open() != 0 {
+		t.Fatalf("a signed close: %+v", a)
+	}
+	open("s3")
+	if !r.c.Close("s3") || r.c.Open() != 0 {
+		t.Fatal("the device itself cannot end it")
+	}
+}
+
 func TestADeviceWithAPasswordTakesOnlySignedOpens(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	point, _ := key.PublicKey.Bytes()
@@ -258,13 +414,16 @@ func TestADeviceWithAPasswordTakesOnlySignedOpens(t *testing.T) {
 		}
 		return c.Nonce
 	}
+	var x []byte
 	signText := func(nonce, offer string, text []byte) Signed {
 		h := sha256.Sum256(text)
-		x, y, _ := ecdsa.Sign(rand.Reader, key, h[:])
+		a, b, _ := ecdsa.Sign(rand.Reader, key, h[:])
 		sig := make([]byte, 64)
-		x.FillBytes(sig[:32])
-		y.FillBytes(sig[32:])
-		return Signed{Offer: offer, Nonce: nonce, Proof: base64.StdEncoding.EncodeToString(sig)}
+		a.FillBytes(sig[:32])
+		b.FillBytes(sig[32:])
+		var proof string
+		proof, x = hide(t, nonce, sig)
+		return Signed{Offer: offer, Nonce: nonce, Proof: proof}
 	}
 	sign := func(nonce, offer string) Signed { return signText(nonce, offer, SignedText(nonce, offer)) }
 	if a, _ := r.ask(t, "open", anOpen("s0")); a.Code != CodePassword {
@@ -279,7 +438,7 @@ func TestADeviceWithAPasswordTakesOnlySignedOpens(t *testing.T) {
 	good = sign(challenge(), string(b))
 	a, res := r.ask(t, "open", good)
 	var s Sealed
-	if !a.OK || json.Unmarshal(res, &s) != nil || s.Seal != SealOf(peer, good.Nonce, s.Answer) {
+	if !a.OK || json.Unmarshal(res, &s) != nil || s.Seal != SealOf(peer, x, good.Nonce, s.Answer) {
 		t.Fatalf("a signed open: %+v %+v", a, s)
 	}
 	if a, _ := r.ask(t, "open", good); a.Code != CodePassword {
