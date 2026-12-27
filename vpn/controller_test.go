@@ -146,6 +146,42 @@ func TestASessionNobodyComesToEnds(t *testing.T) {
 	r.until(t, "the other end was away", ended("s1", EndIdle))
 }
 
+// Somebody who takes a WireGuard file from a gateway's page needs minutes to put it into his program, so a session waits
+// for him, but it does not keep out who comes meanwhile.
+func TestASessionNobodyCameToGivesItsPlaceToTheNext(t *testing.T) {
+	r := newRig(nil)
+	stays := anOpen("stays")
+	stays.Stays = true
+	for _, o := range []Open{stays, anOpen("met"), anOpen("first"), anOpen("second")} {
+		if a, _ := r.ask(t, "open", o); !a.OK {
+			t.Fatal(a.Error)
+		}
+		r.pass(time.Second)
+	}
+	r.ends[1].set(true)
+	r.until(t, "one is connected", func(s State) bool {
+		return slices.ContainsFunc(s.Sessions, func(x SessionState) bool { return x.Session == "met" && x.State == StateConnected })
+	})
+	r.ends[1].set(false) // its network is gone for now
+	r.pass(70 * time.Second)
+	if a, _ := r.ask(t, "open", anOpen("early")); a.Code != CodeBusy {
+		t.Fatalf("a gateway that starts again keeps a session waiting for a minute, and it lost its place: %+v", a)
+	}
+	r.pass(20 * time.Second)
+	for _, x := range []struct{ next, gone string }{{"third", "first"}, {"fourth", "second"}} {
+		if a, _ := r.ask(t, "open", anOpen(x.next)); !a.OK {
+			t.Fatalf("%s: %+v", x.next, a)
+		}
+		r.until(t, x.gone+" gave its place", ended(x.gone, EndIdle))
+	}
+	if a, _ := r.ask(t, "open", anOpen("fifth")); a.Code != CodeBusy {
+		t.Fatalf("one who was connected, one who stays and two who have only just come lost a place: %+v", a)
+	}
+	if r.ends[0].closed || r.ends[1].closed || !r.ends[2].closed || !r.ends[3].closed {
+		t.Fatal("another tunnel was closed than those nobody came to")
+	}
+}
+
 func TestASessionThatStaysWaitsForItsPersonUntilItsTimeIsOver(t *testing.T) {
 	r := newRig(nil)
 	o := anOpen("s1")

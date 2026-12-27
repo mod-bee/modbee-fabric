@@ -21,6 +21,9 @@ const (
 	lookEvery = time.Second
 	// idleEnd is how long a session waits for the other end, at its start and after it went away.
 	idleEnd = 10 * time.Minute
+	// unmetKept is how long a session nobody has come to yet keeps its place from the next person: longer than a gateway
+	// takes to start again and WireGuard to try once more.
+	unmetKept = 90 * time.Second
 	// MaxSeconds is the longest one session lasts without being extended.
 	MaxSeconds      = 24 * 60 * 60
 	defaultSessions = 4
@@ -93,7 +96,9 @@ type session struct {
 	site    siteEnd
 	state   string
 	until   time.Time
+	opened  time.Time
 	heard   time.Time
+	met     bool // the other end was there once
 	// received so far, and when it last became more. left: when somebody who did not sign asked for its end; zero: nobody,
 	// or the other end was heard after that.
 	received uint64
@@ -375,6 +380,7 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 	if err != nil {
 		return nil, refuse(CodeInvalid, "%v", err)
 	}
+	c.makeRoom()
 	c.mu.Lock()
 	if _, there := c.sessions[o.Session]; there {
 		c.mu.Unlock()
@@ -385,7 +391,7 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 		return nil, refuse(CodeBusy, "%d people are connected already, as many as this device takes.", c.max)
 	}
 	now := c.now()
-	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), heard: now, came: now, stays: o.Stays, stop: make(chan struct{})}
+	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), opened: now, heard: now, came: now, stays: o.Stays, stop: make(chan struct{})}
 	c.sessions[o.Session] = s
 	c.mu.Unlock()
 
@@ -418,6 +424,27 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 	go c.watch(s)
 	c.told()
 	return &Opened{Session: o.Session, Key: key.Public().String(), Networks: nets, Ports: ports, Seconds: o.Seconds}, nil
+}
+
+// makeRoom ends the oldest session nobody ever came to when all places are taken: what became of its server's side or its
+// person is not known here, and the next one is there.
+func (c *Controller) makeRoom() {
+	c.mu.Lock()
+	var old *session
+	if len(c.sessions) >= c.max {
+		for _, s := range c.sessions {
+			if s.stays || s.met || s.site == nil || c.now().Sub(s.opened) < unmetKept || s.site.Link().Up {
+				continue
+			}
+			if old == nil || s.opened.Before(old.opened) {
+				old = s
+			}
+		}
+	}
+	c.mu.Unlock()
+	if old != nil {
+		c.end(old.id, EndIdle)
+	}
 }
 
 func someone(who string) string {
@@ -488,7 +515,7 @@ func (c *Controller) watch(s *session) {
 		c.mu.Lock()
 		was, until := s.state, s.until
 		if link.Up {
-			s.state, s.heard = StateConnected, now
+			s.state, s.heard, s.met = StateConnected, now, true
 		} else {
 			s.state = StateConnecting
 		}
