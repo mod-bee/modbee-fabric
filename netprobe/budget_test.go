@@ -80,3 +80,34 @@ func TestBudgetNeverTouches(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A device asked twice waits between the two; the others of its network do not.
+func TestADevicesPauseHoldsUpNobodyElse(t *testing.T) {
+	b := NewBudget()
+	b.SetRate(netip.MustParsePrefix("10.0.0.0/24"), MostRate)
+	var again sync.WaitGroup
+	for i := range 5 {
+		done, err := b.Take(context.Background(), netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done()
+		again.Go(func() {
+			if done, err := b.Take(context.Background(), netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)})); err == nil {
+				done()
+			}
+		})
+	}
+	from := time.Now()
+	for i := range 5 {
+		done, err := b.Take(context.Background(), netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 101)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done()
+	}
+	if took := time.Since(from); took > samePause {
+		t.Fatalf("five others waited %v for devices that were asked again", took)
+	}
+	again.Wait()
+}

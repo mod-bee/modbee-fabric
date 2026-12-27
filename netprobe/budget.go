@@ -88,7 +88,12 @@ func (b *Budget) Take(ctx context.Context, to netip.Addr) (done func(), err erro
 		leave()
 		return nil, ctx.Err()
 	}
-	if err := sleep(ctx, b.slot(to, d.free)); err != nil {
+	// The device's own pause first, and only then a turn of the network's: the others do not wait for it.
+	err = sleep(ctx, time.Until(d.free))
+	if err == nil {
+		err = sleep(ctx, b.slot(to))
+	}
+	if err != nil {
 		<-d.turn
 		leave()
 		return nil, err
@@ -109,8 +114,8 @@ func (b *Budget) Take(ctx context.Context, to netip.Addr) (done func(), err erro
 	}), nil
 }
 
-// slot reserves the network's next moment, not before `free`, and says how long that is away.
-func (b *Budget) slot(to netip.Addr, free time.Time) time.Duration {
+// slot reserves the network's next moment, and says how long that is away.
+func (b *Budget) slot(to netip.Addr) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	network, rate := netip.PrefixFrom(to, 24).Masked(), UsualRate
@@ -123,9 +128,6 @@ func (b *Budget) slot(to netip.Addr, free time.Time) time.Duration {
 	at := b.next[network]
 	if at.Before(now) {
 		at = now
-	}
-	if at.Before(free) {
-		at = free
 	}
 	b.next[network] = at.Add(time.Second / time.Duration(rate))
 	for p, t := range b.next {
