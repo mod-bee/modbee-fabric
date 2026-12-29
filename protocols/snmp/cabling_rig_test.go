@@ -38,7 +38,7 @@ func TestRigCabling(t *testing.T) {
 		t.Logf("%s in %v: %s", h, time.Since(at).Round(time.Millisecond), vals[0].GetS())
 		_ = c.Close()
 	}
-	js, _ := json.Marshal(map[string]any{"hosts": append(hosts, "10.77.0.10", "10.77.0.99"), "version": "v2c", "community": "public"})
+	js, _ := json.Marshal(map[string]any{"range": strings.Join(append(hosts, "10.77.0.10", "10.77.0.99"), ","), "version": "v2c", "community": "public"})
 	at := time.Now()
 	err := (Protocol{}).Discover(t.Context(), &pb.DiscoverRequest{ConfigJson: string(js)}, func(d *pb.DiscoveredDevice) error {
 		t.Logf("found after %v: %s %s %v", time.Since(at).Round(time.Millisecond), d.GetName(), d.GetConfigJson(), d.GetDescriptionValues())

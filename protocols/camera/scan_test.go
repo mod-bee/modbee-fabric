@@ -22,6 +22,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/mod-bee/modbee-fabric/netprobe"
 	"github.com/mod-bee/modbee-fabric/protocols/camera/standin"
 	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
@@ -538,7 +539,7 @@ func TestTheSettingsOfASearch(t *testing.T) {
 		"192.168.1.250 - 192.168.2.5,10.0.0.1": "13 10.0.0.1 192.168.2.5",
 		"10.0.0.0/20,10.0.0.0/24, 10.0.0.255":  "4094 10.0.0.1 10.0.15.254",
 	} {
-		spans, err := parseRange(text)
+		spans, err := netprobe.ParseRanges(text)
 		if err != nil {
 			t.Error(err)
 			continue

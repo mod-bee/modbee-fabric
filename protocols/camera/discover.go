@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/net/ipv4"
 
+	"github.com/mod-bee/modbee-fabric/netprobe"
 	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
@@ -274,7 +275,7 @@ func cut(done, all int) error {
 // hosts are the addresses a range search asks.
 func (p *Protocol) hosts(s searching) ([]*host, error) {
 	var list []netip.Addr
-	spans, err := parseRange(s.Range)
+	spans, err := netprobe.ParseRanges(s.Range)
 	switch {
 	case err != nil:
 		return nil, err

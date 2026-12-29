@@ -17,10 +17,11 @@ import (
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
-// DiscoverConfig names the devices asked (Hosts) and the credentials they are asked with, a connection's own.
+// DiscoverConfig names the devices asked and the credentials they are asked with, a connection's own.
 type DiscoverConfig struct {
 	Config
-	Hosts []string `json:"hosts"`
+	// Range are networks, ranges and addresses with commas between.
+	Range string `json:"range"`
 	// Rate is how many are asked in a second.
 	Rate int `json:"rate"`
 	// Never are the addresses and networks nothing is sent to.
@@ -36,21 +37,19 @@ func (Protocol) Discover(ctx context.Context, req *pb.DiscoverRequest, send func
 	if err := json.Unmarshal([]byte(req.GetConfigJson()), &c); err != nil {
 		return fmt.Errorf("the settings of the search: %w", err)
 	}
-	if len(c.Hosts) == 0 {
-		return errors.New("name the devices to ask")
+	spans, err := netprobe.ParseRanges(c.Range)
+	if err != nil {
+		return err
 	}
-	if len(c.Hosts) > hostsMost {
-		return fmt.Errorf("at most %d devices are asked at once", hostsMost)
+	addrs, all := netprobe.Addresses(spans, hostsMost)
+	if all == 0 {
+		return errors.New("say where to look: a network such as 192.168.1.0/24")
 	}
-	addrs := make([]netip.Addr, len(c.Hosts))
-	for i, h := range c.Hosts {
-		a, err := netip.ParseAddr(h)
-		if err != nil {
-			return fmt.Errorf("%q is not an address", h)
-		}
-		addrs[i] = a
+	if all > hostsMost {
+		return &drv.Problem{Key: "search-range", Values: map[string]string{"count": strconv.FormatUint(all, 10), "most": strconv.Itoa(hostsMost)},
+			Err: fmt.Errorf("the range has %d addresses, and one search asks at most %d: search a part of it", all, hostsMost)}
 	}
-	c.Host = c.Hosts[0]
+	c.Host = addrs[0].String()
 	if _, err := c.client(); err != nil {
 		return err
 	}

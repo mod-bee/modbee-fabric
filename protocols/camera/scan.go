@@ -6,7 +6,6 @@ package camera
 import (
 	"context"
 	"crypto/tls"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +20,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/mod-bee/modbee-fabric/netprobe"
 )
 
 // usualPorts are where cameras answer, the likeliest of each kind first: the first two are asked of every address
@@ -129,93 +130,12 @@ func (s searching) doorways(usual []doorway) []doorway {
 	return out
 }
 
-func numberOf(a netip.Addr) uint32 { b := a.As4(); return binary.BigEndian.Uint32(b[:]) }
-
-func ipOf(n uint32) netip.Addr {
-	var b [4]byte
-	binary.BigEndian.PutUint32(b[:], n)
-	return netip.AddrFrom4(b)
-}
-
-// span is a range of addresses, both ends in it.
-type span struct{ from, to uint32 }
-
-// spanOf is a network without its own and its broadcast address.
-func spanOf(p netip.Prefix) span {
-	from := numberOf(p.Masked().Addr())
-	to := from | uint32(1<<(32-p.Bits())-1)
-	if p.Bits() <= 30 {
-		from, to = from+1, to-1
-	}
-	return span{from, to}
-}
-
-// parseRange reads networks (192.168.1.0/24), ranges (192.168.1.10-192.168.1.50 or 192.168.1.10-50) and addresses with
-// commas between.
-func parseRange(text string) ([]span, error) {
-	var out []span
-	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ';' || r == '\n' }) {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		wrong := fmt.Errorf("%q is not a range of IPv4 addresses: write a network (192.168.1.0/24), a first and a last address (192.168.1.10-192.168.1.50) or one address (192.168.1.64), several with commas between", tidy(part))
-		if strings.Contains(part, "/") {
-			p, err := netip.ParsePrefix(part)
-			if err != nil || !p.Addr().Is4() {
-				return nil, wrong
-			}
-			out = append(out, spanOf(p))
-			continue
-		}
-		first, last, two := strings.Cut(strings.ReplaceAll(part, "–", "-"), "-")
-		a, err := netip.ParseAddr(strings.TrimSpace(first))
-		if err != nil || !a.Is4() {
-			return nil, wrong
-		}
-		b := a
-		if last = strings.TrimSpace(last); two {
-			if !strings.Contains(last, ".") {
-				last = a.String()[:strings.LastIndex(a.String(), ".")+1] + last
-			}
-			if b, err = netip.ParseAddr(last); err != nil || !b.Is4() {
-				return nil, wrong
-			}
-			if b.Less(a) {
-				return nil, fmt.Errorf("the range %q ends before it begins", tidy(part))
-			}
-		}
-		out = append(out, span{numberOf(a), numberOf(b)})
-	}
-	return out, nil
-}
-
 // addresses are those of the ranges, each once, in order; too many are an error.
-func addresses(spans []span) ([]netip.Addr, error) {
-	slices.SortFunc(spans, func(a, b span) int { return int(int64(a.from) - int64(b.from)) })
-	var joined []span
-	total := uint64(0)
-	for _, s := range spans {
-		if n := len(joined); n > 0 && uint64(s.from) <= uint64(joined[n-1].to) {
-			joined[n-1].to = max(joined[n-1].to, s.to)
-			continue
-		}
-		joined = append(joined, s)
-	}
-	for _, s := range joined {
-		total += uint64(s.to) - uint64(s.from) + 1
-	}
+func addresses(spans []netprobe.Span) ([]netip.Addr, error) {
+	out, total := netprobe.Addresses(spans, maxAddresses)
 	if total > maxAddresses {
 		all, most := strconv.FormatUint(total, 10), strconv.Itoa(maxAddresses)
 		return nil, problem(problemRange, "", "the range has "+all+" addresses, and one search asks at most "+most+": search a part of it (192.168.1.0/24 has 254)", "count", all, "most", most)
-	}
-	out := make([]netip.Addr, 0, total)
-	for _, s := range joined {
-		for n := uint64(s.from); n <= uint64(s.to); n++ {
-			if a := ipOf(uint32(n)); !a.IsUnspecified() && !a.IsMulticast() && n != 1<<32-1 {
-				out = append(out, a)
-			}
-		}
 	}
 	return out, nil
 }
@@ -250,13 +170,13 @@ func ownNetworks() ([]netip.Prefix, error) {
 
 // around are the addresses to ask on the gateway's own networks, less the gateway's.
 func around(own []netip.Prefix) ([]netip.Addr, error) {
-	var spans []span
+	var spans []netprobe.Span
 	for _, p := range own {
 		bits := p.Bits()
 		if bits < wideNetwork {
 			bits = 24
 		}
-		spans = append(spans, spanOf(netip.PrefixFrom(p.Addr(), bits)))
+		spans = append(spans, netprobe.SpanOf(netip.PrefixFrom(p.Addr(), bits)))
 	}
 	if len(spans) == 0 {
 		return nil, errors.New("the gateway is on no network of its own to search: set the range (192.168.1.0/24)")
