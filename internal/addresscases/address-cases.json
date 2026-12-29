@@ -9,7 +9,7 @@
     "refuse": ["holding-register:0", "holding-register:99999", "40000", "465537", "256.holding-register:1", "05.holding-register:1", "1.2.40001", "fifo-queue:0", "file-record:0:0", "file-record:65536:0", "file-record:1:10000", "file-record:1:01", "device-id:256", "device-id:vendor", "device-id:01", "exception-status:1", "server-id:251", "server-id:01", "server-id:", "diagnostic:nothing", "diagnostic", "comm-event:everything", "5.", "holding-register:1.5", "sunspec:0:W", "sunspec:65535", "sunspec:103:", "sunspec:103:W[0]", "sunspec:103/0:W", "sunspec:103/1000:W", "sunspec:103:W.", "sunspec:103:.W", "sunspec:160:module[65536].DCW", "sunspec", "sunspec:", "sunspec:103:1W", "256.sunspec:103:W", "sunspec:0103:W", "sunspec:103:W[01]", "sunspec:103:W W"]
   },
   "s7": {
-    "accept": ["%DB1.DBW20", "%DB1.DBX0.3", "%db1.dbw20", "%DB10.DBD4", "%DB1.DBB0", "%DB00001.DBW0", "%MW10", "%MX0.1", "%M0.1", "%M10", "%I0.0", "%E0.0", "%Q1.2", "%A1.2", "%IB0", "%QW2", "%MD100", "%Z1", "%C3", "%T5", "%PIW256", "%PQW256", "%PEW2", "%PAD4", "%VW10", "%V10.3", "%VB0", "CPU:STATE", "cpu:protection", "CPU:IDENTITY", "CPU:DIAGNOSTICS", "CPU:BLOCKS", "BLOCK:DB1", "BLOCK:OB1:BODY", "BLOCK:SDB0"],
+    "accept": ["%DB1.DBW20", "%DB1.DBX0.3", "%db1.dbw20", "%DB10.DBD4", "%DB1.DBB0", "%DB00001.DBW0", "%MW10", "%MX0.1", "%M0.1", "%M10", "%I0.0", "%E0.0", "%Q1.2", "%A1.2", "%IB0", "%QW2", "%MD100", "%Z1", "%C3", "%T5", "%PIW256", "%PQW256", "%PEW2", "%PAD4", "%VW10", "%V10.3", "%VB0", "CPU:STATE", "cpu:protection", "CPU:IDENTITY", "CPU:DIAGNOSTICS", "CPU:BLOCKS", "CPU:PROGRAM", "BLOCK:DB1", "BLOCK:OB1:BODY", "BLOCK:SDB0"],
     "refuse": ["%DB1.DBW20.3", "%DB1.DBX0", "%DB0.DBW0", "%MW10.3", "DB1.DBW0", "%DB1.DBX0.8", "%DB1", "%PIW0.1", "%PX0", "%T70000", "%VW1.2", "CPU:CLOCK", "BLOCK:DB0", "BLOCK:XX1"]
   },
   "opc-ua": {
@@ -21,8 +21,8 @@
     "refuse": ["100/1/3", "a/b/c/d", "100/70000/3/x", "100/1/3/#x", "/1/3/x", "action:2234/100", "action:2234/100/70000", "action:/1/1", "action:2234/100/1/x"]
   },
   "ethernet-ip": {
-    "accept": ["Motor_Speed", "Line1.Pump.Speed", "Recipe.Step", "Counts[3]", "Counts[255]", "Counts[256]", "Counts[70000]", "_hidden", "Program:MainProgram.Level", "program:Line2.Recipe.Steps[3]", "Line.Pumps[2].Speed", "Grid[2,3]", "Cube[1,2,3]", "Flags.3", "Counts[7].31", "Local:1:I.Data", "Local:2:O.Data[0].5", "Rack1:I", "@1/1/7", "@0x0F/0x10/1", "@4/100", "I:0", "O:4.2", "O:65535", "i:run", "O:RUN", "@Param3", "@param12", "@reset", "@RESET"],
-    "refuse": ["Program:.X", "Program:Main", "Counts[1000000000]", "1abc", "Counts[3][2]", "Motor Speed", "Flags.64", "Flags.3.Bad", "Program:Main.Local:1:I", "Program:1:I", "@1", "@1/1/1/1", "I:65536", "O:1.64", "Line .Speed", "@Param0", "@Param", "@resets", "@Param123456"]
+    "accept": ["Motor_Speed", "Line1.Pump.Speed", "Recipe.Step", "Counts[3]", "Counts[255]", "Counts[256]", "Counts[70000]", "_hidden", "Program:MainProgram.Level", "program:Line2.Recipe.Steps[3]", "Line.Pumps[2].Speed", "Grid[2,3]", "Cube[1,2,3]", "Flags.3", "Counts[7].31", "Local:1:I.Data", "Local:2:O.Data[0].5", "Rack1:I", "@1/1/7", "@0x0F/0x10/1", "@4/100", "I:0", "O:4.2", "O:65535", "i:run", "O:RUN", "@Param3", "@param12", "@reset", "@RESET", "@program", "@Program"],
+    "refuse": ["Program:.X", "Program:Main", "Counts[1000000000]", "1abc", "Counts[3][2]", "Motor Speed", "Flags.64", "Flags.3.Bad", "Program:Main.Local:1:I", "Program:1:I", "@1", "@1/1/1/1", "I:65536", "O:1.64", "Line .Speed", "@Param0", "@Param", "@resets", "@programs", "@Param123456"]
   },
   "bacnet": {
     "accept": ["analog-value,1/present-value", "analog-output,3", "ANALOG_VALUE,1/PRESENT_VALUE", "2,5/85", "analog-value,1/priority-array[8]", "binary-input,4", "trend-log,1/log-buffer", "schedule,1/weekly-schedule", "device,1001/@reinitialize", "life-safety-point,2/@operation", "DEVICE,1001/@COMMUNICATION_CONTROL"],

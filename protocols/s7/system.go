@@ -24,6 +24,7 @@ import (
 //	CPU:IDENTITY     order number, serial number, module and plant names, firmware ({…}, or JSON text)
 //	CPU:DIAGNOSTICS  the diagnostic buffer, newest first ({total, entries: […]})
 //	CPU:BLOCKS       how many blocks of each type it holds ({"OB": 3, "DB": 12, …})
+//	CPU:PROGRAM      a short text that stays as it is while the CPU's program does (8F3A-21C0)
 //	BLOCK:DB1        one block's directory entry: language, sizes, name, author, version, checksum
 //	BLOCK:DB1:BODY   the block itself, uploaded (bytes)
 
@@ -36,6 +37,8 @@ func validateSystem(it *pb.Item, a Address) error {
 	switch {
 	case strings.HasSuffix(a.System, ":BODY"):
 		ok = w == pb.WireType_BYTES
+	case a.System == "CPU:PROGRAM":
+		ok = w == pb.WireType_STRING
 	case a.System == "CPU:STATE" || a.System == "CPU:PROTECTION":
 		ok = ok || numeric(w)
 	}
@@ -128,6 +131,8 @@ func (c *conn) readSystem(ctx context.Context, a Address, it *pb.Item) (any, err
 			out[t.String()] = n
 		}
 		return as(w, out)
+	case "CPU:PROGRAM":
+		return programOf(ctx, c.cl)
 	}
 	bt, n := blockOf(a.System)
 	if strings.HasSuffix(a.System, ":BODY") {
@@ -202,6 +207,7 @@ func (c *conn) children(ctx context.Context, from string) ([]*pb.BrowseNode, err
 			{"IDENTITY", pb.WireType_JSON, "Order number, serial number, module and plant names, firmware"},
 			{"DIAGNOSTICS", pb.WireType_JSON, "The diagnostic buffer, newest first"},
 			{"BLOCKS", pb.WireType_JSON, "How many blocks of each type the CPU holds"},
+			{"PROGRAM", pb.WireType_STRING, "Which program it runs: another text once the program was changed"},
 		} {
 			out = append(out, &pb.BrowseNode{Address: "CPU:" + p.name, Name: p.name, Parent: "CPU", Readable: true, WireType: p.w, Count: 1, Description: p.desc})
 		}
@@ -231,6 +237,16 @@ func (c *conn) children(ctx context.Context, from string) ([]*pb.BrowseNode, err
 	return nil, nil // a point has nothing under it
 }
 
+// byNumber puts blocks in the order of their types and numbers.
+func byNumber(list []model.BlockInfo) {
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].Type != list[j].Type {
+			return list[i].Type < list[j].Type
+		}
+		return list[i].Number < list[j].Number
+	})
+}
+
 // blocks lists the CPU's blocks (only its data blocks when dbOnly), each with its directory entry when the CPU gives it.
 func (c *conn) blocks(ctx context.Context, dbOnly bool) ([]model.BlockInfo, error) {
 	var list []model.BlockInfo
@@ -243,12 +259,7 @@ func (c *conn) blocks(ctx context.Context, dbOnly bool) ([]model.BlockInfo, erro
 	if err != nil && len(list) == 0 {
 		return nil, err
 	}
-	sort.SliceStable(list, func(i, j int) bool {
-		if list[i].Type != list[j].Type {
-			return list[i].Type < list[j].Type
-		}
-		return list[i].Number < list[j].Number
-	})
+	byNumber(list)
 	for i, b := range list {
 		if info, err := c.cl.GetBlockInfo(ctx, b.Type, b.Number); err == nil && info != nil {
 			list[i] = *info

@@ -16,7 +16,8 @@ import (
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
-// What a point addresses: a Logix tag by name, a CIP attribute of any object, or bytes of the I/O connection's images.
+// What a point addresses: a Logix tag by name, a CIP attribute of any object, bytes of the I/O connection's images,
+// a parameter of its EDS, its reset, or which project the controller runs.
 type kind int
 
 const (
@@ -25,6 +26,7 @@ const (
 	kindIO
 	kindParam
 	kindReset
+	kindProgram
 )
 
 // The CIP type each wire type reads a tag as (a JSON point is a structure: no atomic type).
@@ -55,6 +57,7 @@ var (
 	attrAddr  = regexp.MustCompile(`^@(\d{1,5}|0[xX][0-9a-fA-F]{1,4})/(\d{1,10}|0[xX][0-9a-fA-F]{1,8})(?:/(\d{1,5}|0[xX][0-9a-fA-F]{1,4}))?$`)
 	paramAddr = regexp.MustCompile(`^@[Pp][Aa][Rr][Aa][Mm]([1-9]\d{0,4})$`)
 	resetAddr = regexp.MustCompile(`^@[Rr][Ee][Ss][Ee][Tt]$`)
+	projAddr  = regexp.MustCompile(`^@[Pp][Rr][Oo][Gg][Rr][Aa][Mm]$`)
 	ioAddr    = regexp.MustCompile(`^([IiOo]):(?:([Rr][Uu][Nn])|(\d+)(?:\.(\d+))?)$`)
 )
 
@@ -104,6 +107,11 @@ func parse(it *pb.Item) (point, error) {
 			return point{}, fmt.Errorf("%q is the device's reset: write 0 (restart) or 1 (back to factory defaults) as a number, or restart or factory-defaults as text", a)
 		}
 		p = point{kind: kindReset, wire: w, count: 1, bit: -1, attribute: -1}
+	case projAddr.MatchString(a):
+		if w != pb.WireType_STRING || drv.Count(it) > 1 {
+			return point{}, fmt.Errorf("%q is one text", a)
+		}
+		p = point{kind: kindProgram, wire: w, count: 1, bit: -1, attribute: -1}
 	case strings.HasPrefix(a, "@"):
 		p, err = parseAttr(a, w, drv.Count(it))
 	case ioAddr.MatchString(a):

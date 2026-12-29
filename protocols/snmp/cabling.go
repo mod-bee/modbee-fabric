@@ -41,6 +41,7 @@ const (
 
 	dot1dBaseBridgeAddress   = "1.3.6.1.2.1.17.1.1.0"
 	dot1dBaseNumPorts        = "1.3.6.1.2.1.17.1.2.0"
+	ifNumber                 = "1.3.6.1.2.1.2.1.0"
 	dot1dBasePortIfIndex     = "1.3.6.1.2.1.17.1.4.1.2"
 	dot1dStpPortState        = "1.3.6.1.2.1.17.2.15.1.3"
 	dot1dStpPortDesignBridge = "1.3.6.1.2.1.17.2.15.1.8"
@@ -315,6 +316,13 @@ func look(ctx context.Context, a asker) (*Switch, error) {
 	s.heard(t, ports, ofBridge, own)
 	if t.err != nil {
 		return nil, t.err
+	}
+
+	// The switch itself, as one of its interfaces: no part of its own bridge, with the bridge's address and nobody on it.
+	for n, p := range ports {
+		if b, ok := octets(macs[n]); ok && len(bridged) > 0 && !bridged[n] && p.Within == 0 && len(p.Near) == 0 && hardware(b) == s.ID {
+			delete(ports, n)
+		}
 	}
 
 	// What is heard on a port, or names itself there, has a cable to it.

@@ -108,9 +108,13 @@ func (c DiscoverConfig) ask(ctx context.Context, a netip.Addr) *pb.DiscoveredDev
 		return nil
 	}
 	l.g.Retries = 1
-	more, _ := l.get(ctx, dot1dBaseNumPorts, dot1dBaseBridgeAddress, lldpLastChange)
+	more, _ := l.get(ctx, dot1dBaseNumPorts, dot1dBaseBridgeAddress, lldpLastChange, ifNumber)
 	ports := whole(more[dot1dBaseNumPorts])
 	_, tells := more[lldpLastChange]
+	if ports == 0 && tells {
+		// A switch that does not count them: its interfaces, a few more than its ports.
+		ports = whole(more[ifNumber])
+	}
 	v := []any{"about", said(got[sysDescr]), "ports", strconv.Itoa(ports), "object", said(got[sysObjectID])}
 	if tells {
 		v = append(v, "neighbours", "yes")

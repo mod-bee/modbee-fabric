@@ -32,7 +32,7 @@ var (
 	logoForm   = regexp.MustCompile(`^%V([XBWD]?)(\d{1,7})(?:\.([0-7]))?$`)
 	periphForm = regexp.MustCompile(`^%P([IEQA])([BWD])(\d{1,7})$`)
 	elemForm   = regexp.MustCompile(`^%([TCZ])(\d{1,5})$`)
-	cpuForm    = regexp.MustCompile(`^CPU:(STATE|PROTECTION|IDENTITY|DIAGNOSTICS|BLOCKS)$`)
+	cpuForm    = regexp.MustCompile(`^CPU:(STATE|PROTECTION|IDENTITY|DIAGNOSTICS|BLOCKS|PROGRAM)$`)
 	blockForm  = regexp.MustCompile(`^BLOCK:(OB|DB|SDB|FC|SFC|FB|SFB)(\d{1,5})(:BODY)?$`)
 )
 
@@ -44,7 +44,7 @@ var blockTypes = map[string]model.BlockType{
 
 // ParseAddress reads %DB1.DBW20, %DB1.DBX0.3, %MW10, %M0.1, %I0.0, %Q1.2 (E/A are the German I/Q), the peripheral
 // %PIW256 / %PQW256 (PE/PA), timers %T5 and counters %C3 (Z), a LOGO!'s VM %VW10 / %V10.3, and the CPU's own points
-// CPU:STATE, CPU:PROTECTION, CPU:IDENTITY, CPU:DIAGNOSTICS, CPU:BLOCKS, BLOCK:DB1 and BLOCK:DB1:BODY.
+// CPU:STATE, CPU:PROTECTION, CPU:IDENTITY, CPU:DIAGNOSTICS, CPU:BLOCKS, CPU:PROGRAM, BLOCK:DB1 and BLOCK:DB1:BODY.
 func ParseAddress(s string) (Address, error) {
 	s = strings.ToUpper(strings.TrimSpace(s))
 	if cpuForm.MatchString(s) {

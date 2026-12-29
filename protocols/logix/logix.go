@@ -359,7 +359,7 @@ func (c *conn) Plan(items []*pb.Item) drv.ReadPlan {
 			r.tags = append(r.tags, i)
 		case p.kind == kindAttr:
 			r.attrs = append(r.attrs, i)
-		case p.kind == kindParam, p.kind == kindReset:
+		case p.kind == kindParam, p.kind == kindReset, p.kind == kindProgram:
 			r.fns = append(r.fns, i)
 		default:
 			r.ios = append(r.ios, i)
@@ -394,8 +394,11 @@ func (r *readPlan) Read(ctx context.Context) ([]*pb.Value, error) {
 	}
 	for _, i := range r.fns {
 		read := c.readParam
-		if ps[i].kind == kindReset {
+		switch ps[i].kind {
+		case kindReset:
 			read = c.readReset
+		case kindProgram:
+			read = c.readProgram
 		}
 		v, err := read(ctx, items[i], ps[i])
 		if err != nil {
@@ -430,6 +433,8 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 			err = c.writeParam(ctx, p, v)
 		case kindReset:
 			err = c.writeReset(ctx, v)
+		case kindProgram:
+			err = refuse("%s is only read", it.GetAddress())
 		default:
 			err = c.writeIO(ctx, p, v)
 		}

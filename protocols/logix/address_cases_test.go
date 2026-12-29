@@ -4,6 +4,7 @@
 package logix
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mod-bee/modbee-fabric/internal/addresscases"
@@ -14,7 +15,11 @@ import (
 // (packages/edge-contract/test/address-cases.json, run through both).
 func TestAddressCasesAgreeWithTheCatalog(t *testing.T) {
 	addresscases.Check(t, "ethernet-ip", func(a string) error {
-		_, err := Protocol{}.Validate(&pb.Item{Address: a, WireType: pb.WireType_INT32, BitIndex: -1})
+		it := &pb.Item{Address: a, WireType: pb.WireType_INT32, BitIndex: -1}
+		if strings.EqualFold(a, "@program") {
+			it.WireType = pb.WireType_STRING // a text, never a number
+		}
+		_, err := Protocol{}.Validate(it)
 		return err
 	})
 }
