@@ -133,6 +133,20 @@ func TestCablingWhereInterfacesAreOthers(t *testing.T) {
 }
 
 // One maker's switches keep a table of addresses for each VLAN, and give each to a community of its own.
+func TestCablingLeavesTheSwitchItselfOut(t *testing.T) {
+	const itself = "\n" + ifType + ".90|2|6\n" + ifName + ".90|4|br0\n" + ifOperStatus + ".90|2|1\n" + ifPhysAddress + ".90|4x|020000000100"
+	for _, lines := range []string{box(2, 1) + itself, strings.Replace(box(2, 1)+itself, dot1dBaseBridgeAddress+"|", bareBridgeAddress+"|", 1)} {
+		s, ports := looked(t, record(t, lines))
+		if _, there := ports["br0"]; there || len(ports) != 2 || s.ID != "02:00:00:00:01:00" {
+			t.Fatalf("%s: %v", s.ID, ports)
+		}
+	}
+	// One that is no part of the bridge but has an address of its own is a port.
+	if _, ports := looked(t, record(t, box(2, 1)+strings.ReplaceAll(itself, "0100", "0177"))); len(ports) != 3 {
+		t.Fatalf("a port beside the bridge: %v", ports)
+	}
+}
+
 func TestCablingVlanByVlan(t *testing.T) {
 	r := record(t, strings.ReplaceAll(box(4, 1, vtpVlanState+".1.1|2|1", vtpVlanState+".1.20|2|1", vtpVlanState+".1.1003|2|1"), "99999", "9"))
 	r.vlans[20] = record(t, dot1dTpFdbPort+".2.0.0.0.9.1|2|7\n"+dot1dBasePortIfIndex+".7|2|3")

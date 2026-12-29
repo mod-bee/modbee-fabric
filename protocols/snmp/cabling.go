@@ -39,8 +39,10 @@ const (
 	ifHighSpeed   = ifXEntry + ".15"
 	ifAlias       = ifXEntry + ".18"
 
-	dot1dBaseBridgeAddress   = "1.3.6.1.2.1.17.1.1.0"
-	dot1dBaseNumPorts        = "1.3.6.1.2.1.17.1.2.0"
+	dot1dBaseBridgeAddress = "1.3.6.1.2.1.17.1.1.0"
+	dot1dBaseNumPorts      = "1.3.6.1.2.1.17.1.2.0"
+	// The same address as switches built on Linux answer it: their agent leaves the instance off.
+	bareBridgeAddress        = "1.3.6.1.2.1.17.1.1"
 	ifNumber                 = "1.3.6.1.2.1.2.1.0"
 	dot1dBasePortIfIndex     = "1.3.6.1.2.1.17.1.4.1.2"
 	dot1dStpPortState        = "1.3.6.1.2.1.17.2.15.1.3"
@@ -221,13 +223,13 @@ const bundled = 161
 
 // look asks a switch for all it says of its cables.
 func look(ctx context.Context, a asker) (*Switch, error) {
-	about, err := a.get(ctx, sysName, sysDescr, sysObjectID, dot1dBaseBridgeAddress, lldpLocChassisID)
+	about, err := a.get(ctx, sysName, sysDescr, sysObjectID, dot1dBaseBridgeAddress, bareBridgeAddress, lldpLocChassisID)
 	if err != nil {
 		return nil, err
 	}
 	s := &Switch{Name: said(about[sysName]), About: said(about[sysDescr]), Object: strings.TrimPrefix(text(about[sysObjectID]), "."), MACs: []string{}, Ports: []Port{}, Says: []string{}}
 	own := map[string]bool{}
-	for _, oid := range []string{dot1dBaseBridgeAddress, lldpLocChassisID} {
+	for _, oid := range []string{dot1dBaseBridgeAddress, bareBridgeAddress, lldpLocChassisID} {
 		if b, ok := octets(about[oid]); ok {
 			if mac := hardware(b); mac != "" {
 				own[mac] = true
