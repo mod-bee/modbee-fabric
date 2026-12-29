@@ -7,7 +7,8 @@
 // read with GET (many in one request) and written with SET; Browse walks the agent's tree one level at a time,
 // naming the well-known MIB-2 objects (there are no MIB files on a gateway). The traps and informs the agent sends are
 // taken as they come (trap.go): a point trap:<trap OID> counts them, trap:<trap OID>/<OID> is a variable binding of the
-// newest, trap:dropped counts those its credentials refused.
+// newest, trap:dropped counts those its credentials refused. Of a switch it also gives each port's link, traffic and
+// errors (ports.go) and what it knows of its cables (cabling.go).
 package snmp
 
 import (
@@ -15,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/netip"
@@ -68,6 +70,8 @@ type Config struct {
 	// the community the gateway reads with (v1, v2c).
 	TrapPort      int    `json:"trapPort"`
 	TrapCommunity string `json:"trapCommunity"`
+	// CablingEveryMin: how often all of a switch's cabling is read while no link changes (10).
+	CablingEveryMin int `json:"cablingEveryMin"`
 }
 
 func (c Config) trapPort() int {
@@ -165,7 +169,7 @@ type Protocol struct{}
 func New() *Protocol { return &Protocol{} }
 
 func (Protocol) Info() *pb.ProtocolInfo {
-	return &pb.ProtocolInfo{Type: "snmp", Label: "SNMP", Operations: []string{"read", "write", "browse", "test"}}
+	return &pb.ProtocolInfo{Type: "snmp", Label: "SNMP", Operations: []string{"read", "write", "browse", "discover", "test"}}
 }
 
 // oid is a point's OID without its leading dot, or why the address is not one.
@@ -187,6 +191,12 @@ func (Protocol) Validate(it *pb.Item) (string, error) {
 		}
 		if err == nil && drv.Count(it) > 1 {
 			err = errors.New("a trap point is one value")
+		}
+		return normalized, err
+	}
+	if normalized, ok, err := portPointValid(it); ok {
+		if err == nil && drv.Count(it) > 1 {
+			err = errors.New("a port's point is one value")
 		}
 		return normalized, err
 	}
@@ -283,6 +293,7 @@ type conn struct {
 	book   *book
 	failed chan error
 	once   sync.Once
+	meter  meter
 }
 
 func (c *conn) Close() error { return c.g.Conn.Close() }
@@ -318,6 +329,46 @@ func (c *conn) Identity(ctx context.Context) (string, error) {
 }
 
 func (c *conn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) {
+	var ports, objects []*pb.Item
+	out := map[uint32]*pb.Value{}
+	for _, it := range items {
+		if a := strings.TrimSpace(it.GetAddress()); a == pointCabling || a == pointTraffic {
+			s, err := c.readText(ctx, a)
+			if err != nil {
+				return nil, err
+			}
+			out[it.GetItemId()] = drv.ToValue(it.GetItemId(), s, time.Now().UnixMilli())
+		} else if _, ok := portAddress(a); ok {
+			ports = append(ports, it)
+		} else {
+			objects = append(objects, it)
+		}
+	}
+	if len(objects) == len(items) {
+		return c.readObjects(ctx, items)
+	}
+	vals, err := c.readPorts(ctx, ports)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(out, vals)
+	if len(objects) > 0 {
+		read, err := c.readObjects(ctx, objects)
+		if err != nil {
+			return nil, err
+		}
+		for i, v := range read {
+			out[objects[i].GetItemId()] = v
+		}
+	}
+	all := make([]*pb.Value, len(items))
+	for i, it := range items {
+		all[i] = out[it.GetItemId()]
+	}
+	return all, nil
+}
+
+func (c *conn) readObjects(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) {
 	defer c.lock(ctx)()
 	out := make([]*pb.Value, len(items))
 	now := time.Now().UnixMilli()
@@ -442,6 +493,10 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 			st.Error = "a trap point is set by the agent's notifications, not written"
 			continue
 		}
+		if _, ok, _ := portPointValid(it); ok {
+			st.Error = "a port's point is read, not written"
+			continue
+		}
 		o, err := oid(it.GetAddress())
 		if err != nil {
 			st.Error = err.Error()
@@ -515,7 +570,13 @@ func setPDU(o string, w pb.WireType, v any) (gosnmp.SnmpPDU, error) {
 // Browse lists the objects under an OID, one level: each next arc once — a branch to open, or a value to choose.
 func (c *conn) Browse(ctx context.Context, req *pb.BrowseRequest, send func(*pb.BrowseNode) error) error {
 	from := strings.TrimPrefix(strings.TrimSpace(req.GetFrom()), ".")
+	if from == branchPorts || strings.HasPrefix(from, branchPorts+"/") {
+		return c.browsePorts(ctx, from, max(int(req.GetLimit()), 2000), send)
+	}
 	if from == "" {
+		if err := send(drv.Described(&pb.BrowseNode{Address: branchPorts, Name: "Ports", HasChildren: true}, drv.Say("The network ports of a switch or a device: link, traffic and errors"))); err != nil {
+			return err
+		}
 		for _, root := range []string{"1.3.6.1.2.1", "1.3.6.1.4.1"} {
 			if err := send(&pb.BrowseNode{Address: root, Name: nameOf(root), Parent: "", HasChildren: true}); err != nil {
 				return err
