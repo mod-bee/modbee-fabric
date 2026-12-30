@@ -24,6 +24,7 @@ The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com
 | BACnet/IP, BACnet/SC | `bacnet` | `bacnetserver` | go-bacnet |
 | CANopen | `canopen` (master) | `canopenserver` (node) | go-canopen, go-canbus |
 | CAN (raw frames, DBC/KCD/ARXML) | `can` | `canserver` | go-canbus |
+| Beckhoff ADS (TwinCAT 2 and 3) | `ads` | | go-ads |
 | S7 | `s7` | `s7server` | go-s7comm |
 | DNP3 | `dnp3` (master) | `dnp3server` (outstation) | go-dnp3 |
 | IEC 60870-5-101/102/103/104 | `iec101` … `iec104` | `iec101server` … `iec104server` | go-iec60870-5 |

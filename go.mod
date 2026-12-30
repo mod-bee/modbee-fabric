@@ -8,6 +8,7 @@ require (
 	github.com/cloudflare/circl v1.6.5
 	github.com/coder/websocket v1.8.15
 	github.com/gosnmp/gosnmp v1.47.0
+	github.com/otfabric/go-ads v1.0.0
 	github.com/otfabric/go-bacnet v0.25.0
 	github.com/otfabric/go-bacnet/scws v0.6.0
 	github.com/otfabric/go-canbus v0.14.0
