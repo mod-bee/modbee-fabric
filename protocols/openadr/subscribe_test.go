@@ -26,7 +26,7 @@ func TestASubscriptionReportsIntervalsAsTheyStartAndEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now().Add(6 * time.Second).UTC().Truncate(time.Second).Add(time.Second)
+	start := time.Now().Add(4 * time.Second).UTC().Truncate(time.Second).Add(time.Second)
 	event := func(v float64) oadr.Event {
 		return oadr.Event{ProgramID: prog.ID, Name: "peak", IntervalPeriod: &oadr.IntervalPeriod{Start: &start, Duration: dur("PT2S")},
 			Intervals: []oadr.Interval{{ID: 0, Payloads: []oadr.ValuesMap{{Type: "PRICE", Values: []oadr.Value{oadr.Number(v)}}}}}}
@@ -87,10 +87,10 @@ func TestASubscriptionReportsIntervalsAsTheyStartAndEnd(t *testing.T) {
 	// A change notified over the WebSocket, reported as fetched.
 	e2 := event(0.7)
 	e2.ID = ev.ID
+	updated := time.Now() // before it is asked for: the report may be there before the answer
 	if _, err := bl.UpdateEvent(ctx, e2); err != nil {
 		t.Fatal(err)
 	}
-	updated := time.Now()
 	wait("the changed next price", 2, 0.7, updated, updated.Add(3*time.Second))
 	if time.Now().After(start) {
 		t.Fatal("the event started before its start was waited for")
