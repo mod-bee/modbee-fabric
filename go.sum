@@ -1,3 +1,5 @@
+github.com/MatthewReed303/go-ads v1.0.1-0.20261231031916-640d6c455f8b h1:XGV68dys+Z670XfTSPBOwzq5Wj70rfwN9rq/HIB8x0w=
+github.com/MatthewReed303/go-ads v1.0.1-0.20261231031916-640d6c455f8b/go.mod h1:aTGNpf5j7dWtdsHRq7efjv+5Mpfj5tflgjNWApMwkwg=
 github.com/MatthewReed303/go-bacnet v0.10.1-0.20261218055527-f73599dafa51 h1:np2WT+EYaHV8aXhK0wrS2qAHWlFeGibvFbKGsV+BhcM=
 github.com/MatthewReed303/go-bacnet v0.10.1-0.20261218055527-f73599dafa51/go.mod h1:0Kd5QJ0o7uo+hpOGzeYyXL+1LPK3RKQETI3cjGR3Nts=
 github.com/MatthewReed303/go-dnp3 v1.15.1-0.20261218074059-16f9bf22257b h1:vHKUj/IoJBDDnfLprVRqrv15+mKgPins1GKSg/U26CY=
@@ -42,8 +44,6 @@ github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
 github.com/gosnmp/gosnmp v1.47.0 h1:nQ0H9erruu03QP0lviAJ6vB6iiIGE0R5u73MKFr6QPs=
 github.com/gosnmp/gosnmp v1.47.0/go.mod h1:LWPVcDKeRsiioQGeITGTQha4mdlx9lgmRmXz6zGINQ4=
-github.com/otfabric/go-ads v1.0.0 h1:/tiZAT+0eMVZmMORCck4rmhkeDcIuBx4hJT+yYQnMgE=
-github.com/otfabric/go-ads v1.0.0/go.mod h1:aTGNpf5j7dWtdsHRq7efjv+5Mpfj5tflgjNWApMwkwg=
 github.com/otfabric/go-bacnet/scws v0.6.0 h1:YA+tqZStg38RIJ1MQKAseqRTxscLa4SBYos2cXm17ko=
 github.com/otfabric/go-bacnet/scws v0.6.0/go.mod h1:txLsTZvogzhesbh7AHV4AWzc3ExnVDzPcbthaxdWb7g=
 github.com/otfabric/go-canbus v0.14.0 h1:NalBYItHHRJVuU3oekqRGHLSH+pCNQly3SvSW+mOAcw=

@@ -310,6 +310,34 @@ func encode(typ string, v any) ([]byte, error) {
 	return b, nil
 }
 
+// Encode is a value as the octets of an elementary type or a text of a declared length (STRING(80)), as this driver writes
+// it: a TIME in milliseconds, an LTIME in nanoseconds, a date or a time of day as text. It refuses what does not fit.
+func Encode(typ string, v any) ([]byte, error) { return encode(typ, v) }
+
+// Decode is the other way round, as this driver reads it: a bool, an int64, a uint64, a float64 or a text.
+func Decode(typ string, b []byte) (any, error) {
+	v, err := adscodec.DecodeValue(typ, b)
+	if err != nil {
+		return nil, err
+	}
+	switch x := v.(type) {
+	case time.Duration, time.Time:
+		w := pb.WireType_INT64
+		if isTimeOfDay(typ) {
+			w = pb.WireType_STRING
+		}
+		if _, day := v.(time.Time); day {
+			w = pb.WireType_STRING
+		}
+		return asWire(v, typ, w)
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, errors.New("it is no number")
+		}
+	}
+	return v, nil
+}
+
 func parseDate(s string) (time.Time, error) {
 	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999", "2006-01-02 15:04:05", dayText} {
 		if t, err := time.Parse(layout, s); err == nil {
