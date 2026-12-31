@@ -420,6 +420,9 @@ func TestBrowsing(t *testing.T) {
 		e.send(pgnDM1, AppendFaults([]byte{0, 0xFF}, nil)...)
 		got := map[string]*pb.BrowseNode{}
 		if err := c.Browse(t.Context(), &pb.BrowseRequest{Depth: 5}, func(n *pb.BrowseNode) error {
+			if got[n.Address] != nil {
+				t.Errorf("%s is listed twice: %q and %q", n.Address, got[n.Address].Name, n.Name)
+			}
 			got[n.Address] = n
 			return nil
 		}); err != nil {
@@ -467,7 +470,17 @@ func TestBrowsingADeviceByItself(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if got["dm1@0"] != "Faults now" || got["pgn:65260@0"] != "Vehicle identification (VI)" {
+		under := 0
+		if err := c.Browse(t.Context(), &pb.BrowseRequest{From: "faults:active@0", Depth: 1}, func(n *pb.BrowseNode) error {
+			if n.Parent != "faults:active@0" {
+				t.Errorf("%s is under %q", n.Address, n.Parent)
+			}
+			under++
+			return nil
+		}); err != nil || under != 7 {
+			t.Errorf("%d under the faults: %v", under, err)
+		}
+		if got["faults:active@0"] != "Faults now" || got["pgn:65260@0"] != "Vehicle identification (VI)" {
 			t.Errorf("%v", got)
 		}
 	})

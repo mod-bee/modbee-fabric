@@ -177,11 +177,21 @@ func (b *browser) children(parent string, depth int) error {
 		}
 		return b.device(parent, at, depth)
 	}
-	p, err := parse(parent)
+	p, err := parseFolder(parent)
 	if err != nil || p.at == anybody || p.kind != kindGroup && p.kind != kindFaults {
 		return fmt.Errorf("%q has nothing under it to browse", parent)
 	}
 	return b.group(parent, p, depth)
+}
+
+// parseFolder reads the address of what opens: a group, or a device's faults, whose address is not one of the values in it.
+func parseFolder(address string) (*point, error) {
+	for what, dm := range map[string]string{"faults:active@": "dm1@", "faults:previous@": "dm2@"} {
+		if at, ok := strings.CutPrefix(address, what); ok {
+			return parse(dm + at)
+		}
+	}
+	return parse(address)
 }
 
 // names are the values the device has in a group now, a few of them: the groups' own names say little to who did not
@@ -223,9 +233,9 @@ func (b *browser) device(parent string, at, depth int) error {
 		n := &pb.BrowseNode{Parent: parent, Readable: true}
 		switch pgn {
 		case pgnDM1, pgnDM2:
-			n.Address, n.Name, n.Readable, n.HasChildren = "dm1"+parent, "Faults now", false, true
+			n.Address, n.Name, n.Readable, n.HasChildren = "faults:active"+parent, "Faults now", false, true
 			if pgn == pgnDM2 {
-				n.Address, n.Name = "dm2"+parent, "Faults before"
+				n.Address, n.Name = "faults:previous"+parent, "Faults before"
 			}
 		default:
 			n.Address, n.Name, n.WireType = fmt.Sprintf("pgn:%d%s", pgn, parent), fmt.Sprintf("Group %d", pgn), pb.WireType_BYTES
