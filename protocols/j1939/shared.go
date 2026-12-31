@@ -5,6 +5,7 @@ package j1939
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -50,7 +51,7 @@ func (p *place) over() bool {
 	case <-p.bus.Done():
 		return true
 	default:
-		return false
+		return p.bus.State() == canbus.StateDown // an adapter that is gone ends nothing by itself
 	}
 }
 
@@ -78,6 +79,9 @@ func (c *conn) join(ctx context.Context) error {
 	}
 	if p.err != nil {
 		p.leave(c)
+		if !first && ctx.Err() == nil && (errors.Is(p.err, context.Canceled) || errors.Is(p.err, context.DeadlineExceeded)) {
+			return c.join(ctx) // who opened it gave up, not this one
+		}
 		return p.err
 	}
 	p.mu.Lock()

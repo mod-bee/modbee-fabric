@@ -375,7 +375,7 @@ func (c *conn) unitOf(id *ID) (*unit, error) {
 // present says that the control unit answers, whatever it says, and brings it into the connection's session.
 func (u *unit) present(ctx context.Context) error {
 	if u.c.cfg.special() {
-		return u.open(ctx)
+		return u.open(ctx, 0)
 	}
 	_, err := u.exchange(ctx, []byte{SvcTesterPresent, 0})
 	if errors.Is(err, ErrSilent) {

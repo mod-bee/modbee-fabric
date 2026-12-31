@@ -416,17 +416,7 @@ func (n *Node) claimed(src uint8, name Name) {
 			n.take(src)
 			return
 		}
-		n.replying(answer{PGNAddressClaim, Broadcast, false}, func(ctx context.Context) error {
-			err := n.saysIt(src)(ctx) // the other one gives way
-			if err != nil {           // and does not know that it should: the address is in doubt until it was told
-				n.mu.Lock()
-				defer n.mu.Unlock()
-				if n.settled && n.address == src {
-					n.take(src)
-				}
-			}
-			return err
-		})
+		n.replying(answer{PGNAddressClaim, Broadcast, false}, n.saysIt(src)) // the other one gives way
 		return
 	}
 	n.take(n.free())
@@ -488,10 +478,19 @@ func (n *Node) reply(a answer, send func(context.Context) error) {
 	n.replying(a, send)
 }
 
-// saysIt sends the claim of an address the node has.
+// saysIt sends the claim of an address the node has. When it cannot be sent, another that claims it does not know that it
+// should give way: the address is claimed again.
 func (n *Node) saysIt(address uint8) func(context.Context) error {
 	return func(ctx context.Context) error {
-		return n.frame(ctx, 6, PGNAddressClaim, Broadcast, address, n.cfg.Name.bytes())
+		err := n.frame(ctx, 6, PGNAddressClaim, Broadcast, address, n.cfg.Name.bytes())
+		if err != nil {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			if n.settled && n.address == address && address != Null {
+				n.take(address)
+			}
+		}
+		return err
 	}
 }
 

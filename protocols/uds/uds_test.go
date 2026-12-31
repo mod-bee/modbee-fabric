@@ -85,6 +85,7 @@ type ecu struct {
 	off      bool
 	slow     time.Duration // says "not finished yet" first
 	busy     int           // so often busy
+	seeds    byte          // another seed each time, and none after a wrong key
 	mute     bool          // says nothing to a data identifier's question, as one with only the emissions diagnostics
 	routine  []byte
 	memory   map[uint32][]byte
@@ -117,6 +118,12 @@ func (e *ecu) answer(q []byte) []byte {
 			return no(CodeNotInSession)
 		case q[1] == 3 && e.open:
 			return yes(3, 0, 0, 0, 0)
+		case q[1] == 3 && e.seeds > 0:
+			e.seeds++
+			return yes(3, e.seeds, e.seeds, e.seeds, e.seeds)
+		case e.seeds > 0 && bytes.Equal(q[2:], []byte{e.seeds ^ 1, e.seeds ^ 2, e.seeds ^ 3, e.seeds ^ 4}):
+			e.open = true
+			return yes(4)
 		case q[1] == 3:
 			return yes(3, 0x11, 0x22, 0x33, 0xF4)
 		case bytes.Equal(q[2:], []byte{0x11 ^ 1, 0x22 ^ 2, 0x33 ^ 3, 0xF4 ^ 4}):
@@ -555,6 +562,7 @@ func browsed(t *testing.T, c *conn, from string) (out []string) {
 
 // Each wrong key counts, and enough of them lock the control unit: one that was wrong is not tried again at once.
 func TestAWrongKeyIsNotTriedAgain(t *testing.T) {
+	clear(shut.of)
 	settings := map[string]any{"session": 3, "securityLevel": 3, "securityMethod": "xor", "securityKey": "01 02 03 04"}
 	onBus(t, settings, func(t *testing.T, c *conn, e, _ *ecu) {
 		e.set(func() { e.session = 1 })
@@ -584,6 +592,42 @@ func TestAWrongKeyIsNotTriedAgain(t *testing.T) {
 		if err := dial("09 09 09 09"); err == nil || strings.Contains(err.Error(), "not tried again") {
 			t.Errorf("after a while: %v", err)
 		}
+	})
+}
+
+// Two that find the control unit locked open it once: a second seed would make the first one's key wrong.
+func TestTwoThatFindItLockedOpenItOnce(t *testing.T) {
+	settings := map[string]any{"session": 3, "securityLevel": 3, "securityMethod": "xor", "securityKey": "01 02 03 04"}
+	onBus(t, settings, func(t *testing.T, c *conn, e, _ *ecu) {
+		e.set(func() { e.seeds, e.locked[0x0202] = 1, true })
+		for round := range 5 {
+			e.set(func() { e.session, e.open = 1, false })
+			before := e.questions(SvcSecurity)
+			var wg sync.WaitGroup
+			for range 6 {
+				wg.Go(func() { same(t, read(t, c, item("did:0202", u8)), uint64(7)) })
+			}
+			wg.Wait()
+			if n := e.questions(SvcSecurity) - before; n != 2 {
+				t.Errorf("round %d: %d questions to unlock it", round, n)
+			}
+		}
+		// A connection beside it, too.
+		e.set(func() { e.session, e.open = 1, false })
+		settings["interface"], settings["timeoutMs"] = "can0", 200
+		b, _ := json.Marshal(settings)
+		var wg sync.WaitGroup
+		wg.Go(func() { _, _ = c.Read(t.Context(), []*pb.Item{item("did:0202", u8)}) })
+		wg.Go(func() {
+			other, err := New().Dial(t.Context(), string(b))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = other.Close()
+		})
+		wg.Wait()
+		same(t, read(t, c, item("did:0202", u8)), uint64(7))
 	})
 }
 

@@ -4,8 +4,10 @@
 package j1939
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -543,6 +545,32 @@ func TestAConnectionBesideAnotherIsTheSameDevice(t *testing.T) {
 		if a, err := again.node.Address(); err != nil || a != 200 {
 			t.Errorf("opened again: %d, %v", a, err)
 		}
+	})
+}
+
+// Who opens it for all may give up: the others do not.
+func TestWhoOpensAPlaceMayGiveUp(t *testing.T) {
+	onNetwork(t, nil, func(t *testing.T, _ *conn, _ *engine) {
+		const settings = `{"interface": "can0", "address": 210}`
+		first, stop := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if _, err := New().Dial(first, settings); !errors.Is(err, context.Canceled) {
+				t.Errorf("who gave up: %v", err)
+			}
+		})
+		synctest.Wait()
+		wg.Go(func() {
+			c, err := New().Dial(t.Context(), settings)
+			if err != nil {
+				t.Errorf("who did not: %v", err)
+				return
+			}
+			_ = c.Close()
+		})
+		time.Sleep(100 * time.Millisecond)
+		stop()
+		wg.Wait()
 	})
 }
 

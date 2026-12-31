@@ -158,6 +158,7 @@ type unit struct {
 
 	mu     sync.Mutex
 	opened bool      // its session is the connection's, and it is unlocked
+	times  int       // how often it was opened
 	silent time.Time // when it last did not answer
 }
 
@@ -308,6 +309,11 @@ func (u *unit) exchange(ctx context.Context, req []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer u.turn.give()
+	return u.put(ctx, req)
+}
+
+// put is exchange in a turn that was taken.
+func (u *unit) put(ctx context.Context, req []byte) ([]byte, error) {
 	u.drain()
 	for busy := time.Duration(0); ; busy += busyAgain {
 		if err := u.link.Send(ctx, req); err != nil {
@@ -383,7 +389,7 @@ func (u *unit) drain() {
 		_, err := u.link.Receive(wait)
 		over := wait.Err() != nil
 		stop()
-		if err != nil && (over || errors.Is(err, canbus.ErrClosed) || u.c.gone() != nil) {
+		if err != nil && (over || errors.Is(err, canbus.ErrClosed) || errors.Is(err, doip.ErrClosed) || u.c.gone() != nil) {
 			return
 		}
 	}
@@ -407,16 +413,16 @@ func (u *unit) ask(ctx context.Context, req ...byte) ([]byte, error) {
 		return u.exchange(ctx, req)
 	}
 	u.mu.Lock()
-	opened := u.opened
+	opened, times := u.opened, u.times
 	u.mu.Unlock()
 	if !opened {
-		if err := u.open(ctx); err != nil {
+		if err := u.open(ctx, times); err != nil {
 			return nil, err
 		}
 	}
 	answer, err := u.exchange(ctx, req)
 	if opened && is(err, CodeNotInSession, CodeServiceNotNow, CodeDenied, CodeOutOfRange) && u.lost(ctx, err) {
-		if err := u.open(ctx); err != nil {
+		if err := u.open(ctx, times); err != nil {
 			return nil, err
 		}
 		return u.exchange(ctx, req)
@@ -441,22 +447,33 @@ func unlocked(seed []byte) bool {
 	return len(seed) > 1 && !slices.ContainsFunc(seed[1:], func(b byte) bool { return b != 0 })
 }
 
-// open brings the control unit into the connection's session, and unlocks it.
-func (u *unit) open(ctx context.Context) error {
+// open brings the control unit into the connection's session, and unlocks it, unless somebody did since it was opened so
+// many times. It is one turn: a seed asked for in between would make the key a wrong one.
+func (u *unit) open(ctx context.Context, times int) error {
+	if err := u.turn.take(ctx); err != nil {
+		return err
+	}
+	defer u.turn.give()
+	u.mu.Lock()
+	done := u.opened && u.times != times
+	u.mu.Unlock()
+	if done {
+		return nil
+	}
 	if u.c.cfg.SecurityLevel > 0 {
 		if err := u.shutOut(); err != nil {
 			return err
 		}
 	}
 	if s := u.c.cfg.Session; s > 1 {
-		if _, err := u.exchange(ctx, []byte{SvcSession, s}); err != nil {
+		if _, err := u.put(ctx, []byte{SvcSession, s}); err != nil {
 			return fmt.Errorf("diagnostic session %d: %w", s, err)
 		}
 	}
 	if l := u.c.cfg.SecurityLevel; l > 0 {
-		seed, err := u.exchange(ctx, []byte{SvcSecurity, l})
+		seed, err := u.put(ctx, []byte{SvcSecurity, l})
 		if err == nil && !unlocked(seed) {
-			_, err = u.exchange(ctx, append([]byte{SvcSecurity, l + 1}, u.c.cfg.key(seed[1:])...))
+			_, err = u.put(ctx, append([]byte{SvcSecurity, l + 1}, u.c.cfg.key(seed[1:])...))
 		}
 		if err != nil {
 			err = fmt.Errorf("security access, level %d: %w", l, err)
@@ -466,6 +483,7 @@ func (u *unit) open(ctx context.Context) error {
 	}
 	u.mu.Lock()
 	u.opened = true
+	u.times++
 	u.mu.Unlock()
 	return nil
 }

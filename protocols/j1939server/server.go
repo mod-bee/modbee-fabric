@@ -446,10 +446,10 @@ func (s *Server) send(ctx context.Context, o *out) bool {
 	default:
 	}
 	data, ok := s.message(o)
-	none := o.g.pgn == j1939.Faults && !s.failing(o)
+	none, stale := o.g.pgn == j1939.Faults && !s.failing(o), s.stale
 	s.mu.Unlock()
 	if n == nil || !ok || ctx.Err() != nil {
-		return true
+		return !stale // what is owed is sent when core's values are there again
 	}
 	// A long message to everybody takes 50 ms for each 7 bytes.
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
