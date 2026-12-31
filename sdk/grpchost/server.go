@@ -101,6 +101,10 @@ func (s *server) Discover(in *pb.DiscoverRequest, st grpc.ServerStreamingServer[
 	return toStatus(s.h.Discover(in, st))
 }
 
+func (s *server) Command(in *pb.CommandRequest, st grpc.ServerStreamingServer[pb.CommandEvent]) error {
+	return toStatus(s.h.Command(in, st))
+}
+
 func (s *server) Subscribe(st grpc.BidiStreamingServer[pb.SubscriptionCtl, pb.ValueBatch]) error {
 	return toStatus(s.h.Subscribe(st))
 }

@@ -373,14 +373,18 @@ func (h *Host) Diagnostics(req *pb.DiagRequest, stream SendStream[pb.DiagEvent])
 	}
 }
 
+// readBackTime is how long the read-back of a write may take once the write used up its own time.
+const readBackTime = 2 * time.Second
+
 func (h *Host) Write(ctx context.Context, b *pb.WriteBatch) (*pb.WriteResult, error) {
 	l, err := h.link(b.GetConnectionId())
 	if err != nil {
 		return nil, err
 	}
+	caller := ctx
 	ctx, cancel := withTimeout(ctx, b.GetTimeoutMs())
 	defer cancel()
-	res, err := l.write(ctx, b.GetItems())
+	res, err := l.write(WithOptions(ctx, b.GetOptions()), b.GetItems())
 	if err != nil {
 		return nil, hostError(Unavailable, err.Error())
 	}
@@ -388,6 +392,11 @@ func (h *Host) Write(ctx context.Context, b *pb.WriteBatch) (*pb.WriteResult, er
 		items := make([]*pb.Item, len(b.GetItems()))
 		for i, w := range b.GetItems() {
 			items[i] = w.GetItem()
+		}
+		if ctx.Err() != nil { // a command followed to the end of its time: what it left is still read
+			again, stop := context.WithTimeout(caller, readBackTime)
+			defer stop()
+			ctx = again
 		}
 		back := l.read(ctx, items)
 		for i := range res {
@@ -845,7 +854,7 @@ func (l *link) writeBit(ctx context.Context, c Conn, w *pb.WriteItem) (*pb.Write
 	if len(res) != 1 {
 		return refused("no answer"), nil
 	}
-	return &pb.WriteStatus{ItemId: it.GetItemId(), Ok: res[0].GetOk(), Error: res[0].GetError()}, nil
+	return &pb.WriteStatus{ItemId: it.GetItemId(), Ok: res[0].GetOk(), Error: res[0].GetError(), Cause: res[0].GetCause(), Pending: res[0].GetPending()}, nil
 }
 
 func allBad(items []*pb.Item, q uint32, ts int64) []*pb.Value {

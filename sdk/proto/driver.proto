@@ -37,6 +37,10 @@ service DriverHost {
   // Find a protocol's devices on the network (BACnet Who-Is / I-Am, through a BBMD across subnets), streamed: each one
   // as the connection settings to start a connection from.
   rpc Discover(DiscoverRequest) returns (stream DiscoveredDevice);
+  // One step of a command (select, operate, cancel), streamed: the step's answer first, then, of an OPERATE the device
+  // took, how it ended, for as long as the device tells it. A driver whose protocol has no selection answers a SELECT
+  // with `device_held` false: whoever selects keeps the selection itself.
+  rpc Command(CommandRequest) returns (stream CommandEvent);
 }
 
 // `config_json`: the settings discovery starts from (a port, a BBMD); the protocol's own keys.
@@ -74,7 +78,7 @@ enum ByteOrder { ORDER_DEFAULT = 0; BIG = 1; LITTLE = 2; }
 message ProtocolInfo {
   string type = 1;                 // the connection type id, e.g. "modbus-tcp" or "plugin:acme.dnp3/dnp3"
   string label = 2;
-  repeated string operations = 3;  // "read", "write", "subscribe", "browse", "test"
+  repeated string operations = 3;  // "read", "write", "subscribe", "browse", "test", "select" (Command's steps are its protocol's own)
   string config_schema_json = 4;   // ConnectionConfigField[] (edge-contract), as JSON
   string tag_address_json = 5;     // TagAddressSpec (edge-contract), as JSON
 }
@@ -196,9 +200,66 @@ message ReadBatch { string connection_id = 1; repeated Item items = 2; uint32 ti
 message ReadResult { repeated Value values = 1; }
 
 message WriteItem { Item item = 1; Value value = 2; }
-message WriteBatch { string connection_id = 1; repeated WriteItem items = 2; uint32 timeout_ms = 3; bool read_back = 4; }
-message WriteStatus { uint32 item_id = 1; bool ok = 2; string error = 3; Value read_back = 4; }
+message WriteBatch {
+  string connection_id = 1; repeated WriteItem items = 2; uint32 timeout_ms = 3; bool read_back = 4;
+  CommandOptions options = 5;      // of the items that are commands (absent: the point's and the connection's own)
+}
+message WriteStatus {
+  uint32 item_id = 1; bool ok = 2; string error = 3; Value read_back = 4;
+  CommandCause cause = 5;          // why it was refused, as the protocol says it (absent: `error` is all there is)
+  bool pending = 6;                // ok: the device took the command and has not reported its end; it may still move
+}
 message WriteResult { repeated WriteStatus items = 1; }
+
+// ── commands in their steps ────────────────────────────────────────────────────────────────────────────────────────
+enum CommandStep { STEP_UNSPECIFIED = 0; SELECT = 1; OPERATE = 2; CANCEL = 3; }
+// Who commands, by where they are and whether a person does (the numbers are IEC 61850's originator categories).
+enum CommandOrigin { ORIGIN_UNSPECIFIED = 0; SITE_PERSON = 2; REMOTE_PERSON = 3; SITE_AUTOMATIC = 5; REMOTE_AUTOMATIC = 6; }
+enum Choice { CHOICE_DEFAULT = 0; YES = 1; NO = 2; }
+
+// How a command is sent, where its protocol carries it; what is unset is as the point's and the connection's options say.
+message CommandOptions {
+  CommandOrigin origin = 1;
+  string ident = 2;                // who, as the device is told ("" : the connection's)
+  Choice test = 3;                 // a test: the device answers and moves nothing
+  Choice interlock_check = 4;      // the device checks its interlocking first
+  Choice synchro_check = 5;        // the device checks synchronism first
+  uint32 follow_ms = 6;            // how long the end of the command is waited for (0: the driver's own short time)
+}
+
+message CommandRequest {
+  string connection_id = 1;
+  CommandStep step = 2;
+  WriteItem command = 3;           // the point and the value commanded, the same in every step
+  string handle = 4;               // the selection an OPERATE or CANCEL belongs to; "" on an OPERATE: both steps at once
+  CommandOptions options = 5;      // the same in every step
+}
+
+enum CommandStage {
+  STAGE_UNSPECIFIED = 0;
+  SELECTED = 1;                    // the point is selected (`handle`, `held_ms`)
+  ACCEPTED = 2;                    // the device took the operate; it may now move
+  FINISHED = 3;                    // the device says the command has ended well
+  CANCELLED = 4;                   // the selection is let go
+  FAILED = 5;                      // refused, or ended badly (`cause`)
+}
+message CommandEvent {
+  CommandStage stage = 1;
+  string handle = 2;
+  uint32 held_ms = 3;              // how long the device keeps the selection; 0: it does not say
+  bool device_held = 4;            // the device keeps the selection; false: its protocol or this point has none
+  CommandCause cause = 5;
+}
+
+// Why a command was refused or failed, as its protocol numbers it. `scheme` says whose numbers `code` is of:
+// "iec61850" (AddCause), "dnp3" (command status), "iec60870" (cause of transmission), "driver" (words of the drivers'
+// own: "no-answer", "mismatch", "not-selected", "refused").
+message CommandCause {
+  string scheme = 1;
+  string code = 2;
+  string text = 3;                 // the detail, in English
+  string place = 4;                // who has control instead, when the device says so: "local" (switched to local) or "station"
+}
 
 message ScanClass { string name = 1; uint32 period_ms = 2; }
 message SubscriptionCtl {

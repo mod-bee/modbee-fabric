@@ -23,6 +23,8 @@ type (
 	DiagEvent        = pb.DiagEvent
 	DiagRequest      = pb.DiagRequest
 	DiscoverRequest  = pb.DiscoverRequest
+	CommandRequest   = pb.CommandRequest
+	CommandEvent     = pb.CommandEvent
 	DiscoveredDevice = pb.DiscoveredDevice
 	DriverCatalog    = pb.DriverCatalog
 	Empty            = pb.Empty

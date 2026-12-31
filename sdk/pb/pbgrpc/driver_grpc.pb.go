@@ -44,6 +44,7 @@ const (
 	DriverHost_Diagnostics_FullMethodName     = "/modbee.driver.v1.DriverHost/Diagnostics"
 	DriverHost_Health_FullMethodName          = "/modbee.driver.v1.DriverHost/Health"
 	DriverHost_Discover_FullMethodName        = "/modbee.driver.v1.DriverHost/Discover"
+	DriverHost_Command_FullMethodName         = "/modbee.driver.v1.DriverHost/Command"
 )
 
 // DriverHostClient is the client API for DriverHost service.
@@ -73,6 +74,10 @@ type DriverHostClient interface {
 	// Find a protocol's devices on the network (BACnet Who-Is / I-Am, through a BBMD across subnets), streamed: each one
 	// as the connection settings to start a connection from.
 	Discover(ctx context.Context, in *DiscoverRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DiscoveredDevice], error)
+	// One step of a command (select, operate, cancel), streamed: the step's answer first, then, of an OPERATE the device
+	// took, how it ended, for as long as the device tells it. A driver whose protocol has no selection answers a SELECT
+	// with `device_held` false: whoever selects keeps the selection itself.
+	Command(ctx context.Context, in *CommandRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CommandEvent], error)
 }
 
 type driverHostClient struct {
@@ -242,6 +247,25 @@ func (c *driverHostClient) Discover(ctx context.Context, in *DiscoverRequest, op
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type DriverHost_DiscoverClient = grpc.ServerStreamingClient[DiscoveredDevice]
 
+func (c *driverHostClient) Command(ctx context.Context, in *CommandRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CommandEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &DriverHost_ServiceDesc.Streams[5], DriverHost_Command_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[CommandRequest, CommandEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type DriverHost_CommandClient = grpc.ServerStreamingClient[CommandEvent]
+
 // DriverHostServer is the server API for DriverHost service.
 // All implementations must embed UnimplementedDriverHostServer
 // for forward compatibility.
@@ -269,6 +293,10 @@ type DriverHostServer interface {
 	// Find a protocol's devices on the network (BACnet Who-Is / I-Am, through a BBMD across subnets), streamed: each one
 	// as the connection settings to start a connection from.
 	Discover(*DiscoverRequest, grpc.ServerStreamingServer[DiscoveredDevice]) error
+	// One step of a command (select, operate, cancel), streamed: the step's answer first, then, of an OPERATE the device
+	// took, how it ended, for as long as the device tells it. A driver whose protocol has no selection answers a SELECT
+	// with `device_held` false: whoever selects keeps the selection itself.
+	Command(*CommandRequest, grpc.ServerStreamingServer[CommandEvent]) error
 	mustEmbedUnimplementedDriverHostServer()
 }
 
@@ -314,6 +342,9 @@ func (UnimplementedDriverHostServer) Health(context.Context, *Empty) (*HostHealt
 }
 func (UnimplementedDriverHostServer) Discover(*DiscoverRequest, grpc.ServerStreamingServer[DiscoveredDevice]) error {
 	return status.Error(codes.Unimplemented, "method Discover not implemented")
+}
+func (UnimplementedDriverHostServer) Command(*CommandRequest, grpc.ServerStreamingServer[CommandEvent]) error {
+	return status.Error(codes.Unimplemented, "method Command not implemented")
 }
 func (UnimplementedDriverHostServer) mustEmbedUnimplementedDriverHostServer() {}
 func (UnimplementedDriverHostServer) testEmbeddedByValue()                    {}
@@ -513,6 +544,17 @@ func _DriverHost_Discover_Handler(srv interface{}, stream grpc.ServerStream) err
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type DriverHost_DiscoverServer = grpc.ServerStreamingServer[DiscoveredDevice]
 
+func _DriverHost_Command_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(CommandRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(DriverHostServer).Command(m, &grpc.GenericServerStream[CommandRequest, CommandEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type DriverHost_CommandServer = grpc.ServerStreamingServer[CommandEvent]
+
 // DriverHost_ServiceDesc is the grpc.ServiceDesc for DriverHost service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -574,6 +616,11 @@ var DriverHost_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "Discover",
 			Handler:       _DriverHost_Discover_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "Command",
+			Handler:       _DriverHost_Command_Handler,
 			ServerStreams: true,
 		},
 	},

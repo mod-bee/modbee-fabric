@@ -226,6 +226,222 @@ func (LinkState) EnumDescriptor() ([]byte, []int) {
 	return file_driver_proto_rawDescGZIP(), []int{2}
 }
 
+// ── commands in their steps ────────────────────────────────────────────────────────────────────────────────────────
+type CommandStep int32
+
+const (
+	CommandStep_STEP_UNSPECIFIED CommandStep = 0
+	CommandStep_SELECT           CommandStep = 1
+	CommandStep_OPERATE          CommandStep = 2
+	CommandStep_CANCEL           CommandStep = 3
+)
+
+// Enum value maps for CommandStep.
+var (
+	CommandStep_name = map[int32]string{
+		0: "STEP_UNSPECIFIED",
+		1: "SELECT",
+		2: "OPERATE",
+		3: "CANCEL",
+	}
+	CommandStep_value = map[string]int32{
+		"STEP_UNSPECIFIED": 0,
+		"SELECT":           1,
+		"OPERATE":          2,
+		"CANCEL":           3,
+	}
+)
+
+func (x CommandStep) Enum() *CommandStep {
+	p := new(CommandStep)
+	*p = x
+	return p
+}
+
+func (x CommandStep) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CommandStep) Descriptor() protoreflect.EnumDescriptor {
+	return file_driver_proto_enumTypes[3].Descriptor()
+}
+
+func (CommandStep) Type() protoreflect.EnumType {
+	return &file_driver_proto_enumTypes[3]
+}
+
+func (x CommandStep) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CommandStep.Descriptor instead.
+func (CommandStep) EnumDescriptor() ([]byte, []int) {
+	return file_driver_proto_rawDescGZIP(), []int{3}
+}
+
+// Who commands, by where they are and whether a person does (the numbers are IEC 61850's originator categories).
+type CommandOrigin int32
+
+const (
+	CommandOrigin_ORIGIN_UNSPECIFIED CommandOrigin = 0
+	CommandOrigin_SITE_PERSON        CommandOrigin = 2
+	CommandOrigin_REMOTE_PERSON      CommandOrigin = 3
+	CommandOrigin_SITE_AUTOMATIC     CommandOrigin = 5
+	CommandOrigin_REMOTE_AUTOMATIC   CommandOrigin = 6
+)
+
+// Enum value maps for CommandOrigin.
+var (
+	CommandOrigin_name = map[int32]string{
+		0: "ORIGIN_UNSPECIFIED",
+		2: "SITE_PERSON",
+		3: "REMOTE_PERSON",
+		5: "SITE_AUTOMATIC",
+		6: "REMOTE_AUTOMATIC",
+	}
+	CommandOrigin_value = map[string]int32{
+		"ORIGIN_UNSPECIFIED": 0,
+		"SITE_PERSON":        2,
+		"REMOTE_PERSON":      3,
+		"SITE_AUTOMATIC":     5,
+		"REMOTE_AUTOMATIC":   6,
+	}
+)
+
+func (x CommandOrigin) Enum() *CommandOrigin {
+	p := new(CommandOrigin)
+	*p = x
+	return p
+}
+
+func (x CommandOrigin) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CommandOrigin) Descriptor() protoreflect.EnumDescriptor {
+	return file_driver_proto_enumTypes[4].Descriptor()
+}
+
+func (CommandOrigin) Type() protoreflect.EnumType {
+	return &file_driver_proto_enumTypes[4]
+}
+
+func (x CommandOrigin) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CommandOrigin.Descriptor instead.
+func (CommandOrigin) EnumDescriptor() ([]byte, []int) {
+	return file_driver_proto_rawDescGZIP(), []int{4}
+}
+
+type Choice int32
+
+const (
+	Choice_CHOICE_DEFAULT Choice = 0
+	Choice_YES            Choice = 1
+	Choice_NO             Choice = 2
+)
+
+// Enum value maps for Choice.
+var (
+	Choice_name = map[int32]string{
+		0: "CHOICE_DEFAULT",
+		1: "YES",
+		2: "NO",
+	}
+	Choice_value = map[string]int32{
+		"CHOICE_DEFAULT": 0,
+		"YES":            1,
+		"NO":             2,
+	}
+)
+
+func (x Choice) Enum() *Choice {
+	p := new(Choice)
+	*p = x
+	return p
+}
+
+func (x Choice) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Choice) Descriptor() protoreflect.EnumDescriptor {
+	return file_driver_proto_enumTypes[5].Descriptor()
+}
+
+func (Choice) Type() protoreflect.EnumType {
+	return &file_driver_proto_enumTypes[5]
+}
+
+func (x Choice) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Choice.Descriptor instead.
+func (Choice) EnumDescriptor() ([]byte, []int) {
+	return file_driver_proto_rawDescGZIP(), []int{5}
+}
+
+type CommandStage int32
+
+const (
+	CommandStage_STAGE_UNSPECIFIED CommandStage = 0
+	CommandStage_SELECTED          CommandStage = 1 // the point is selected (`handle`, `held_ms`)
+	CommandStage_ACCEPTED          CommandStage = 2 // the device took the operate; it may now move
+	CommandStage_FINISHED          CommandStage = 3 // the device says the command has ended well
+	CommandStage_CANCELLED         CommandStage = 4 // the selection is let go
+	CommandStage_FAILED            CommandStage = 5 // refused, or ended badly (`cause`)
+)
+
+// Enum value maps for CommandStage.
+var (
+	CommandStage_name = map[int32]string{
+		0: "STAGE_UNSPECIFIED",
+		1: "SELECTED",
+		2: "ACCEPTED",
+		3: "FINISHED",
+		4: "CANCELLED",
+		5: "FAILED",
+	}
+	CommandStage_value = map[string]int32{
+		"STAGE_UNSPECIFIED": 0,
+		"SELECTED":          1,
+		"ACCEPTED":          2,
+		"FINISHED":          3,
+		"CANCELLED":         4,
+		"FAILED":            5,
+	}
+)
+
+func (x CommandStage) Enum() *CommandStage {
+	p := new(CommandStage)
+	*p = x
+	return p
+}
+
+func (x CommandStage) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CommandStage) Descriptor() protoreflect.EnumDescriptor {
+	return file_driver_proto_enumTypes[6].Descriptor()
+}
+
+func (CommandStage) Type() protoreflect.EnumType {
+	return &file_driver_proto_enumTypes[6]
+}
+
+func (x CommandStage) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CommandStage.Descriptor instead.
+func (CommandStage) EnumDescriptor() ([]byte, []int) {
+	return file_driver_proto_rawDescGZIP(), []int{6}
+}
+
 // `config_json`: the settings discovery starts from (a port, a BBMD); the protocol's own keys.
 type DiscoverRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -449,7 +665,7 @@ type ProtocolInfo struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Type             string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"` // the connection type id, e.g. "modbus-tcp" or "plugin:acme.dnp3/dnp3"
 	Label            string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
-	Operations       []string               `protobuf:"bytes,3,rep,name=operations,proto3" json:"operations,omitempty"`                                       // "read", "write", "subscribe", "browse", "test"
+	Operations       []string               `protobuf:"bytes,3,rep,name=operations,proto3" json:"operations,omitempty"`                                       // "read", "write", "subscribe", "browse", "test", "select" (Command's steps are its protocol's own)
 	ConfigSchemaJson string                 `protobuf:"bytes,4,opt,name=config_schema_json,json=configSchemaJson,proto3" json:"config_schema_json,omitempty"` // ConnectionConfigField[] (edge-contract), as JSON
 	TagAddressJson   string                 `protobuf:"bytes,5,opt,name=tag_address_json,json=tagAddressJson,proto3" json:"tag_address_json,omitempty"`       // TagAddressSpec (edge-contract), as JSON
 	unknownFields    protoimpl.UnknownFields
@@ -1856,6 +2072,7 @@ type WriteBatch struct {
 	Items         []*WriteItem           `protobuf:"bytes,2,rep,name=items,proto3" json:"items,omitempty"`
 	TimeoutMs     uint32                 `protobuf:"varint,3,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
 	ReadBack      bool                   `protobuf:"varint,4,opt,name=read_back,json=readBack,proto3" json:"read_back,omitempty"`
+	Options       *CommandOptions        `protobuf:"bytes,5,opt,name=options,proto3" json:"options,omitempty"` // of the items that are commands (absent: the point's and the connection's own)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1918,12 +2135,21 @@ func (x *WriteBatch) GetReadBack() bool {
 	return false
 }
 
+func (x *WriteBatch) GetOptions() *CommandOptions {
+	if x != nil {
+		return x.Options
+	}
+	return nil
+}
+
 type WriteStatus struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ItemId        uint32                 `protobuf:"varint,1,opt,name=item_id,json=itemId,proto3" json:"item_id,omitempty"`
 	Ok            bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
 	Error         string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
 	ReadBack      *Value                 `protobuf:"bytes,4,opt,name=read_back,json=readBack,proto3" json:"read_back,omitempty"`
+	Cause         *CommandCause          `protobuf:"bytes,5,opt,name=cause,proto3" json:"cause,omitempty"`      // why it was refused, as the protocol says it (absent: `error` is all there is)
+	Pending       bool                   `protobuf:"varint,6,opt,name=pending,proto3" json:"pending,omitempty"` // ok: the device took the command and has not reported its end; it may still move
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1986,6 +2212,20 @@ func (x *WriteStatus) GetReadBack() *Value {
 	return nil
 }
 
+func (x *WriteStatus) GetCause() *CommandCause {
+	if x != nil {
+		return x.Cause
+	}
+	return nil
+}
+
+func (x *WriteStatus) GetPending() bool {
+	if x != nil {
+		return x.Pending
+	}
+	return false
+}
+
 type WriteResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Items         []*WriteStatus         `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
@@ -2030,6 +2270,314 @@ func (x *WriteResult) GetItems() []*WriteStatus {
 	return nil
 }
 
+// How a command is sent, where its protocol carries it; what is unset is as the point's and the connection's options say.
+type CommandOptions struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Origin         CommandOrigin          `protobuf:"varint,1,opt,name=origin,proto3,enum=modbee.driver.v1.CommandOrigin" json:"origin,omitempty"`
+	Ident          string                 `protobuf:"bytes,2,opt,name=ident,proto3" json:"ident,omitempty"`                                                                       // who, as the device is told ("" : the connection's)
+	Test           Choice                 `protobuf:"varint,3,opt,name=test,proto3,enum=modbee.driver.v1.Choice" json:"test,omitempty"`                                           // a test: the device answers and moves nothing
+	InterlockCheck Choice                 `protobuf:"varint,4,opt,name=interlock_check,json=interlockCheck,proto3,enum=modbee.driver.v1.Choice" json:"interlock_check,omitempty"` // the device checks its interlocking first
+	SynchroCheck   Choice                 `protobuf:"varint,5,opt,name=synchro_check,json=synchroCheck,proto3,enum=modbee.driver.v1.Choice" json:"synchro_check,omitempty"`       // the device checks synchronism first
+	FollowMs       uint32                 `protobuf:"varint,6,opt,name=follow_ms,json=followMs,proto3" json:"follow_ms,omitempty"`                                                // how long the end of the command is waited for (0: the driver's own short time)
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *CommandOptions) Reset() {
+	*x = CommandOptions{}
+	mi := &file_driver_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommandOptions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommandOptions) ProtoMessage() {}
+
+func (x *CommandOptions) ProtoReflect() protoreflect.Message {
+	mi := &file_driver_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommandOptions.ProtoReflect.Descriptor instead.
+func (*CommandOptions) Descriptor() ([]byte, []int) {
+	return file_driver_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *CommandOptions) GetOrigin() CommandOrigin {
+	if x != nil {
+		return x.Origin
+	}
+	return CommandOrigin_ORIGIN_UNSPECIFIED
+}
+
+func (x *CommandOptions) GetIdent() string {
+	if x != nil {
+		return x.Ident
+	}
+	return ""
+}
+
+func (x *CommandOptions) GetTest() Choice {
+	if x != nil {
+		return x.Test
+	}
+	return Choice_CHOICE_DEFAULT
+}
+
+func (x *CommandOptions) GetInterlockCheck() Choice {
+	if x != nil {
+		return x.InterlockCheck
+	}
+	return Choice_CHOICE_DEFAULT
+}
+
+func (x *CommandOptions) GetSynchroCheck() Choice {
+	if x != nil {
+		return x.SynchroCheck
+	}
+	return Choice_CHOICE_DEFAULT
+}
+
+func (x *CommandOptions) GetFollowMs() uint32 {
+	if x != nil {
+		return x.FollowMs
+	}
+	return 0
+}
+
+type CommandRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ConnectionId  string                 `protobuf:"bytes,1,opt,name=connection_id,json=connectionId,proto3" json:"connection_id,omitempty"`
+	Step          CommandStep            `protobuf:"varint,2,opt,name=step,proto3,enum=modbee.driver.v1.CommandStep" json:"step,omitempty"`
+	Command       *WriteItem             `protobuf:"bytes,3,opt,name=command,proto3" json:"command,omitempty"` // the point and the value commanded, the same in every step
+	Handle        string                 `protobuf:"bytes,4,opt,name=handle,proto3" json:"handle,omitempty"`   // the selection an OPERATE or CANCEL belongs to; "" on an OPERATE: both steps at once
+	Options       *CommandOptions        `protobuf:"bytes,5,opt,name=options,proto3" json:"options,omitempty"` // the same in every step
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommandRequest) Reset() {
+	*x = CommandRequest{}
+	mi := &file_driver_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommandRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommandRequest) ProtoMessage() {}
+
+func (x *CommandRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_driver_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommandRequest.ProtoReflect.Descriptor instead.
+func (*CommandRequest) Descriptor() ([]byte, []int) {
+	return file_driver_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *CommandRequest) GetConnectionId() string {
+	if x != nil {
+		return x.ConnectionId
+	}
+	return ""
+}
+
+func (x *CommandRequest) GetStep() CommandStep {
+	if x != nil {
+		return x.Step
+	}
+	return CommandStep_STEP_UNSPECIFIED
+}
+
+func (x *CommandRequest) GetCommand() *WriteItem {
+	if x != nil {
+		return x.Command
+	}
+	return nil
+}
+
+func (x *CommandRequest) GetHandle() string {
+	if x != nil {
+		return x.Handle
+	}
+	return ""
+}
+
+func (x *CommandRequest) GetOptions() *CommandOptions {
+	if x != nil {
+		return x.Options
+	}
+	return nil
+}
+
+type CommandEvent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Stage         CommandStage           `protobuf:"varint,1,opt,name=stage,proto3,enum=modbee.driver.v1.CommandStage" json:"stage,omitempty"`
+	Handle        string                 `protobuf:"bytes,2,opt,name=handle,proto3" json:"handle,omitempty"`
+	HeldMs        uint32                 `protobuf:"varint,3,opt,name=held_ms,json=heldMs,proto3" json:"held_ms,omitempty"`             // how long the device keeps the selection; 0: it does not say
+	DeviceHeld    bool                   `protobuf:"varint,4,opt,name=device_held,json=deviceHeld,proto3" json:"device_held,omitempty"` // the device keeps the selection; false: its protocol or this point has none
+	Cause         *CommandCause          `protobuf:"bytes,5,opt,name=cause,proto3" json:"cause,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommandEvent) Reset() {
+	*x = CommandEvent{}
+	mi := &file_driver_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommandEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommandEvent) ProtoMessage() {}
+
+func (x *CommandEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_driver_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommandEvent.ProtoReflect.Descriptor instead.
+func (*CommandEvent) Descriptor() ([]byte, []int) {
+	return file_driver_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *CommandEvent) GetStage() CommandStage {
+	if x != nil {
+		return x.Stage
+	}
+	return CommandStage_STAGE_UNSPECIFIED
+}
+
+func (x *CommandEvent) GetHandle() string {
+	if x != nil {
+		return x.Handle
+	}
+	return ""
+}
+
+func (x *CommandEvent) GetHeldMs() uint32 {
+	if x != nil {
+		return x.HeldMs
+	}
+	return 0
+}
+
+func (x *CommandEvent) GetDeviceHeld() bool {
+	if x != nil {
+		return x.DeviceHeld
+	}
+	return false
+}
+
+func (x *CommandEvent) GetCause() *CommandCause {
+	if x != nil {
+		return x.Cause
+	}
+	return nil
+}
+
+// Why a command was refused or failed, as its protocol numbers it. `scheme` says whose numbers `code` is of:
+// "iec61850" (AddCause), "dnp3" (command status), "iec60870" (cause of transmission), "driver" (words of the drivers'
+// own: "no-answer", "mismatch", "not-selected", "refused").
+type CommandCause struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Scheme        string                 `protobuf:"bytes,1,opt,name=scheme,proto3" json:"scheme,omitempty"`
+	Code          string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	Text          string                 `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`   // the detail, in English
+	Place         string                 `protobuf:"bytes,4,opt,name=place,proto3" json:"place,omitempty"` // who has control instead, when the device says so: "local" (switched to local) or "station"
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommandCause) Reset() {
+	*x = CommandCause{}
+	mi := &file_driver_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommandCause) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommandCause) ProtoMessage() {}
+
+func (x *CommandCause) ProtoReflect() protoreflect.Message {
+	mi := &file_driver_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommandCause.ProtoReflect.Descriptor instead.
+func (*CommandCause) Descriptor() ([]byte, []int) {
+	return file_driver_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *CommandCause) GetScheme() string {
+	if x != nil {
+		return x.Scheme
+	}
+	return ""
+}
+
+func (x *CommandCause) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *CommandCause) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *CommandCause) GetPlace() string {
+	if x != nil {
+		return x.Place
+	}
+	return ""
+}
+
 type ScanClass struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -2040,7 +2588,7 @@ type ScanClass struct {
 
 func (x *ScanClass) Reset() {
 	*x = ScanClass{}
-	mi := &file_driver_proto_msgTypes[24]
+	mi := &file_driver_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2052,7 +2600,7 @@ func (x *ScanClass) String() string {
 func (*ScanClass) ProtoMessage() {}
 
 func (x *ScanClass) ProtoReflect() protoreflect.Message {
-	mi := &file_driver_proto_msgTypes[24]
+	mi := &file_driver_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2065,7 +2613,7 @@ func (x *ScanClass) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScanClass.ProtoReflect.Descriptor instead.
 func (*ScanClass) Descriptor() ([]byte, []int) {
-	return file_driver_proto_rawDescGZIP(), []int{24}
+	return file_driver_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ScanClass) GetName() string {
@@ -2094,7 +2642,7 @@ type SubscriptionCtl struct {
 
 func (x *SubscriptionCtl) Reset() {
 	*x = SubscriptionCtl{}
-	mi := &file_driver_proto_msgTypes[25]
+	mi := &file_driver_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2106,7 +2654,7 @@ func (x *SubscriptionCtl) String() string {
 func (*SubscriptionCtl) ProtoMessage() {}
 
 func (x *SubscriptionCtl) ProtoReflect() protoreflect.Message {
-	mi := &file_driver_proto_msgTypes[25]
+	mi := &file_driver_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2119,7 +2667,7 @@ func (x *SubscriptionCtl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscriptionCtl.ProtoReflect.Descriptor instead.
 func (*SubscriptionCtl) Descriptor() ([]byte, []int) {
-	return file_driver_proto_rawDescGZIP(), []int{25}
+	return file_driver_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *SubscriptionCtl) GetConnectionId() string {
@@ -2161,7 +2709,7 @@ type ValueBatch struct {
 
 func (x *ValueBatch) Reset() {
 	*x = ValueBatch{}
-	mi := &file_driver_proto_msgTypes[26]
+	mi := &file_driver_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2173,7 +2721,7 @@ func (x *ValueBatch) String() string {
 func (*ValueBatch) ProtoMessage() {}
 
 func (x *ValueBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_driver_proto_msgTypes[26]
+	mi := &file_driver_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2186,7 +2734,7 @@ func (x *ValueBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValueBatch.ProtoReflect.Descriptor instead.
 func (*ValueBatch) Descriptor() ([]byte, []int) {
-	return file_driver_proto_rawDescGZIP(), []int{26}
+	return file_driver_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ValueBatch) GetConnectionId() string {
@@ -2213,7 +2761,7 @@ type DiagRequest struct {
 
 func (x *DiagRequest) Reset() {
 	*x = DiagRequest{}
-	mi := &file_driver_proto_msgTypes[27]
+	mi := &file_driver_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2225,7 +2773,7 @@ func (x *DiagRequest) String() string {
 func (*DiagRequest) ProtoMessage() {}
 
 func (x *DiagRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_driver_proto_msgTypes[27]
+	mi := &file_driver_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2238,7 +2786,7 @@ func (x *DiagRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiagRequest.ProtoReflect.Descriptor instead.
 func (*DiagRequest) Descriptor() ([]byte, []int) {
-	return file_driver_proto_rawDescGZIP(), []int{27}
+	return file_driver_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *DiagRequest) GetConnectionId() string {
@@ -2267,7 +2815,7 @@ type DiagEvent struct {
 
 func (x *DiagEvent) Reset() {
 	*x = DiagEvent{}
-	mi := &file_driver_proto_msgTypes[28]
+	mi := &file_driver_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2279,7 +2827,7 @@ func (x *DiagEvent) String() string {
 func (*DiagEvent) ProtoMessage() {}
 
 func (x *DiagEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_driver_proto_msgTypes[28]
+	mi := &file_driver_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2292,7 +2840,7 @@ func (x *DiagEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiagEvent.ProtoReflect.Descriptor instead.
 func (*DiagEvent) Descriptor() ([]byte, []int) {
-	return file_driver_proto_rawDescGZIP(), []int{28}
+	return file_driver_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *DiagEvent) GetAtMs() int64 {
@@ -2342,7 +2890,7 @@ type HostHealth struct {
 
 func (x *HostHealth) Reset() {
 	*x = HostHealth{}
-	mi := &file_driver_proto_msgTypes[29]
+	mi := &file_driver_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2354,7 +2902,7 @@ func (x *HostHealth) String() string {
 func (*HostHealth) ProtoMessage() {}
 
 func (x *HostHealth) ProtoReflect() protoreflect.Message {
-	mi := &file_driver_proto_msgTypes[29]
+	mi := &file_driver_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2367,7 +2915,7 @@ func (x *HostHealth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostHealth.ProtoReflect.Descriptor instead.
 func (*HostHealth) Descriptor() ([]byte, []int) {
-	return file_driver_proto_rawDescGZIP(), []int{29}
+	return file_driver_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *HostHealth) GetVersion() string {
@@ -2450,7 +2998,7 @@ type SubscriptionCtl_Assign struct {
 
 func (x *SubscriptionCtl_Assign) Reset() {
 	*x = SubscriptionCtl_Assign{}
-	mi := &file_driver_proto_msgTypes[38]
+	mi := &file_driver_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2462,7 +3010,7 @@ func (x *SubscriptionCtl_Assign) String() string {
 func (*SubscriptionCtl_Assign) ProtoMessage() {}
 
 func (x *SubscriptionCtl_Assign) ProtoReflect() protoreflect.Message {
-	mi := &file_driver_proto_msgTypes[38]
+	mi := &file_driver_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2475,7 +3023,7 @@ func (x *SubscriptionCtl_Assign) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscriptionCtl_Assign.ProtoReflect.Descriptor instead.
 func (*SubscriptionCtl_Assign) Descriptor() ([]byte, []int) {
-	return file_driver_proto_rawDescGZIP(), []int{25, 0}
+	return file_driver_proto_rawDescGZIP(), []int{29, 0}
 }
 
 func (x *SubscriptionCtl_Assign) GetItem() *Item {
@@ -2666,21 +3214,49 @@ const file_driver_proto_rawDesc = "" +
 	"\x06values\x18\x01 \x03(\v2\x17.modbee.driver.v1.ValueR\x06values\"f\n" +
 	"\tWriteItem\x12*\n" +
 	"\x04item\x18\x01 \x01(\v2\x16.modbee.driver.v1.ItemR\x04item\x12-\n" +
-	"\x05value\x18\x02 \x01(\v2\x17.modbee.driver.v1.ValueR\x05value\"\xa0\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x17.modbee.driver.v1.ValueR\x05value\"\xdc\x01\n" +
 	"\n" +
 	"WriteBatch\x12#\n" +
 	"\rconnection_id\x18\x01 \x01(\tR\fconnectionId\x121\n" +
 	"\x05items\x18\x02 \x03(\v2\x1b.modbee.driver.v1.WriteItemR\x05items\x12\x1d\n" +
 	"\n" +
 	"timeout_ms\x18\x03 \x01(\rR\ttimeoutMs\x12\x1b\n" +
-	"\tread_back\x18\x04 \x01(\bR\breadBack\"\x82\x01\n" +
+	"\tread_back\x18\x04 \x01(\bR\breadBack\x12:\n" +
+	"\aoptions\x18\x05 \x01(\v2 .modbee.driver.v1.CommandOptionsR\aoptions\"\xd2\x01\n" +
 	"\vWriteStatus\x12\x17\n" +
 	"\aitem_id\x18\x01 \x01(\rR\x06itemId\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x14\n" +
 	"\x05error\x18\x03 \x01(\tR\x05error\x124\n" +
-	"\tread_back\x18\x04 \x01(\v2\x17.modbee.driver.v1.ValueR\breadBack\"B\n" +
+	"\tread_back\x18\x04 \x01(\v2\x17.modbee.driver.v1.ValueR\breadBack\x124\n" +
+	"\x05cause\x18\x05 \x01(\v2\x1e.modbee.driver.v1.CommandCauseR\x05cause\x12\x18\n" +
+	"\apending\x18\x06 \x01(\bR\apending\"B\n" +
 	"\vWriteResult\x123\n" +
-	"\x05items\x18\x01 \x03(\v2\x1d.modbee.driver.v1.WriteStatusR\x05items\"<\n" +
+	"\x05items\x18\x01 \x03(\v2\x1d.modbee.driver.v1.WriteStatusR\x05items\"\xac\x02\n" +
+	"\x0eCommandOptions\x127\n" +
+	"\x06origin\x18\x01 \x01(\x0e2\x1f.modbee.driver.v1.CommandOriginR\x06origin\x12\x14\n" +
+	"\x05ident\x18\x02 \x01(\tR\x05ident\x12,\n" +
+	"\x04test\x18\x03 \x01(\x0e2\x18.modbee.driver.v1.ChoiceR\x04test\x12A\n" +
+	"\x0finterlock_check\x18\x04 \x01(\x0e2\x18.modbee.driver.v1.ChoiceR\x0einterlockCheck\x12=\n" +
+	"\rsynchro_check\x18\x05 \x01(\x0e2\x18.modbee.driver.v1.ChoiceR\fsynchroCheck\x12\x1b\n" +
+	"\tfollow_ms\x18\x06 \x01(\rR\bfollowMs\"\xf3\x01\n" +
+	"\x0eCommandRequest\x12#\n" +
+	"\rconnection_id\x18\x01 \x01(\tR\fconnectionId\x121\n" +
+	"\x04step\x18\x02 \x01(\x0e2\x1d.modbee.driver.v1.CommandStepR\x04step\x125\n" +
+	"\acommand\x18\x03 \x01(\v2\x1b.modbee.driver.v1.WriteItemR\acommand\x12\x16\n" +
+	"\x06handle\x18\x04 \x01(\tR\x06handle\x12:\n" +
+	"\aoptions\x18\x05 \x01(\v2 .modbee.driver.v1.CommandOptionsR\aoptions\"\xcc\x01\n" +
+	"\fCommandEvent\x124\n" +
+	"\x05stage\x18\x01 \x01(\x0e2\x1e.modbee.driver.v1.CommandStageR\x05stage\x12\x16\n" +
+	"\x06handle\x18\x02 \x01(\tR\x06handle\x12\x17\n" +
+	"\aheld_ms\x18\x03 \x01(\rR\x06heldMs\x12\x1f\n" +
+	"\vdevice_held\x18\x04 \x01(\bR\n" +
+	"deviceHeld\x124\n" +
+	"\x05cause\x18\x05 \x01(\v2\x1e.modbee.driver.v1.CommandCauseR\x05cause\"d\n" +
+	"\fCommandCause\x12\x16\n" +
+	"\x06scheme\x18\x01 \x01(\tR\x06scheme\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\x12\x12\n" +
+	"\x04text\x18\x03 \x01(\tR\x04text\x12\x14\n" +
+	"\x05place\x18\x04 \x01(\tR\x05place\"<\n" +
 	"\tScanClass\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
 	"\tperiod_ms\x18\x02 \x01(\rR\bperiodMs\"\x9f\x02\n" +
@@ -2753,7 +3329,32 @@ const file_driver_proto_rawDesc = "" +
 	"\x02UP\x10\x01\x12\x10\n" +
 	"\fRECONNECTING\x10\x02\x12\b\n" +
 	"\x04DOWN\x10\x03\x12\a\n" +
-	"\x03OFF\x10\x042\x87\a\n" +
+	"\x03OFF\x10\x04*H\n" +
+	"\vCommandStep\x12\x14\n" +
+	"\x10STEP_UNSPECIFIED\x10\x00\x12\n" +
+	"\n" +
+	"\x06SELECT\x10\x01\x12\v\n" +
+	"\aOPERATE\x10\x02\x12\n" +
+	"\n" +
+	"\x06CANCEL\x10\x03*u\n" +
+	"\rCommandOrigin\x12\x16\n" +
+	"\x12ORIGIN_UNSPECIFIED\x10\x00\x12\x0f\n" +
+	"\vSITE_PERSON\x10\x02\x12\x11\n" +
+	"\rREMOTE_PERSON\x10\x03\x12\x12\n" +
+	"\x0eSITE_AUTOMATIC\x10\x05\x12\x14\n" +
+	"\x10REMOTE_AUTOMATIC\x10\x06*-\n" +
+	"\x06Choice\x12\x12\n" +
+	"\x0eCHOICE_DEFAULT\x10\x00\x12\a\n" +
+	"\x03YES\x10\x01\x12\x06\n" +
+	"\x02NO\x10\x02*j\n" +
+	"\fCommandStage\x12\x15\n" +
+	"\x11STAGE_UNSPECIFIED\x10\x00\x12\f\n" +
+	"\bSELECTED\x10\x01\x12\f\n" +
+	"\bACCEPTED\x10\x02\x12\f\n" +
+	"\bFINISHED\x10\x03\x12\r\n" +
+	"\tCANCELLED\x10\x04\x12\n" +
+	"\n" +
+	"\x06FAILED\x10\x052\xd6\a\n" +
 	"\n" +
 	"DriverHost\x12H\n" +
 	"\fCapabilities\x12\x17.modbee.driver.v1.Empty\x1a\x1f.modbee.driver.v1.DriverCatalog\x12F\n" +
@@ -2767,7 +3368,8 @@ const file_driver_proto_rawDesc = "" +
 	"\tSubscribe\x12!.modbee.driver.v1.SubscriptionCtl\x1a\x1c.modbee.driver.v1.ValueBatch(\x010\x01\x12K\n" +
 	"\vDiagnostics\x12\x1d.modbee.driver.v1.DiagRequest\x1a\x1b.modbee.driver.v1.DiagEvent0\x01\x12?\n" +
 	"\x06Health\x12\x17.modbee.driver.v1.Empty\x1a\x1c.modbee.driver.v1.HostHealth\x12S\n" +
-	"\bDiscover\x12!.modbee.driver.v1.DiscoverRequest\x1a\".modbee.driver.v1.DiscoveredDevice0\x01b\x06proto3"
+	"\bDiscover\x12!.modbee.driver.v1.DiscoverRequest\x1a\".modbee.driver.v1.DiscoveredDevice0\x01\x12M\n" +
+	"\aCommand\x12 .modbee.driver.v1.CommandRequest\x1a\x1e.modbee.driver.v1.CommandEvent0\x01b\x06proto3"
 
 var (
 	file_driver_proto_rawDescOnce sync.Once
@@ -2781,112 +3383,133 @@ func file_driver_proto_rawDescGZIP() []byte {
 	return file_driver_proto_rawDescData
 }
 
-var file_driver_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_driver_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_driver_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
+var file_driver_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
 var file_driver_proto_goTypes = []any{
 	(WireType)(0),                  // 0: modbee.driver.v1.WireType
 	(ByteOrder)(0),                 // 1: modbee.driver.v1.ByteOrder
 	(LinkState)(0),                 // 2: modbee.driver.v1.LinkState
-	(*DiscoverRequest)(nil),        // 3: modbee.driver.v1.DiscoverRequest
-	(*DiscoveredDevice)(nil),       // 4: modbee.driver.v1.DiscoveredDevice
-	(*Empty)(nil),                  // 5: modbee.driver.v1.Empty
-	(*ProtocolInfo)(nil),           // 6: modbee.driver.v1.ProtocolInfo
-	(*DriverCatalog)(nil),          // 7: modbee.driver.v1.DriverCatalog
-	(*ConnectionRef)(nil),          // 8: modbee.driver.v1.ConnectionRef
-	(*ConnectionSpec)(nil),         // 9: modbee.driver.v1.ConnectionSpec
-	(*TestResult)(nil),             // 10: modbee.driver.v1.TestResult
-	(*Said)(nil),                   // 11: modbee.driver.v1.Said
-	(*BrowseRequest)(nil),          // 12: modbee.driver.v1.BrowseRequest
-	(*BrowseNode)(nil),             // 13: modbee.driver.v1.BrowseNode
-	(*ValueText)(nil),              // 14: modbee.driver.v1.ValueText
-	(*ValueTexts)(nil),             // 15: modbee.driver.v1.ValueTexts
-	(*AddressCheck)(nil),           // 16: modbee.driver.v1.AddressCheck
-	(*AddressResult)(nil),          // 17: modbee.driver.v1.AddressResult
-	(*LinkEvent)(nil),              // 18: modbee.driver.v1.LinkEvent
-	(*Item)(nil),                   // 19: modbee.driver.v1.Item
-	(*Value)(nil),                  // 20: modbee.driver.v1.Value
-	(*ReadBatch)(nil),              // 21: modbee.driver.v1.ReadBatch
-	(*ReadResult)(nil),             // 22: modbee.driver.v1.ReadResult
-	(*WriteItem)(nil),              // 23: modbee.driver.v1.WriteItem
-	(*WriteBatch)(nil),             // 24: modbee.driver.v1.WriteBatch
-	(*WriteStatus)(nil),            // 25: modbee.driver.v1.WriteStatus
-	(*WriteResult)(nil),            // 26: modbee.driver.v1.WriteResult
-	(*ScanClass)(nil),              // 27: modbee.driver.v1.ScanClass
-	(*SubscriptionCtl)(nil),        // 28: modbee.driver.v1.SubscriptionCtl
-	(*ValueBatch)(nil),             // 29: modbee.driver.v1.ValueBatch
-	(*DiagRequest)(nil),            // 30: modbee.driver.v1.DiagRequest
-	(*DiagEvent)(nil),              // 31: modbee.driver.v1.DiagEvent
-	(*HostHealth)(nil),             // 32: modbee.driver.v1.HostHealth
-	nil,                            // 33: modbee.driver.v1.DiscoveredDevice.DescriptionValuesEntry
-	nil,                            // 34: modbee.driver.v1.DiscoveredDevice.ViaValuesEntry
-	nil,                            // 35: modbee.driver.v1.DiscoveredDevice.NameValuesEntry
-	nil,                            // 36: modbee.driver.v1.TestResult.ErrorValuesEntry
-	nil,                            // 37: modbee.driver.v1.Said.ValuesEntry
-	nil,                            // 38: modbee.driver.v1.BrowseNode.DescriptionValuesEntry
-	nil,                            // 39: modbee.driver.v1.ValueText.TextsEntry
-	nil,                            // 40: modbee.driver.v1.LinkEvent.ReasonValuesEntry
-	(*SubscriptionCtl_Assign)(nil), // 41: modbee.driver.v1.SubscriptionCtl.Assign
+	(CommandStep)(0),               // 3: modbee.driver.v1.CommandStep
+	(CommandOrigin)(0),             // 4: modbee.driver.v1.CommandOrigin
+	(Choice)(0),                    // 5: modbee.driver.v1.Choice
+	(CommandStage)(0),              // 6: modbee.driver.v1.CommandStage
+	(*DiscoverRequest)(nil),        // 7: modbee.driver.v1.DiscoverRequest
+	(*DiscoveredDevice)(nil),       // 8: modbee.driver.v1.DiscoveredDevice
+	(*Empty)(nil),                  // 9: modbee.driver.v1.Empty
+	(*ProtocolInfo)(nil),           // 10: modbee.driver.v1.ProtocolInfo
+	(*DriverCatalog)(nil),          // 11: modbee.driver.v1.DriverCatalog
+	(*ConnectionRef)(nil),          // 12: modbee.driver.v1.ConnectionRef
+	(*ConnectionSpec)(nil),         // 13: modbee.driver.v1.ConnectionSpec
+	(*TestResult)(nil),             // 14: modbee.driver.v1.TestResult
+	(*Said)(nil),                   // 15: modbee.driver.v1.Said
+	(*BrowseRequest)(nil),          // 16: modbee.driver.v1.BrowseRequest
+	(*BrowseNode)(nil),             // 17: modbee.driver.v1.BrowseNode
+	(*ValueText)(nil),              // 18: modbee.driver.v1.ValueText
+	(*ValueTexts)(nil),             // 19: modbee.driver.v1.ValueTexts
+	(*AddressCheck)(nil),           // 20: modbee.driver.v1.AddressCheck
+	(*AddressResult)(nil),          // 21: modbee.driver.v1.AddressResult
+	(*LinkEvent)(nil),              // 22: modbee.driver.v1.LinkEvent
+	(*Item)(nil),                   // 23: modbee.driver.v1.Item
+	(*Value)(nil),                  // 24: modbee.driver.v1.Value
+	(*ReadBatch)(nil),              // 25: modbee.driver.v1.ReadBatch
+	(*ReadResult)(nil),             // 26: modbee.driver.v1.ReadResult
+	(*WriteItem)(nil),              // 27: modbee.driver.v1.WriteItem
+	(*WriteBatch)(nil),             // 28: modbee.driver.v1.WriteBatch
+	(*WriteStatus)(nil),            // 29: modbee.driver.v1.WriteStatus
+	(*WriteResult)(nil),            // 30: modbee.driver.v1.WriteResult
+	(*CommandOptions)(nil),         // 31: modbee.driver.v1.CommandOptions
+	(*CommandRequest)(nil),         // 32: modbee.driver.v1.CommandRequest
+	(*CommandEvent)(nil),           // 33: modbee.driver.v1.CommandEvent
+	(*CommandCause)(nil),           // 34: modbee.driver.v1.CommandCause
+	(*ScanClass)(nil),              // 35: modbee.driver.v1.ScanClass
+	(*SubscriptionCtl)(nil),        // 36: modbee.driver.v1.SubscriptionCtl
+	(*ValueBatch)(nil),             // 37: modbee.driver.v1.ValueBatch
+	(*DiagRequest)(nil),            // 38: modbee.driver.v1.DiagRequest
+	(*DiagEvent)(nil),              // 39: modbee.driver.v1.DiagEvent
+	(*HostHealth)(nil),             // 40: modbee.driver.v1.HostHealth
+	nil,                            // 41: modbee.driver.v1.DiscoveredDevice.DescriptionValuesEntry
+	nil,                            // 42: modbee.driver.v1.DiscoveredDevice.ViaValuesEntry
+	nil,                            // 43: modbee.driver.v1.DiscoveredDevice.NameValuesEntry
+	nil,                            // 44: modbee.driver.v1.TestResult.ErrorValuesEntry
+	nil,                            // 45: modbee.driver.v1.Said.ValuesEntry
+	nil,                            // 46: modbee.driver.v1.BrowseNode.DescriptionValuesEntry
+	nil,                            // 47: modbee.driver.v1.ValueText.TextsEntry
+	nil,                            // 48: modbee.driver.v1.LinkEvent.ReasonValuesEntry
+	(*SubscriptionCtl_Assign)(nil), // 49: modbee.driver.v1.SubscriptionCtl.Assign
 }
 var file_driver_proto_depIdxs = []int32{
-	33, // 0: modbee.driver.v1.DiscoveredDevice.description_values:type_name -> modbee.driver.v1.DiscoveredDevice.DescriptionValuesEntry
-	34, // 1: modbee.driver.v1.DiscoveredDevice.via_values:type_name -> modbee.driver.v1.DiscoveredDevice.ViaValuesEntry
-	35, // 2: modbee.driver.v1.DiscoveredDevice.name_values:type_name -> modbee.driver.v1.DiscoveredDevice.NameValuesEntry
-	6,  // 3: modbee.driver.v1.DriverCatalog.protocols:type_name -> modbee.driver.v1.ProtocolInfo
-	36, // 4: modbee.driver.v1.TestResult.error_values:type_name -> modbee.driver.v1.TestResult.ErrorValuesEntry
-	11, // 5: modbee.driver.v1.TestResult.identity_words:type_name -> modbee.driver.v1.Said
-	37, // 6: modbee.driver.v1.Said.values:type_name -> modbee.driver.v1.Said.ValuesEntry
-	9,  // 7: modbee.driver.v1.BrowseRequest.connection:type_name -> modbee.driver.v1.ConnectionSpec
+	41, // 0: modbee.driver.v1.DiscoveredDevice.description_values:type_name -> modbee.driver.v1.DiscoveredDevice.DescriptionValuesEntry
+	42, // 1: modbee.driver.v1.DiscoveredDevice.via_values:type_name -> modbee.driver.v1.DiscoveredDevice.ViaValuesEntry
+	43, // 2: modbee.driver.v1.DiscoveredDevice.name_values:type_name -> modbee.driver.v1.DiscoveredDevice.NameValuesEntry
+	10, // 3: modbee.driver.v1.DriverCatalog.protocols:type_name -> modbee.driver.v1.ProtocolInfo
+	44, // 4: modbee.driver.v1.TestResult.error_values:type_name -> modbee.driver.v1.TestResult.ErrorValuesEntry
+	15, // 5: modbee.driver.v1.TestResult.identity_words:type_name -> modbee.driver.v1.Said
+	45, // 6: modbee.driver.v1.Said.values:type_name -> modbee.driver.v1.Said.ValuesEntry
+	13, // 7: modbee.driver.v1.BrowseRequest.connection:type_name -> modbee.driver.v1.ConnectionSpec
 	0,  // 8: modbee.driver.v1.BrowseNode.wire_type:type_name -> modbee.driver.v1.WireType
-	15, // 9: modbee.driver.v1.BrowseNode.value_texts:type_name -> modbee.driver.v1.ValueTexts
-	38, // 10: modbee.driver.v1.BrowseNode.description_values:type_name -> modbee.driver.v1.BrowseNode.DescriptionValuesEntry
-	39, // 11: modbee.driver.v1.ValueText.texts:type_name -> modbee.driver.v1.ValueText.TextsEntry
-	14, // 12: modbee.driver.v1.ValueTexts.entries:type_name -> modbee.driver.v1.ValueText
+	19, // 9: modbee.driver.v1.BrowseNode.value_texts:type_name -> modbee.driver.v1.ValueTexts
+	46, // 10: modbee.driver.v1.BrowseNode.description_values:type_name -> modbee.driver.v1.BrowseNode.DescriptionValuesEntry
+	47, // 11: modbee.driver.v1.ValueText.texts:type_name -> modbee.driver.v1.ValueText.TextsEntry
+	18, // 12: modbee.driver.v1.ValueTexts.entries:type_name -> modbee.driver.v1.ValueText
 	0,  // 13: modbee.driver.v1.AddressCheck.wire_type:type_name -> modbee.driver.v1.WireType
 	2,  // 14: modbee.driver.v1.LinkEvent.state:type_name -> modbee.driver.v1.LinkState
-	40, // 15: modbee.driver.v1.LinkEvent.reason_values:type_name -> modbee.driver.v1.LinkEvent.ReasonValuesEntry
+	48, // 15: modbee.driver.v1.LinkEvent.reason_values:type_name -> modbee.driver.v1.LinkEvent.ReasonValuesEntry
 	0,  // 16: modbee.driver.v1.Item.wire_type:type_name -> modbee.driver.v1.WireType
 	1,  // 17: modbee.driver.v1.Item.byte_order:type_name -> modbee.driver.v1.ByteOrder
 	1,  // 18: modbee.driver.v1.Item.word_order:type_name -> modbee.driver.v1.ByteOrder
-	19, // 19: modbee.driver.v1.ReadBatch.items:type_name -> modbee.driver.v1.Item
-	20, // 20: modbee.driver.v1.ReadResult.values:type_name -> modbee.driver.v1.Value
-	19, // 21: modbee.driver.v1.WriteItem.item:type_name -> modbee.driver.v1.Item
-	20, // 22: modbee.driver.v1.WriteItem.value:type_name -> modbee.driver.v1.Value
-	23, // 23: modbee.driver.v1.WriteBatch.items:type_name -> modbee.driver.v1.WriteItem
-	20, // 24: modbee.driver.v1.WriteStatus.read_back:type_name -> modbee.driver.v1.Value
-	25, // 25: modbee.driver.v1.WriteResult.items:type_name -> modbee.driver.v1.WriteStatus
-	27, // 26: modbee.driver.v1.SubscriptionCtl.scan_classes:type_name -> modbee.driver.v1.ScanClass
-	41, // 27: modbee.driver.v1.SubscriptionCtl.add:type_name -> modbee.driver.v1.SubscriptionCtl.Assign
-	20, // 28: modbee.driver.v1.ValueBatch.values:type_name -> modbee.driver.v1.Value
-	19, // 29: modbee.driver.v1.SubscriptionCtl.Assign.item:type_name -> modbee.driver.v1.Item
-	5,  // 30: modbee.driver.v1.DriverHost.Capabilities:input_type -> modbee.driver.v1.Empty
-	9,  // 31: modbee.driver.v1.DriverHost.Test:input_type -> modbee.driver.v1.ConnectionSpec
-	12, // 32: modbee.driver.v1.DriverHost.Browse:input_type -> modbee.driver.v1.BrowseRequest
-	16, // 33: modbee.driver.v1.DriverHost.ValidateAddress:input_type -> modbee.driver.v1.AddressCheck
-	9,  // 34: modbee.driver.v1.DriverHost.Open:input_type -> modbee.driver.v1.ConnectionSpec
-	8,  // 35: modbee.driver.v1.DriverHost.Close:input_type -> modbee.driver.v1.ConnectionRef
-	21, // 36: modbee.driver.v1.DriverHost.Read:input_type -> modbee.driver.v1.ReadBatch
-	24, // 37: modbee.driver.v1.DriverHost.Write:input_type -> modbee.driver.v1.WriteBatch
-	28, // 38: modbee.driver.v1.DriverHost.Subscribe:input_type -> modbee.driver.v1.SubscriptionCtl
-	30, // 39: modbee.driver.v1.DriverHost.Diagnostics:input_type -> modbee.driver.v1.DiagRequest
-	5,  // 40: modbee.driver.v1.DriverHost.Health:input_type -> modbee.driver.v1.Empty
-	3,  // 41: modbee.driver.v1.DriverHost.Discover:input_type -> modbee.driver.v1.DiscoverRequest
-	7,  // 42: modbee.driver.v1.DriverHost.Capabilities:output_type -> modbee.driver.v1.DriverCatalog
-	10, // 43: modbee.driver.v1.DriverHost.Test:output_type -> modbee.driver.v1.TestResult
-	13, // 44: modbee.driver.v1.DriverHost.Browse:output_type -> modbee.driver.v1.BrowseNode
-	17, // 45: modbee.driver.v1.DriverHost.ValidateAddress:output_type -> modbee.driver.v1.AddressResult
-	18, // 46: modbee.driver.v1.DriverHost.Open:output_type -> modbee.driver.v1.LinkEvent
-	5,  // 47: modbee.driver.v1.DriverHost.Close:output_type -> modbee.driver.v1.Empty
-	22, // 48: modbee.driver.v1.DriverHost.Read:output_type -> modbee.driver.v1.ReadResult
-	26, // 49: modbee.driver.v1.DriverHost.Write:output_type -> modbee.driver.v1.WriteResult
-	29, // 50: modbee.driver.v1.DriverHost.Subscribe:output_type -> modbee.driver.v1.ValueBatch
-	31, // 51: modbee.driver.v1.DriverHost.Diagnostics:output_type -> modbee.driver.v1.DiagEvent
-	32, // 52: modbee.driver.v1.DriverHost.Health:output_type -> modbee.driver.v1.HostHealth
-	4,  // 53: modbee.driver.v1.DriverHost.Discover:output_type -> modbee.driver.v1.DiscoveredDevice
-	42, // [42:54] is the sub-list for method output_type
-	30, // [30:42] is the sub-list for method input_type
-	30, // [30:30] is the sub-list for extension type_name
-	30, // [30:30] is the sub-list for extension extendee
-	0,  // [0:30] is the sub-list for field type_name
+	23, // 19: modbee.driver.v1.ReadBatch.items:type_name -> modbee.driver.v1.Item
+	24, // 20: modbee.driver.v1.ReadResult.values:type_name -> modbee.driver.v1.Value
+	23, // 21: modbee.driver.v1.WriteItem.item:type_name -> modbee.driver.v1.Item
+	24, // 22: modbee.driver.v1.WriteItem.value:type_name -> modbee.driver.v1.Value
+	27, // 23: modbee.driver.v1.WriteBatch.items:type_name -> modbee.driver.v1.WriteItem
+	31, // 24: modbee.driver.v1.WriteBatch.options:type_name -> modbee.driver.v1.CommandOptions
+	24, // 25: modbee.driver.v1.WriteStatus.read_back:type_name -> modbee.driver.v1.Value
+	34, // 26: modbee.driver.v1.WriteStatus.cause:type_name -> modbee.driver.v1.CommandCause
+	29, // 27: modbee.driver.v1.WriteResult.items:type_name -> modbee.driver.v1.WriteStatus
+	4,  // 28: modbee.driver.v1.CommandOptions.origin:type_name -> modbee.driver.v1.CommandOrigin
+	5,  // 29: modbee.driver.v1.CommandOptions.test:type_name -> modbee.driver.v1.Choice
+	5,  // 30: modbee.driver.v1.CommandOptions.interlock_check:type_name -> modbee.driver.v1.Choice
+	5,  // 31: modbee.driver.v1.CommandOptions.synchro_check:type_name -> modbee.driver.v1.Choice
+	3,  // 32: modbee.driver.v1.CommandRequest.step:type_name -> modbee.driver.v1.CommandStep
+	27, // 33: modbee.driver.v1.CommandRequest.command:type_name -> modbee.driver.v1.WriteItem
+	31, // 34: modbee.driver.v1.CommandRequest.options:type_name -> modbee.driver.v1.CommandOptions
+	6,  // 35: modbee.driver.v1.CommandEvent.stage:type_name -> modbee.driver.v1.CommandStage
+	34, // 36: modbee.driver.v1.CommandEvent.cause:type_name -> modbee.driver.v1.CommandCause
+	35, // 37: modbee.driver.v1.SubscriptionCtl.scan_classes:type_name -> modbee.driver.v1.ScanClass
+	49, // 38: modbee.driver.v1.SubscriptionCtl.add:type_name -> modbee.driver.v1.SubscriptionCtl.Assign
+	24, // 39: modbee.driver.v1.ValueBatch.values:type_name -> modbee.driver.v1.Value
+	23, // 40: modbee.driver.v1.SubscriptionCtl.Assign.item:type_name -> modbee.driver.v1.Item
+	9,  // 41: modbee.driver.v1.DriverHost.Capabilities:input_type -> modbee.driver.v1.Empty
+	13, // 42: modbee.driver.v1.DriverHost.Test:input_type -> modbee.driver.v1.ConnectionSpec
+	16, // 43: modbee.driver.v1.DriverHost.Browse:input_type -> modbee.driver.v1.BrowseRequest
+	20, // 44: modbee.driver.v1.DriverHost.ValidateAddress:input_type -> modbee.driver.v1.AddressCheck
+	13, // 45: modbee.driver.v1.DriverHost.Open:input_type -> modbee.driver.v1.ConnectionSpec
+	12, // 46: modbee.driver.v1.DriverHost.Close:input_type -> modbee.driver.v1.ConnectionRef
+	25, // 47: modbee.driver.v1.DriverHost.Read:input_type -> modbee.driver.v1.ReadBatch
+	28, // 48: modbee.driver.v1.DriverHost.Write:input_type -> modbee.driver.v1.WriteBatch
+	36, // 49: modbee.driver.v1.DriverHost.Subscribe:input_type -> modbee.driver.v1.SubscriptionCtl
+	38, // 50: modbee.driver.v1.DriverHost.Diagnostics:input_type -> modbee.driver.v1.DiagRequest
+	9,  // 51: modbee.driver.v1.DriverHost.Health:input_type -> modbee.driver.v1.Empty
+	7,  // 52: modbee.driver.v1.DriverHost.Discover:input_type -> modbee.driver.v1.DiscoverRequest
+	32, // 53: modbee.driver.v1.DriverHost.Command:input_type -> modbee.driver.v1.CommandRequest
+	11, // 54: modbee.driver.v1.DriverHost.Capabilities:output_type -> modbee.driver.v1.DriverCatalog
+	14, // 55: modbee.driver.v1.DriverHost.Test:output_type -> modbee.driver.v1.TestResult
+	17, // 56: modbee.driver.v1.DriverHost.Browse:output_type -> modbee.driver.v1.BrowseNode
+	21, // 57: modbee.driver.v1.DriverHost.ValidateAddress:output_type -> modbee.driver.v1.AddressResult
+	22, // 58: modbee.driver.v1.DriverHost.Open:output_type -> modbee.driver.v1.LinkEvent
+	9,  // 59: modbee.driver.v1.DriverHost.Close:output_type -> modbee.driver.v1.Empty
+	26, // 60: modbee.driver.v1.DriverHost.Read:output_type -> modbee.driver.v1.ReadResult
+	30, // 61: modbee.driver.v1.DriverHost.Write:output_type -> modbee.driver.v1.WriteResult
+	37, // 62: modbee.driver.v1.DriverHost.Subscribe:output_type -> modbee.driver.v1.ValueBatch
+	39, // 63: modbee.driver.v1.DriverHost.Diagnostics:output_type -> modbee.driver.v1.DiagEvent
+	40, // 64: modbee.driver.v1.DriverHost.Health:output_type -> modbee.driver.v1.HostHealth
+	8,  // 65: modbee.driver.v1.DriverHost.Discover:output_type -> modbee.driver.v1.DiscoveredDevice
+	33, // 66: modbee.driver.v1.DriverHost.Command:output_type -> modbee.driver.v1.CommandEvent
+	54, // [54:67] is the sub-list for method output_type
+	41, // [41:54] is the sub-list for method input_type
+	41, // [41:41] is the sub-list for extension type_name
+	41, // [41:41] is the sub-list for extension extendee
+	0,  // [0:41] is the sub-list for field type_name
 }
 
 func init() { file_driver_proto_init() }
@@ -2908,8 +3531,8 @@ func file_driver_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_driver_proto_rawDesc), len(file_driver_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   39,
+			NumEnums:      7,
+			NumMessages:   43,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -47,8 +47,12 @@ func (conn) Read(_ context.Context, items []*pb.Item) ([]*pb.Value, error) {
 	}
 	return out, nil
 }
-func (conn) Write(_ context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
-	return make([]*pb.WriteStatus, len(items)), nil
+func (conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
+	out := make([]*pb.WriteStatus, len(items))
+	for i, w := range items {
+		out[i] = &pb.WriteStatus{ItemId: w.GetItem().GetItemId(), Ok: w.GetItem().GetAddress() != "refused", Error: driver.OptionsOf(ctx).GetIdent()}
+	}
+	return out, nil
 }
 func (conn) Close() error { return nil }
 
@@ -155,5 +159,53 @@ func TestOpenAndSubscribeOverGRPC(t *testing.T) {
 	}
 	if b.GetConnectionId() != "c1" || len(b.GetValues()) != 1 || b.GetValues()[0].GetItemId() != 7 || b.GetValues()[0].GetQuality() != driver.QualityGood {
 		t.Fatalf("got %v", b)
+	}
+}
+
+// A protocol without a selection answers a command's steps all the same: the select and the cancel say that the device
+// holds nothing, the operate is a write.
+func TestACommandsStepsWithoutASelection(t *testing.T) {
+	cl := dial(t, driver.NewHost("fam", "test", plain{typ: "plain"}))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	open, err := cl.Open(ctx, &pb.ConnectionSpec{ConnectionId: "c1", Type: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ev, err := open.Recv(); ev.GetState() != pb.LinkState_UP; ev, err = open.Recv() {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		step    pb.CommandStep
+		address string
+		want    pb.CommandStage
+	}{
+		{pb.CommandStep_SELECT, "x", pb.CommandStage_SELECTED}, {pb.CommandStep_CANCEL, "x", pb.CommandStage_CANCELLED},
+		{pb.CommandStep_OPERATE, "x", pb.CommandStage_ACCEPTED}, {pb.CommandStep_OPERATE, "refused", pb.CommandStage_FAILED},
+	} {
+		s, err := cl.Command(ctx, &pb.CommandRequest{ConnectionId: "c1", Step: c.step, Options: &pb.CommandOptions{Ident: "alice"},
+			Command: &pb.WriteItem{Item: &pb.Item{ItemId: 1, Address: c.address, WireType: pb.WireType_BOOL, BitIndex: -1}, Value: driver.ToValue(1, true, 0)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := s.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.GetStage() != c.want || e.GetDeviceHeld() {
+			t.Errorf("%s of %s: %v", c.step, c.address, e)
+		}
+		if c.want == pb.CommandStage_FAILED && (e.GetCause().GetScheme() != driver.CauseDriver || e.GetCause().GetText() != "alice") {
+			t.Errorf("the refusal carries %v (the write is told who commands)", e.GetCause())
+		}
+		if _, err := s.Recv(); !errors.Is(err, io.EOF) {
+			t.Errorf("%s: then %v", c.step, err)
+		}
+	}
+	none := streamErr(cl.Command(ctx, &pb.CommandRequest{ConnectionId: "c1", Step: pb.CommandStep_SELECT}))
+	if status.Code(none) != codes.InvalidArgument {
+		t.Errorf("a command of no point: %v", none)
 	}
 }
