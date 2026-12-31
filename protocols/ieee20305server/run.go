@@ -70,9 +70,17 @@ func Run(ctx context.Context, c *northbound.Core, version string, port int, pki 
 		case <-time.After(configEvery):
 		}
 	}
+	report := func(s *Server) {
+		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.Call(rctx, http.MethodPost, "/status", s.Status(), nil)
+	}
 	start := func(cfg Config) (*Server, error) {
 		s := New(link, slog.Default(), pki)
 		if err := s.Start(fmt.Sprintf(":%d", port), cfg); err != nil {
+			logf("cannot serve on port %d: %v", port, err)
+			s.Fail("%v", err)
+			report(s)
 			return nil, err
 		}
 		lctx, lcancel := context.WithCancel(ctx)
@@ -86,28 +94,21 @@ func Run(ctx context.Context, c *northbound.Core, version string, port int, pki 
 	}
 	s, err := start(cfg)
 	if err != nil {
-		logf("cannot serve on port %d: %v", port, err)
-		_ = c.Call(context.Background(), http.MethodPost, "/status", map[string]any{"lastError": map[string]any{"at": time.Now(), "message": err.Error()}}, nil)
 		return err
 	}
 	logf("ModBee IEEE 2030.5 server %s listening on port %d", version, port)
-	report := func() {
-		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.Call(rctx, http.MethodPost, "/status", s.Status(), nil)
-	}
 	status := time.NewTicker(statusEvery)
 	defer status.Stop()
 	poll := time.NewTicker(configEvery)
 	defer poll.Stop()
-	report()
+	report(s)
 	for {
 		select {
 		case <-ctx.Done():
 			s.Stop()
 			return nil
 		case <-status.C:
-			report()
+			report(s)
 		case <-poll.C:
 			next, err := link.Config(ctx)
 			if err != nil || next.Version == cfg.Version {
@@ -116,7 +117,6 @@ func Run(ctx context.Context, c *northbound.Core, version string, port int, pki 
 			if restartNeeded(cfg, next) {
 				s.Stop()
 				if s, err = start(next); err != nil {
-					logf("cannot serve on port %d: %v", port, err)
 					return err
 				}
 			} else {
