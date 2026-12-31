@@ -25,7 +25,7 @@ func Shape(w pb.WireType, v float64, raw uint64, texts []string) (any, error) {
 	case pb.WireType_FLOAT32, pb.WireType_FLOAT64:
 		return v, nil
 	}
-	low, high := limits(w)
+	low, high := Limits(w)
 	if v = math.Round(v); v < low || v > high {
 		return nil, fmt.Errorf("%v does not fit a %s", v, strings.ToLower(w.String()))
 	}
@@ -35,7 +35,8 @@ func Shape(w pb.WireType, v float64, raw uint64, texts []string) (any, error) {
 	return uint64(v), nil
 }
 
-func limits(w pb.WireType) (low, high float64) {
+// Limits are the numbers a wire type holds.
+func Limits(w pb.WireType) (low, high float64) {
 	switch w {
 	case pb.WireType_INT8:
 		return math.MinInt8, math.MaxInt8

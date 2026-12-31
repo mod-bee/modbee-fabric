@@ -1,0 +1,380 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package uds
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	canbus "github.com/otfabric/go-canbus"
+	"github.com/otfabric/go-canbus/isotp"
+)
+
+const (
+	defaultTimeout = time.Second
+	// pendingTimeout is how long a control unit that said "not finished yet" has for its next word (P2*).
+	pendingTimeout = 5 * time.Second
+	// busyAgain is when one that said it is busy is asked again.
+	busyAgain = 50 * time.Millisecond
+	// keepAlive is how often a session other than the default one is told that somebody is there: it ends after 5 s
+	// without (S3).
+	keepAlive = 2 * time.Second
+	// silentFor is how long a control unit that did not answer is not asked again, when the connection has others.
+	silentFor = 5 * time.Second
+	// maxMessage is the longest message ISO-TP carries on classical CAN.
+	maxMessage = 4095
+)
+
+// ErrSilent: the control unit does not answer.
+var ErrSilent = errors.New("the control unit does not answer")
+
+// ID names a control unit on the bus: the identifiers of what is sent to it and of what it answers.
+type ID struct {
+	To, From uint32
+	Extended bool // 29-bit identifiers
+}
+
+var idForm = regexp.MustCompile(`(?i)^(?:0x)?([0-9a-f]{1,8})(?:/(?:0x)?([0-9a-f]{1,8}))?$`)
+
+// ParseID reads 7E0, 7E0/7E8 or 18DA10F1. Without the answer's identifier it is the usual one: 8 more, or for 29 bits
+// the two addresses swapped.
+func ParseID(s string) (ID, error) {
+	m := idForm.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return ID{}, fmt.Errorf("a control unit is named by its request identifier (7E0), or with the one it answers on (7E0/7E8), not %q", s)
+	}
+	to, _ := strconv.ParseUint(m[1], 16, 32)
+	id := ID{To: uint32(to), Extended: len(m[1]) > 3}
+	if m[2] != "" {
+		from, _ := strconv.ParseUint(m[2], 16, 32)
+		id.From = uint32(from)
+		id.Extended = id.Extended || len(m[2]) > 3
+	} else {
+		from, ok := id.usual()
+		if !ok {
+			return ID{}, fmt.Errorf("%s: name the identifier it answers on too (%s/…)", m[1], m[1])
+		}
+		id.From = from
+	}
+	limit := uint32(0x7FF)
+	if id.Extended {
+		limit = 0x1FFFFFFF
+	}
+	if id.To > limit || id.From > limit || id.To == id.From {
+		return ID{}, fmt.Errorf("%q is not a pair of CAN identifiers", s)
+	}
+	return id, nil
+}
+
+func (id ID) usual() (uint32, bool) {
+	switch {
+	case !id.Extended:
+		return id.To + 8, id.To+8 <= 0x7FF
+	case id.To>>16 == 0x18DA || id.To>>16 == 0x18CE:
+		return id.To&0xFFFF0000 | id.To&0xFF<<8 | id.To>>8&0xFF, true
+	}
+	return 0, false
+}
+
+func (id ID) String() string {
+	width := 3
+	if id.Extended {
+		width = 8
+	}
+	s := fmt.Sprintf("%0*X", width, id.To)
+	if from, ok := id.usual(); !ok || from != id.From {
+		s += fmt.Sprintf("/%0*X", width, id.From)
+	}
+	return s
+}
+
+// Name is what usually has these identifiers in a road vehicle ("" for others).
+func (id ID) Name() string {
+	switch {
+	case !id.Extended && id.To == 0x7E0, id.Extended && id.To>>8&0xFF == 0x10:
+		return "Engine"
+	case !id.Extended && id.To == 0x7E1, id.Extended && id.To>>8&0xFF == 0x18:
+		return "Transmission"
+	}
+	return ""
+}
+
+// unit is a control unit the connection talks to, one question at a time.
+type unit struct {
+	id   ID
+	c    *conn
+	link *isotp.Conn
+	turn *turn
+
+	mu     sync.Mutex
+	opened bool      // its session is the connection's, and it is unlocked
+	silent time.Time // when it last did not answer
+}
+
+// turn is whose question it is: the connection that is open and a browse or a test beside it do not ask one control unit
+// at once, which it does not take.
+type turn struct {
+	key  string
+	mine chan struct{}
+	refs int
+}
+
+// turns are the program's, by the bus and the control unit.
+var turns = struct {
+	sync.Mutex
+	of map[string]*turn
+}{of: map[string]*turn{}}
+
+func turnOf(where string, id ID) *turn {
+	turns.Lock()
+	defer turns.Unlock()
+	key := where + " " + id.String()
+	t := turns.of[key]
+	if t == nil {
+		t = &turn{key: key, mine: make(chan struct{}, 1)}
+		turns.of[key] = t
+	}
+	t.refs++
+	return t
+}
+
+func (t *turn) leave() {
+	turns.Lock()
+	defer turns.Unlock()
+	if t.refs--; t.refs == 0 {
+		delete(turns.of, t.key)
+	}
+}
+
+func (t *turn) take(ctx context.Context) error {
+	select {
+	case t.mine <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (t *turn) tryTake() bool {
+	select {
+	case t.mine <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (t *turn) give() { <-t.mine }
+
+func (u *unit) close() {
+	_ = u.link.Close()
+	u.turn.leave()
+}
+
+func (c *conn) newUnit(id ID) (*unit, error) {
+	l, err := isotp.Dial(c.bus, isotp.Config{TxID: canbus.ID(id.To), RxID: canbus.ID(id.From), ExtendedIDs: id.Extended,
+		Padding: !c.cfg.NoPadding, FD: c.cfg.Frames == "fd", BRS: c.cfg.BRS, TimeoutBs: c.timeout, TimeoutCr: c.timeout, MaxMessageSize: maxMessage})
+	if err != nil {
+		return nil, err
+	}
+	return &unit{id: id, c: c, link: l, turn: turnOf(c.cfg.Where(), id)}, nil
+}
+
+// echoed is how many bytes of a request its answer repeats after the service.
+func echoed(service byte) int {
+	switch service {
+	case svcRead, svcWrite, svcControl, svcFreeze:
+		return 2
+	case svcRoutine:
+		return 3
+	case svcLive, svcVehicle, svcSession, svcReset, svcFaults, svcSecurity, svcTesterPresent:
+		return 1
+	}
+	return 0
+}
+
+// exchange asks one question, and returns the answer without its service.
+func (u *unit) exchange(ctx context.Context, req []byte) ([]byte, error) {
+	if err := u.turn.take(ctx); err != nil {
+		return nil, err
+	}
+	defer u.turn.give()
+	u.drain()
+	for busy := time.Duration(0); ; busy += busyAgain {
+		if err := u.link.Send(ctx, req); err != nil {
+			switch {
+			case u.c.gone() != nil:
+				return nil, u.c.gone()
+			case ctx.Err() != nil:
+				return nil, ctx.Err()
+			case errors.Is(err, isotp.ErrTimeout):
+				return nil, u.unheard()
+			}
+			return nil, fmt.Errorf("asking the control unit %s: %w", u.id, err)
+		}
+		answer, err := u.answer(ctx, req, time.Now().Add(u.c.timeout))
+		if is(err, codeBusy) && busy < u.c.timeout {
+			if err := pause(ctx, busyAgain); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		return answer, err
+	}
+}
+
+func (u *unit) answer(ctx context.Context, req []byte, deadline time.Time) ([]byte, error) {
+	n := echoed(req[0])
+	for {
+		wait, stop := context.WithDeadline(ctx, deadline)
+		msg, err := u.link.Receive(wait)
+		stop()
+		switch {
+		case err != nil && u.c.gone() != nil:
+			return nil, u.c.gone()
+		case err != nil && ctx.Err() != nil:
+			return nil, ctx.Err()
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, u.unheard()
+		case err != nil:
+			return nil, fmt.Errorf("the control unit %s answers in part: %w", u.id, err)
+		case len(msg) >= 3 && msg[0] == refused && msg[1] == req[0]:
+			if msg[2] == codePending {
+				deadline = time.Now().Add(max(pendingTimeout, u.c.timeout))
+				continue
+			}
+			u.heard()
+			return nil, &Refusal{Service: msg[1], Code: msg[2]}
+		case len(msg) >= 1+n && msg[0] == req[0]+answered && bytes.Equal(msg[1:1+n], req[1:1+n]):
+			u.heard()
+			return msg[1:], nil
+		}
+		// Anything else answers a question somebody else asked, or one given up.
+	}
+}
+
+func (u *unit) heard() {
+	u.mu.Lock()
+	u.silent = time.Time{}
+	u.mu.Unlock()
+}
+
+func (u *unit) unheard() error {
+	u.mu.Lock()
+	u.silent, u.opened = time.Now(), false
+	u.mu.Unlock()
+	return fmt.Errorf("%w (%s, on %s)", ErrSilent, u.id, u.c.cfg.Where())
+}
+
+// drain takes answers that came too late off the link.
+func (u *unit) drain() {
+	now, stop := context.WithCancel(context.Background())
+	stop()
+	for {
+		if _, err := u.link.Receive(now); errors.Is(err, context.Canceled) || errors.Is(err, canbus.ErrClosed) {
+			return
+		}
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ask is exchange in the connection's session. A control unit that fell out of it (it was restarted) is brought back
+// into it, and asked again.
+func (u *unit) ask(ctx context.Context, req ...byte) ([]byte, error) {
+	if !u.c.cfg.special() {
+		return u.exchange(ctx, req)
+	}
+	u.mu.Lock()
+	opened := u.opened
+	u.mu.Unlock()
+	if !opened {
+		if err := u.open(ctx); err != nil {
+			return nil, err
+		}
+	}
+	answer, err := u.exchange(ctx, req)
+	if opened && is(err, codeNotInSession, codeServiceNotNow, codeDenied, codeOutOfRange) && u.lost(ctx, err) {
+		if err := u.open(ctx); err != nil {
+			return nil, err
+		}
+		return u.exchange(ctx, req)
+	}
+	return answer, err
+}
+
+// lost says whether the control unit fell out of the connection's session, or is locked again.
+func (u *unit) lost(ctx context.Context, why error) bool {
+	if is(why, codeDenied) && u.c.cfg.SecurityLevel > 0 {
+		return true
+	}
+	if u.c.cfg.Session <= 1 {
+		return false
+	}
+	b, err := u.exchange(ctx, []byte{svcRead, 0xF1, 0x86}) // the active session
+	return err == nil && len(b) == 3 && b[2] != u.c.cfg.Session || is(err) && is(why, codeNotInSession, codeServiceNotNow)
+}
+
+// unlocked: a seed of zeros says that no key is needed any more.
+func unlocked(seed []byte) bool {
+	return len(seed) > 1 && !slices.ContainsFunc(seed[1:], func(b byte) bool { return b != 0 })
+}
+
+// open brings the control unit into the connection's session, and unlocks it.
+func (u *unit) open(ctx context.Context) error {
+	if s := u.c.cfg.Session; s > 1 {
+		if _, err := u.exchange(ctx, []byte{svcSession, s}); err != nil {
+			return fmt.Errorf("diagnostic session %d: %w", s, err)
+		}
+	}
+	if l := u.c.cfg.SecurityLevel; l > 0 {
+		seed, err := u.exchange(ctx, []byte{svcSecurity, l})
+		if err == nil && !unlocked(seed) {
+			_, err = u.exchange(ctx, append([]byte{svcSecurity, l + 1}, u.c.cfg.key(seed[1:])...))
+		}
+		if err != nil {
+			return fmt.Errorf("security access, level %d: %w", l, err)
+		}
+	}
+	u.mu.Lock()
+	u.opened = true
+	u.mu.Unlock()
+	return nil
+}
+
+// keep tells a control unit in a session that somebody is still there, which it does not answer.
+func (u *unit) keep(ctx context.Context) {
+	u.mu.Lock()
+	opened := u.opened
+	u.mu.Unlock()
+	if !opened || !u.turn.tryTake() {
+		return // a question that is being asked says it too
+	}
+	defer u.turn.give()
+	_ = u.link.Send(ctx, []byte{svcTesterPresent, quiet})
+}
+
+// away says that the control unit did not answer a moment ago.
+func (u *unit) away() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return !u.silent.IsZero() && time.Since(u.silent) < silentFor
+}
