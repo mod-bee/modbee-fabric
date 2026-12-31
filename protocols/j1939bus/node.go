@@ -416,7 +416,17 @@ func (n *Node) claimed(src uint8, name Name) {
 			n.take(src)
 			return
 		}
-		n.replying(answer{PGNAddressClaim, Broadcast, false}, n.saysIt(src)) // the other one gives way
+		n.replying(answer{PGNAddressClaim, Broadcast, false}, func(ctx context.Context) error {
+			err := n.saysIt(src)(ctx) // the other one gives way
+			if err != nil {           // and does not know that it should: the address is in doubt until it was told
+				n.mu.Lock()
+				defer n.mu.Unlock()
+				if n.settled && n.address == src {
+					n.take(src)
+				}
+			}
+			return err
+		})
 		return
 	}
 	n.take(n.free())
