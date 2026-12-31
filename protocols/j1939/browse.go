@@ -127,16 +127,33 @@ func (b *browser) children(parent string, depth int) error {
 	return b.group(parent, p, depth)
 }
 
+// names are the values the device has in a group now, a few of them: the groups' own names say little to who did not
+// learn them.
+func (b *browser) names(pgn uint32, data []byte) string {
+	const few = 4
+	var out []string
+	for _, v := range parameters[pgn] {
+		if _, err := v.take(v.wire(), data); err != nil {
+			continue
+		}
+		if len(out) == few {
+			return strings.Join(out, ", ") + "…"
+		}
+		out = append(out, v.name)
+	}
+	return strings.Join(out, ", ")
+}
+
 // device lists the groups a device has sent.
 func (b *browser) device(parent string, at, depth int) error {
 	c := b.c
 	c.mu.Lock()
 	var heard []uint32
-	size := map[uint32]int{}
+	data := map[uint32][]byte{}
 	for k, m := range c.last {
 		if k.at == at && !network(k.pgn) {
 			heard = append(heard, k.pgn)
-			size[k.pgn] = len(m.data)
+			data[k.pgn] = m.data
 		}
 	}
 	c.mu.Unlock()
@@ -162,7 +179,11 @@ func (b *browser) device(parent string, at, depth int) error {
 			if m != nil {
 				n.Name, n.HasChildren = fmt.Sprintf("%s (%d)", m.Name, pgn), len(m.Signals) > 0
 			}
-			drv.Described(n, drv.Say("a group of {bytes} bytes", "bytes", size[pgn]))
+			if has := b.names(pgn, data[pgn]); m == nil && has != "" {
+				drv.Described(n, drv.Say("{names}; {bytes} bytes", "names", has, "bytes", len(data[pgn])))
+			} else {
+				drv.Described(n, drv.Say("a group of {bytes} bytes", "bytes", len(data[pgn])))
+			}
 			n.Writable = !c.cfg.ListenOnly && j1939bus.ToOne(pgn)
 		}
 		if err := b.node(n, depth); err != nil {
