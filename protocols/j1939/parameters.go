@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,14 +29,41 @@ type parameter struct {
 	field int
 }
 
-var parameters, parameterOf = readParameters(parametersText)
+var allParameters = readParameters(parametersText)
 
-func readParameters(text string) (map[uint32][]*parameter, map[uint32]*parameter) {
+var parameters, parameterOf = indexParameters(allParameters)
+
+// Parameter is one the driver knows by its number.
+type Parameter struct {
+	Number      uint32
+	Name, Group string
+	PGN         uint32
+	Unit        string
+	Wire        pb.WireType
+	// States are the words for the values 0, 1, … of one that is not a number; empty: that value has none.
+	States []string
+}
+
+// Parameters are the ones the driver knows by their number, group by group.
+func Parameters() []Parameter {
+	out := make([]Parameter, len(allParameters))
+	for i, p := range allParameters {
+		out[i] = Parameter{Number: p.spn, Name: p.name, Group: p.group, PGN: p.pgn, Unit: p.unit, Wire: p.wire(), States: slices.Clone(states[p.spn])}
+	}
+	return out
+}
+
+func indexParameters(all []*parameter) (map[uint32][]*parameter, map[uint32]*parameter) {
 	byGroup, byNumber := map[uint32][]*parameter{}, map[uint32]*parameter{}
-	add := func(p *parameter) {
+	for _, p := range all {
 		byGroup[p.pgn] = append(byGroup[p.pgn], p)
 		byNumber[p.spn] = p
 	}
+	return byGroup, byNumber
+}
+
+func readParameters(text string) []*parameter {
+	var out []*parameter
 	for line := range strings.Lines(text) {
 		f := strings.Split(strings.TrimRight(line, "\r\n"), "\t")
 		if strings.HasPrefix(line, "#") || len(f) != 10 {
@@ -45,19 +73,16 @@ func readParameters(text string) (map[uint32][]*parameter, map[uint32]*parameter
 		for _, i := range []int{1, 2, 4, 5, 6, 7, 8} {
 			n[i], _ = strconv.ParseFloat(f[i], 64)
 		}
-		add(&parameter{group: f[0], pgn: uint32(n[1]), spn: uint32(n[2]), name: f[3], byte: int(n[4]), bit: int(n[5]), bits: int(n[6]), scale: n[7], offset: n[8], unit: f[9]})
+		out = append(out, &parameter{group: f[0], pgn: uint32(n[1]), spn: uint32(n[2]), name: f[3], byte: int(n[4]), bit: int(n[5]), bits: int(n[6]), scale: n[7], offset: n[8], unit: f[9]})
 	}
-	for _, p := range []*parameter{
-		{group: "VI", pgn: 65260, spn: 237, name: "Vehicle identification number", field: 1},
-		{group: "CI", pgn: 65259, spn: 586, name: "Make", field: 1},
-		{group: "CI", pgn: 65259, spn: 587, name: "Model", field: 2},
-		{group: "CI", pgn: 65259, spn: 588, name: "Serial number", field: 3},
-		{group: "CI", pgn: 65259, spn: 233, name: "Unit number", field: 4},
-		{group: "SOFT", pgn: 65242, spn: 234, name: "Software identification", field: 1},
-	} {
-		add(p)
-	}
-	return byGroup, byNumber
+	return append(out,
+		&parameter{group: "VI", pgn: 65260, spn: 237, name: "Vehicle identification number", field: 1},
+		&parameter{group: "CI", pgn: 65259, spn: 586, name: "Make", field: 1},
+		&parameter{group: "CI", pgn: 65259, spn: 587, name: "Model", field: 2},
+		&parameter{group: "CI", pgn: 65259, spn: 588, name: "Serial number", field: 3},
+		&parameter{group: "CI", pgn: 65259, spn: 233, name: "Unit number", field: 4},
+		&parameter{group: "SOFT", pgn: 65242, spn: 234, name: "Software identification", field: 1},
+	)
 }
 
 // states are the values that mean something other than a number.
