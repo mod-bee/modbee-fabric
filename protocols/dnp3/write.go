@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 
 	"github.com/otfabric/go-dnp3/app"
 	"github.com/otfabric/go-dnp3/client"
@@ -104,9 +103,7 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		st.Ok = true
 	}
 	for _, mode := range order {
-		if err := c.operateAll(ctx, mode, controls[mode]); err != nil {
-			return nil, err
-		}
+		c.operateAll(ctx, mode, controls[mode])
 	}
 	return out, nil
 }
@@ -134,38 +131,6 @@ func (c *conn) commandOf(it *pb.Item, pv *pb.Value, st *pb.WriteStatus) (outputC
 		mode = modes[c.cfg.Control] // "" is select-operate
 	}
 	return outputCmd{st: st, a: a, cmd: cmd, want: want}, mode, true, nil
-}
-
-// operateAll commands outputs in one request; those the outstation could not take in one (too many objects) are
-// sent again one by one. A latch or a set-point waits until the outstation reports the new status.
-func (c *conn) operateAll(ctx context.Context, mode client.CommandMode, cs []outputCmd) error {
-	cmds := make([]client.Command, len(cs))
-	for i, ct := range cs {
-		cmds[i] = ct.cmd
-	}
-	statuses, err := c.m.Operate(ctx, mode, cmds...)
-	if err != nil && lost(err) {
-		return err
-	}
-	for i, ct := range cs {
-		switch {
-		case i < len(statuses) && statuses[i] == app.StatusSuccess:
-			ct.st.Ok = true
-		case len(cs) > 1 && (i >= len(statuses) || statuses[i] == app.StatusTooManyObjects):
-			if err := c.operateAll(ctx, mode, cs[i:i+1]); err != nil {
-				return err
-			}
-			continue
-		case i < len(statuses):
-			ct.st.Error = fmt.Sprintf("the outstation refused it: %v", statuses[i])
-		default:
-			ct.st.Error = fmt.Sprintf("the outstation refused it: %v", err)
-		}
-		if ct.st.Ok && ct.want != nil {
-			c.confirm(ctx, kinds[ct.a.long].group, ct.a.index, ct.a.key(), ct.want)
-		}
-	}
-	return nil
 }
 
 func (c *conn) writeOne(ctx context.Context, it *pb.Item, pv *pb.Value) error {
@@ -276,23 +241,6 @@ func command(long string, index uint32, w pb.WireType, v any, o tagOptions) (cli
 		return setpoint(app.G41V3, float64(float32(f))), float64(float32(f)), nil
 	}
 	return setpoint(app.G41V4, f), f, nil
-}
-
-// confirm: reads the output's status back until the outstation reports what was commanded (or a few seconds pass) —
-// a command accepted is not yet the plant moved, and a read after the write should read what it did.
-func (c *conn) confirm(ctx context.Context, group uint8, index uint32, k string, want any) {
-	until := time.Now().Add(3 * time.Second)
-	for time.Now().Before(until) && ctx.Err() == nil {
-		res, _ := c.m.Read(ctx, app.IndexRange(app.GV(group, 0), index, index))
-		c.settle(res)
-		c.mu.Lock()
-		r, ok := c.last[k]
-		c.mu.Unlock()
-		if ok && same(r.value, want) {
-			return
-		}
-		time.Sleep(150 * time.Millisecond)
-	}
 }
 
 func same(got, want any) bool {

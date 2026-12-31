@@ -35,16 +35,34 @@ type plant struct {
 	apps     []string
 	written  map[uint8]app.Attribute
 	activate []string
+	refuses  app.CommandStatus // what it answers a control with, when not success
+	stuck    bool              // its outputs keep their state
 }
 
-func (p *plant) Select(context.Context, server.Command) app.CommandStatus { return app.StatusSuccess }
+func (p *plant) operated() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.crobs)
+}
+
+func (p *plant) Select(context.Context, server.Command) app.CommandStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refuses
+}
 
 func (p *plant) Operate(_ context.Context, cmd server.Command, _ server.OperateType) app.CommandStatus {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.refuses != app.StatusSuccess {
+		return p.refuses
+	}
 	switch v := cmd.Value.(type) {
 	case app.CROB:
 		p.crobs = append(p.crobs, v)
+		if p.stuck {
+			break
+		}
 		if v.Op == app.OpLatchOn || v.Op == app.OpLatchOff {
 			_ = p.s.Database().UpdateBinaryOutput(cmd.Index, app.Binary{Value: v.Op == app.OpLatchOn, Flags: app.FlagOnline})
 		}

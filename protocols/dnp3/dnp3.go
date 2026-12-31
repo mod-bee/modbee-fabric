@@ -106,7 +106,7 @@ type Protocol struct{}
 func New() *Protocol { return &Protocol{} }
 
 func (Protocol) Info() *pb.ProtocolInfo {
-	return &pb.ProtocolInfo{Type: "dnp3", Label: "DNP3", Operations: []string{"read", "write", "subscribe", "browse", "test"}}
+	return &pb.ProtocolInfo{Type: "dnp3", Label: "DNP3", Operations: []string{"read", "write", "subscribe", "browse", "test", "select"}}
 }
 
 func (Protocol) Validate(it *pb.Item) (string, error) {
@@ -153,6 +153,7 @@ type conn struct {
 	attrAt    map[string]time.Time
 	listeners map[int]func(string, report)
 	next      int
+	selected  map[string]selection // the outputs selected on the connection, by handle
 
 	failed chan error
 	once   sync.Once
