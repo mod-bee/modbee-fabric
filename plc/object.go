@@ -125,6 +125,14 @@ func (o *objects) failed(node string) bool {
 	return ob != nil && ob.state.Error != ""
 }
 
+// failedWith is whether the node still shows this error (its role has reported nothing since).
+func (o *objects) failedWith(node, why string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	ob := o.nodes[node]
+	return ob != nil && ob.state.Error == why
+}
+
 // byRole is whether the node's role reports its state itself.
 func (o *objects) byRole(node string) bool {
 	o.mu.Lock()

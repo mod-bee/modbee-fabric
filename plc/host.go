@@ -23,6 +23,10 @@ import (
 // StatusEvery is how often the host reports its status (the runtime takes a silence of 15 s for a hang).
 const StatusEvery = time.Second
 
+// A role whose Apply failed is given its configuration again after retryFirst, then after twice as long each time, up
+// to retryMost (an interface that came up later, a port that another program held, a serial adapter plugged in).
+var retryFirst, retryMost = 5 * time.Second, time.Minute
+
 // Host runs the roles of the runtime's configuration over its connection (fd 3).
 type Host struct {
 	Version string
@@ -51,7 +55,9 @@ type running struct {
 	role     Role
 	vars     map[int]bool
 	err      string
-	disabled bool // the program stopped it (its object's xEnable FALSE)
+	disabled bool          // the program stopped it (its object's xEnable FALSE)
+	wait     time.Duration // between the last try and the next; 0: none
+	next     time.Time
 	ctx      context.Context
 	stop     context.CancelFunc
 }
@@ -103,6 +109,7 @@ func (h *Host) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
+			h.again(time.Now())
 			h.sendStatus()
 		case e := <-events:
 			if e.err != nil {
@@ -263,7 +270,7 @@ func (h *Host) configure(ctx context.Context, payload []byte) {
 // start makes the node's role, if it has none, and gives it its configuration. Host goroutine.
 func (h *Host) start(ctx context.Context, r *running) {
 	n := r.node
-	r.err, r.disabled = "", false
+	r.err, r.disabled, r.wait = "", false, 0
 	fresh := false
 	if r.role == nil {
 		f, ok := factory(n.Type)
@@ -284,12 +291,37 @@ func (h *Host) start(ctx context.Context, r *running) {
 	if rr, ok := r.role.(Runner); ok && fresh && h.stop {
 		rr.Running(false) // a new role while the program stops (made again by xEnable, xConfirmError, a new node)
 	}
+	h.apply(r)
+}
+
+// apply gives the role its configuration; when it fails, again later. An error that stays is logged once.
+func (h *Host) apply(r *running) {
+	n, was := r.node, r.err
 	if err := r.role.Apply(r.ctx, n); err != nil {
 		r.err = err.Error()
-		h.Logf("%s: %v", n.Name, err)
+		if r.err != was {
+			h.Logf("%s: %v", n.Name, err)
+		}
 		h.objs.report(n.ID, NodeState{State: StateError, Error: r.err}, false)
-	} else if !h.objs.byRole(n.ID) {
+		r.wait = min(max(2*r.wait, retryFirst), retryMost)
+		r.next = time.Now().Add(r.wait)
+		return
+	}
+	r.err, r.wait = "", 0
+	if was != "" {
+		h.Logf("%s: runs now", n.Name)
+	}
+	if !h.objs.byRole(n.ID) || was != "" && h.objs.failedWith(n.ID, was) {
 		h.objs.report(n.ID, NodeState{State: StateRunning}, false)
+	}
+}
+
+// again: the roles whose Apply failed, whose time it is. Host goroutine.
+func (h *Host) again(now time.Time) {
+	for _, r := range h.nodes {
+		if r.role != nil && r.wait > 0 && !now.Before(r.next) {
+			h.apply(r)
+		}
 	}
 }
 
@@ -297,7 +329,7 @@ func (h *Host) start(ctx context.Context, r *running) {
 func (h *Host) disable(r *running) {
 	h.close(r)
 	r.role, r.stop, r.env = nil, nil, nil
-	r.disabled, r.err = true, "stopped by the program (xEnable FALSE)"
+	r.disabled, r.err, r.wait = true, "stopped by the program (xEnable FALSE)", 0
 	h.objs.report(r.node.ID, NodeState{State: StateDisabled}, false)
 }
 
