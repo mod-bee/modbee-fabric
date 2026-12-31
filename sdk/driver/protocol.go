@@ -53,10 +53,14 @@ type Conn interface {
 
 // BitWriter is a Conn whose device can change one bit of an integer itself, nothing else touched. `done` false: this device
 // cannot, or not this point, and nothing was written; the host then writes the integer whole. A Conn that writes bits by
-// addresses of their own answers for them in Write: an item with `alone` it could only write whole is refused (Shared).
+// addresses of their own answers for them in Write (AloneWriter).
 type BitWriter interface {
 	WriteBit(ctx context.Context, it *pb.Item, on bool) (st *pb.WriteStatus, done bool, err error)
 }
+
+// AloneWriter is a Conn whose Write heeds WriteItem.alone for the bits its protocol addresses itself (a BOOL item with a bit
+// index). For a Conn that does not say so, the host refuses to write such a bit alone.
+type AloneWriter interface{ WritesAlone() }
 
 // Planner is a Conn that prepares the read of a fixed set of items once (their addresses parsed, their requests
 // packed) and reads by that plan at every scan. The host plans a scan class's items when the class starts and again

@@ -68,4 +68,9 @@ func TestABitIsWrittenAloneOrNotAtAll(t *testing.T) {
 	if err != nil || res[0].GetOk() || res[0].GetCause().GetCode() != CauseShared || c.regs["R1"] != 0b1001 {
 		t.Fatalf("%v %v, register %b", res, err, c.regs["R1"])
 	}
+	// A bit the protocol addresses itself, on a driver that does not say that it writes one alone.
+	w.Item.WireType = pb.WireType_BOOL
+	if res, err = l.write(context.Background(), []*pb.WriteItem{w}); err != nil || res[0].GetCause().GetCode() != CauseShared || c.regs["R1"] != 0b1001 {
+		t.Fatalf("%v %v, register %b", res, err, c.regs["R1"])
+	}
 }

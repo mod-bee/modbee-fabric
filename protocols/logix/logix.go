@@ -261,6 +261,9 @@ type conn struct {
 	lastReset  int64
 }
 
+// WritesAlone: a bit addressed as one is written alone, or refused (drv.AloneWriter).
+func (c *conn) WritesAlone() {}
+
 func (c *conn) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()

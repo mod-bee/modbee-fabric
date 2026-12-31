@@ -278,6 +278,9 @@ type conn struct {
 	cfg Config
 }
 
+// WritesAlone: a bit addressed as one is written alone, or refused (drv.AloneWriter).
+func (c *conn) WritesAlone() {}
+
 func (c *conn) Close() error { return c.cl.Close() }
 
 // maxBlock: the bytes one block's answer holds within the negotiated PDU.

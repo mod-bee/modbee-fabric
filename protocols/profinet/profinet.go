@@ -242,6 +242,9 @@ func (c *conn) tell() {
 	c.mu.Unlock()
 }
 
+// WritesAlone: a bit addressed as one is written alone, or refused (drv.AloneWriter); an output keeps its other bits as the gateway sends them already, each cycle.
+func (c *conn) WritesAlone() {}
+
 func (c *conn) Close() error {
 	c.closeOnce.Do(func() {
 		if c.dev != nil {

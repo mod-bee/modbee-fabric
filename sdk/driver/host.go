@@ -823,6 +823,10 @@ func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) ([]*pb.Write
 	var at []int
 	for i, w := range items {
 		if !IsBit(w.GetItem()) {
+			if _, heeds := c.(AloneWriter); w.GetAlone() && !heeds && w.GetItem().GetWireType() == pb.WireType_BOOL && w.GetItem().GetBitIndex() >= 0 {
+				out[i] = sharedStatus(w.GetItem())
+				continue
+			}
 			plain, at = append(plain, w), append(at, i)
 			continue
 		}
@@ -848,6 +852,11 @@ func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) ([]*pb.Write
 	return out, nil
 }
 
+func sharedStatus(it *pb.Item) *pb.WriteStatus {
+	err := Shared(it.GetAddress())
+	return &pb.WriteStatus{ItemId: it.GetItemId(), Error: err.Error(), Cause: CauseOf(err)}
+}
+
 // writeBit writes one bit of an integer: in the device where the protocol can (BitWriter), else the integer is read, the
 // bit changed and the integer written, which an item written alone does not allow. A refusal is the item's status; an
 // error is the connection's.
@@ -871,8 +880,7 @@ func (l *link) writeBit(ctx context.Context, c Conn, w *pb.WriteItem) (*pb.Write
 		}
 	}
 	if w.GetAlone() {
-		err := Shared(it.GetAddress())
-		return &pb.WriteStatus{ItemId: it.GetItemId(), Error: err.Error(), Cause: CauseOf(err)}, nil
+		return sharedStatus(it), nil
 	}
 	done, err := l.bits.Take(ctx)
 	if err != nil {

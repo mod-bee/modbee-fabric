@@ -317,6 +317,9 @@ type conn struct {
 	bits  drv.Turn
 }
 
+// WritesAlone: a bit addressed as one is written alone, or refused (drv.AloneWriter).
+func (c *conn) WritesAlone() {}
+
 func (c *conn) Close() error { return c.line.leave() }
 
 // unitOf: the unit a point's requests name.
