@@ -12,6 +12,8 @@ import (
 	"time"
 
 	canbus "github.com/otfabric/go-canbus"
+
+	"github.com/mod-bee/modbee-fabric/protocols/canlink"
 )
 
 // claimWait is how long a claim stands before the address may be used: a node that wants it too has answered by then.
@@ -20,11 +22,14 @@ const claimWait = 250 * time.Millisecond
 // sendBudget is the longest a frame the node sends by itself waits for the bus.
 const sendBudget = 200 * time.Millisecond
 
+// claimAgain is how long after a claim that could not be sent it is sent again.
+const claimAgain = time.Second
+
 // The addresses a node may choose from by itself.
 const firstFree, lastFree = 128, 247
 
 // ErrNoAddress: the node has no address, so it can send nothing.
-var ErrNoAddress = errors.New("the gateway has no address on the J1939 network")
+var ErrNoAddress = errors.New("no address on the J1939 network")
 
 // Config is what a node is.
 type Config struct {
@@ -39,7 +44,7 @@ type Config struct {
 	// what the node sends itself. It is called in the order they came, and must not wait.
 	OnMessage func(Message)
 	// Answer gives the bytes of a group the node was asked for; false: it does not have it. No bytes: a request to do
-	// something (to clear its faults), which it did. Nil: it has none.
+	// something (to clear its faults), which it did. Nil: it has none. It is called as OnMessage is, and must not wait.
 	Answer func(pgn uint32) ([]byte, bool)
 }
 
@@ -74,6 +79,14 @@ type Node struct {
 	out      map[session]chan control
 	turns    map[session]chan struct{}
 	outbox   chan canbus.Frame
+	answers  map[answer]bool // the ones on their way
+}
+
+// answer is what somebody is sent who asked: a group, or whether the node has it or did it.
+type answer struct {
+	pgn uint32
+	dst uint8
+	ack bool
 }
 
 // Start puts a node on a bus. It returns when the node has an address, or listens. The bus stays the caller's.
@@ -87,7 +100,7 @@ func Start(ctx context.Context, bus *canbus.Bus, cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{bus: bus, sub: sub, cfg: cfg, max: cfg.MaxMessage, address: Null, peers: map[uint8]*Peer{},
-		in: map[session]*incoming{}, out: map[session]chan control{}, turns: map[session]chan struct{}{}, outbox: make(chan canbus.Frame, 64)}
+		in: map[session]*incoming{}, out: map[session]chan control{}, turns: map[session]chan struct{}{}, answers: map[answer]bool{}, outbox: make(chan canbus.Frame, 64)}
 	if n.max == 0 {
 		n.max = 1 << 16
 	}
@@ -177,23 +190,43 @@ func (n *Node) take(a uint8) {
 	}
 	this := n.claim
 	n.wg.Go(func() {
-		ctx, cancel := context.WithTimeout(n.run, sendBudget)
-		err := n.frame(ctx, 6, PGNAddressClaim, Broadcast, a, n.cfg.Name.bytes())
-		cancel()
-		if err == nil && a != Null {
-			err = wait(n.run, claimWait)
+		for n.claims(this, a) {
+			if wait(n.run, claimAgain) != nil {
+				return
+			}
 		}
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		if this != n.claim {
-			return
-		}
-		if n.lost == nil {
-			n.settled, n.lost = err == nil, err
-		}
-		close(n.settling)
-		n.settling = make(chan struct{})
 	})
+}
+
+// claims sends the claim and lets it stand; true: it was not sent (the bus is busy or has a fault), and is to be sent
+// again. Until then the node has no address, for that reason.
+func (n *Node) claims(this int, a uint8) (again bool) {
+	n.mu.Lock()
+	current := this == n.claim
+	n.mu.Unlock()
+	if !current {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(n.run, sendBudget)
+	err := n.frame(ctx, 6, PGNAddressClaim, Broadcast, a, n.cfg.Name.bytes())
+	cancel()
+	sent := err == nil
+	if !sent {
+		err = fmt.Errorf("address %d could not be claimed: %w", a, err)
+	} else if a != Null {
+		err = wait(n.run, claimWait)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if this != n.claim {
+		return false
+	}
+	if a != Null {
+		n.settled, n.lost = err == nil, err
+	}
+	close(n.settling)
+	n.settling = make(chan struct{})
+	return !sent && a != Null && n.run.Err() == nil && n.bus.Err() == nil
 }
 
 // Address is the node's address; an error when it has none (now).
@@ -272,11 +305,7 @@ func (n *Node) receive() {
 		if err != nil {
 			return
 		}
-		at := f.Timestamp
-		if at.IsZero() {
-			at = time.Now()
-		}
-		n.take1(uint32(f.ID), f.Data[:min(f.Len, 8)], at)
+		n.take1(uint32(f.ID), f.Data[:min(f.Len, 8)], canlink.Received(f.Timestamp))
 	}
 }
 
@@ -324,7 +353,7 @@ func (n *Node) deliver(m Message, mine bool) {
 		n.claimed(m.Src, nameOf(m.Data))
 	case m.PGN == PGNRequest && len(m.Data) >= 3 && !n.cfg.Listen && (mine || m.Dst == Broadcast):
 		n.asked(pgnAt(m.Data), m.Src, m.Dst)
-	case m.PGN == PGNCommanded && len(m.Data) >= 9 && !n.cfg.Listen && nameOf(m.Data) == n.cfg.Name && m.Data[8] < Null:
+	case m.PGN == PGNCommanded && len(m.Data) >= 9 && !n.cfg.Listen && nameOf(m.Data) == n.cfg.Name && m.Data[8] < Null && n.cfg.Name.Identity().Arbitrary:
 		n.mu.Lock()
 		if n.address != m.Data[8] {
 			n.take(m.Data[8])
@@ -370,7 +399,7 @@ func (n *Node) asked(pgn uint32, from, to uint8) {
 		if address != Null && !settled {
 			return // the claim is on its way
 		}
-		n.reply(func(ctx context.Context) error {
+		n.reply(answer{PGNAddressClaim, Broadcast, false}, func(ctx context.Context) error {
 			return n.frame(ctx, 6, PGNAddressClaim, Broadcast, address, n.cfg.Name.bytes())
 		})
 		return
@@ -387,7 +416,7 @@ func (n *Node) asked(pgn uint32, from, to uint8) {
 		if to == Broadcast {
 			return
 		}
-		n.reply(func(ctx context.Context) error {
+		n.reply(answer{pgn, from, true}, func(ctx context.Context) error {
 			b := []byte{control, 0xFF, 0xFF, 0xFF, from, 0, 0, 0}
 			putPGN(b[5:], pgn)
 			return n.frame(ctx, 6, PGNAck, Broadcast, address, b)
@@ -403,7 +432,7 @@ func (n *Node) asked(pgn uint32, from, to uint8) {
 		} else {
 			dst = Broadcast
 		}
-		n.reply(func(context.Context) error {
+		n.reply(answer{pgn, dst, false}, func(context.Context) error {
 			return n.Send(n.run, Message{PGN: pgn, Priority: 6, Dst: dst, Data: data})
 		})
 	default:
@@ -411,14 +440,21 @@ func (n *Node) asked(pgn uint32, from, to uint8) {
 	}
 }
 
-// reply sends beside the receiver, which must not wait for the bus.
-func (n *Node) reply(send func(context.Context) error) {
+// reply sends beside the receiver, which must not wait for the bus. While an answer is on its way, the same one is not
+// sent again: a long one takes longer than some wait before they ask again.
+func (n *Node) reply(a answer, send func(context.Context) error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.run.Err() != nil {
+	if n.run.Err() != nil || n.answers[a] {
 		return
 	}
+	n.answers[a] = true
 	n.wg.Go(func() {
+		defer func() {
+			n.mu.Lock()
+			delete(n.answers, a)
+			n.mu.Unlock()
+		}()
 		ctx, cancel := context.WithTimeout(n.run, sendBudget)
 		defer cancel()
 		_ = send(ctx) // who asked asks again

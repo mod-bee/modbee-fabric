@@ -236,7 +236,7 @@ func (c *conn) receive() {
 		switch {
 		case isXL:
 			k = key{id: uint32(x.Priority), xl: true, vcid: x.VCID}
-			fr = frame{data: x.Data, at: received(x.Timestamp), sdt: x.SDT, af: x.AF}
+			fr = frame{data: x.Data, at: canlink.Received(x.Timestamp), sdt: x.SDT, af: x.AF}
 		case f.IsError():
 			if info, ok := canbus.ParseError(&f); ok && info.CountersValid {
 				c.mu.Lock()
@@ -248,7 +248,7 @@ func (c *conn) receive() {
 			continue
 		default:
 			k = key{id: uint32(f.ID), ext: f.IsExtended()}
-			fr = frame{data: slices.Clone(f.Payload()), at: received(f.Timestamp), fd: f.IsFD(), brs: f.Flags&canbus.FlagBRS != 0}
+			fr = frame{data: slices.Clone(f.Payload()), at: canlink.Received(f.Timestamp), fd: f.IsFD(), brs: f.Flags&canbus.FlagBRS != 0}
 		}
 		c.mu.Lock()
 		_, known := c.last[source{k: k}]
@@ -258,15 +258,6 @@ func (c *conn) receive() {
 			c.onFrame(source{k: k}, fr)
 		}
 	}
-}
-
-// received is a frame's time: the transport's (the kernel's SO_TIMESTAMPNS, wall-clock time, for SocketCAN), else now
-// (slcan gives none).
-func received(t time.Time) time.Time {
-	if t.IsZero() {
-		return time.Now()
-	}
-	return t
 }
 
 // Identity: what the gateway is on.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -54,18 +55,38 @@ func inTime(t *testing.T, f func(t *testing.T, w *network)) {
 	})
 }
 
+// deaf is a way to the bus that can stop sending, as a controller does whose queue is full.
+type deaf struct {
+	canbus.Transport
+	on atomic.Bool
+}
+
+func (d *deaf) Send(ctx context.Context, f *canbus.Frame) error {
+	if d.on.Load() {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return d.Transport.Send(ctx, f)
+}
+
 func (w *network) bus() *canbus.Bus {
+	b, _ := w.busThatStops()
+	return b
+}
+
+func (w *network) busThatStops() (*canbus.Bus, *deaf) {
 	w.t.Helper()
 	p, err := w.vb.Open()
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	b, err := canbus.NewBus(p)
+	d := &deaf{Transport: p}
+	b, err := canbus.NewBus(d)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	w.t.Cleanup(func() { _ = b.Close() })
-	return b
+	return b, d
 }
 
 func (w *network) try(cfg Config) (*Node, *heard, error) {
@@ -170,6 +191,51 @@ func TestANodeThatLosesItsAddressSendsNothing(t *testing.T) {
 		time.Sleep(time.Second)
 		if err := n.Send(t.Context(), Message{PGN: 61444, Priority: 3, Dst: Broadcast, Data: long(8)}); !errors.Is(err, ErrNoAddress) {
 			t.Errorf("sent: %v", err)
+		}
+	})
+}
+
+func TestAClaimThatWasNotSentIsSentAgain(t *testing.T) {
+	inTime(t, func(t *testing.T, w *network) {
+		b, d := w.busThatStops()
+		n, err := Start(t.Context(), b, Config{Name: name(t, 1, false), Address: 40})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer n.Close()
+		d.on.Store(true)
+		other, _ := w.node(Config{Name: name(t, 2, false), Address: 40}) // nobody says that it is taken
+		time.Sleep(5 * time.Second)
+		if _, err := n.Address(); err == nil || errors.Is(err, ErrNoAddress) || !strings.Contains(err.Error(), "could not be claimed") {
+			t.Errorf("while the bus takes nothing: %v", err)
+		}
+		d.on.Store(false)
+		time.Sleep(2 * time.Second)
+		at(t, n, 40)
+		if _, err := other.Address(); !errors.Is(err, ErrNoAddress) {
+			t.Errorf("the other did not give way: %v", err)
+		}
+	})
+}
+
+func TestAnAnswerOnItsWayIsNotSentTwice(t *testing.T) {
+	inTime(t, func(t *testing.T, w *network) {
+		a, h := w.node(Config{Name: name(t, 1, false), Address: 1})
+		w.node(Config{Name: name(t, 2, false), Address: 2, Answer: func(uint32) ([]byte, bool) { return long(100), true }})
+		for range 50 { // 5 s; each answer to everybody takes 0.75 s
+			if err := a.Request(t.Context(), 65242, Broadcast); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(1500 * time.Millisecond)
+		n := len(h.of(65242))
+		if n < 3 || n > 8 {
+			t.Errorf("%d answers in 5 s", n)
+		}
+		time.Sleep(10 * time.Second)
+		if later := len(h.of(65242)); later != n {
+			t.Errorf("%d answers were still waiting", later-n)
 		}
 	})
 }
@@ -329,6 +395,12 @@ func TestACommandedAddressIsTaken(t *testing.T) {
 		}
 		time.Sleep(time.Second)
 		at(t, b, 77)
+		at(t, a, 1)
+		// One whose address is fixed keeps it.
+		if err := b.Send(t.Context(), Message{PGN: PGNCommanded, Priority: 6, Dst: Broadcast, Data: append(name(t, 1, false).bytes(), 78)}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
 		at(t, a, 1)
 	})
 }

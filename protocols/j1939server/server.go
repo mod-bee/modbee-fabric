@@ -12,7 +12,6 @@ package j1939server
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -245,7 +244,7 @@ func (s *Server) Up() bool {
 		s.Stop()
 		return false
 	}
-	if _, err := n.Address(); errors.Is(err, j1939bus.ErrNoAddress) {
+	if _, err := n.Address(); err != nil {
 		s.Fail("%v", err)
 	}
 	if err := can.RecoverBusOff(c.cfg.Link, "classic", c.cfg.Managed); err != nil && c.cfg.Managed.Manage {
