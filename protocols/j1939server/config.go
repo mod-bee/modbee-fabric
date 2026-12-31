@@ -113,8 +113,8 @@ func readFault(address string) (*fault, error) {
 	}
 	spn, _ := strconv.Atoi(m[1])
 	fmi, _ := strconv.Atoi(m[2])
-	if spn >= 1<<19 || fmi > 31 {
-		return nil, fmt.Errorf("%s: a parameter's number is 0 to %d, a failure mode's 0 to 31", address, 1<<19-1)
+	if spn == 0 || spn >= 1<<19 || fmi > 31 {
+		return nil, fmt.Errorf("%s: a parameter's number is 1 to %d, a failure mode's 0 to 31", address, 1<<19-1)
 	}
 	return &fault{Fault: j1939.Fault{SPN: uint32(spn), FMI: uint8(fmi)}, lamp: j1939.Lamps()[cmp.Or(strings.ToLower(m[3]), "warning")]}, nil
 }
