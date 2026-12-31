@@ -430,7 +430,11 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 	out := make([]*pb.WriteStatus, len(items))
 	for i, w := range items {
 		id := w.GetItem().GetItemId()
+		before := c.line.lost.Load()
 		err := c.writeOne(ctx, w)
+		if errors.Is(err, context.Canceled) && c.line.lost.Load() == before {
+			err = drv.NeverSent(err)
+		}
 		if err != nil && !refused(err) && !errors.Is(err, errRefused) && drv.CauseOf(err) == nil {
 			return nil, err // the connection failed
 		}

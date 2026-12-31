@@ -3,7 +3,12 @@
 
 package driver
 
-import "sync"
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
 
 // underWay counts what is being written, and tells when all of it that was there at a moment has ended.
 type underWay struct {
@@ -60,4 +65,28 @@ func (u *underWay) ended() <-chan struct{} {
 	}
 	u.wait = append(u.wait, s)
 	return s.done
+}
+
+// end ends a write that was given back with err. Called off before its device answered, it may still act there, unless the
+// driver says that nothing of it was sent (NeverSent): it is under way until its own time is up.
+func (u *underWay) end(ctx context.Context, err error, leave func()) {
+	var never neverSent
+	if until, ok := ctx.Deadline(); ok && err != nil && errors.Is(ctx.Err(), context.Canceled) && !errors.As(err, &never) {
+		time.AfterFunc(time.Until(until), leave)
+		return
+	}
+	leave()
+}
+
+type neverSent struct{ error }
+
+func (e neverSent) Unwrap() error { return e.error }
+
+// NeverSent marks the error of a write that was called off (its context cancelled) while it waited for its turn: nothing
+// of it left for the device.
+func NeverSent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return neverSent{err}
 }

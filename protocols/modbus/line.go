@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/bits"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	gomodbus "github.com/otfabric/go-modbus"
@@ -32,7 +33,23 @@ type line struct {
 	shared bool
 	// check says what the serial port saw when a request on it failed.
 	check *serialtext.LineCheck
+	lost  *lost
 }
+
+// lost counts the requests on a line that began and were not answered: a write called off with none of them more was still
+// waiting for its turn.
+type lost struct{ atomic.Int64 }
+
+func (l *lost) OnAttempt(_ uint8, _ gomodbus.FunctionCode, _ int, _ time.Duration, err error) {
+	if err != nil && !refused(err) {
+		l.Add(1)
+	}
+}
+func (*lost) OnRetryDial(int, time.Duration, error)                      {}
+func (*lost) OnRequest(uint8, gomodbus.FunctionCode)                     {}
+func (*lost) OnResponse(uint8, gomodbus.FunctionCode, time.Duration)     {}
+func (*lost) OnError(uint8, gomodbus.FunctionCode, time.Duration, error) {}
+func (*lost) OnTimeout(uint8, gomodbus.FunctionCode, time.Duration)      {}
 
 var (
 	linesMu sync.Mutex
@@ -79,8 +96,10 @@ func openLine(ctx context.Context, e endpoint, o lineOptions, shared bool) (*lin
 		l.refs++
 		return l, nil
 	}
+	unanswered := &lost{}
 	conf := gomodbus.Config{
-		URL: e.url, Speed: e.speed, DataBits: e.dataBits, Parity: e.parity, StopBits: e.stopBits, SerialVerifySettings: e.verify,
+		Metrics: unanswered,
+		URL:     e.url, Speed: e.speed, DataBits: e.dataBits, Parity: e.parity, StopBits: e.stopBits, SerialVerifySettings: e.verify,
 		SerialFlowControl: e.flow, SerialRS485: e.rs485,
 		Timeout: o.timeout, DialTimeout: o.timeout, TLSClientCert: e.cert, TLSRootCAs: e.roots, MaxConns: o.conns,
 		AllowedFunctionCodes: o.allowed, PDUTap: gomodbus.PDUTapFunc(trace),
@@ -99,7 +118,7 @@ func openLine(ctx context.Context, e endpoint, o lineOptions, shared bool) (*lin
 	if err := cl.OpenContext(ctx); err != nil {
 		return nil, err
 	}
-	l := &line{key: e.key(), cl: cl, refs: 1, shared: shared, check: &serialtext.LineCheck{Flow: e.flow}}
+	l := &line{key: e.key(), cl: cl, lost: unanswered, refs: 1, shared: shared, check: &serialtext.LineCheck{Flow: e.flow}}
 	if shared {
 		lines[l.key] = l
 	}
@@ -358,7 +377,11 @@ func (c *conn) WriteBit(ctx context.Context, it *pb.Item, on bool) (*pb.WriteSta
 	if !ok {
 		return nil, false, nil
 	}
+	before := c.line.lost.Load()
 	done, err := c.maskBit(ctx, u, a.Number+at, mask, on)
+	if errors.Is(err, context.Canceled) && c.line.lost.Load() == before {
+		err = drv.NeverSent(err)
+	}
 	switch {
 	case err == nil:
 		return &pb.WriteStatus{ItemId: it.GetItemId(), Ok: true}, done, nil

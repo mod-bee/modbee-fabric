@@ -80,7 +80,7 @@ type DriverHostClient interface {
 	// with `device_held` false: whoever selects keeps the selection itself.
 	Command(ctx context.Context, in *CommandRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CommandEvent], error)
 	// Answers once every write and command step of a connection that was under way when it was asked has ended in the
-	// driver, those their caller gave up included: nothing of them reaches the device afterwards.
+	// driver. One its caller gave up counts too: until it is certain that it was not sent, or its own time is up.
 	Settle(ctx context.Context, in *ConnectionRef, opts ...grpc.CallOption) (*Empty, error)
 }
 
@@ -312,7 +312,7 @@ type DriverHostServer interface {
 	// with `device_held` false: whoever selects keeps the selection itself.
 	Command(*CommandRequest, grpc.ServerStreamingServer[CommandEvent]) error
 	// Answers once every write and command step of a connection that was under way when it was asked has ended in the
-	// driver, those their caller gave up included: nothing of them reaches the device afterwards.
+	// driver. One its caller gave up counts too: until it is certain that it was not sent, or its own time is up.
 	Settle(context.Context, *ConnectionRef) (*Empty, error)
 	mustEmbedUnimplementedDriverHostServer()
 }

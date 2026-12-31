@@ -42,7 +42,7 @@ service DriverHost {
   // with `device_held` false: whoever selects keeps the selection itself.
   rpc Command(CommandRequest) returns (stream CommandEvent);
   // Answers once every write and command step of a connection that was under way when it was asked has ended in the
-  // driver, those their caller gave up included: nothing of them reaches the device afterwards.
+  // driver. One its caller gave up counts too: until it is certain that it was not sent, or its own time is up.
   rpc Settle(ConnectionRef) returns (Empty);
 }
 

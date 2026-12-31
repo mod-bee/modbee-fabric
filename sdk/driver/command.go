@@ -147,14 +147,16 @@ func (h *Host) Command(req *pb.CommandRequest, stream SendStream[pb.CommandEvent
 	return nil
 }
 
-func (l *link) step(ctx context.Context, req *pb.CommandRequest, send func(*pb.CommandEvent) error) error {
+func (l *link) step(ctx context.Context, req *pb.CommandRequest, send func(*pb.CommandEvent) error) (err error) {
 	id := l.spec.GetConnectionId()
 	c, _ := l.current()
 	if c == nil {
 		return fmt.Errorf("%s is not connected", id)
 	}
 	leave := l.underWay.enter()
-	defer leave()
+	asked, over := context.WithTimeout(ctx, stepAnswer) // the end is followed for longer
+	defer over()
+	defer func() { l.underWay.end(asked, err, leave) }()
 	ctx = WithOptions(withConnection(ctx, id), req.GetOptions())
 	Trace(id, "", nil, fmt.Sprintf("%s %s", req.GetStep(), req.GetCommand().GetItem().GetAddress()))
 	told := send
@@ -165,7 +167,6 @@ func (l *link) step(ctx context.Context, req *pb.CommandRequest, send func(*pb.C
 		}
 		return told(e)
 	}
-	var err error
 	if s, ok := c.(Stepper); ok && !IsBit(req.GetCommand().GetItem()) {
 		err = s.Step(ctx, req, send)
 	} else {

@@ -228,4 +228,19 @@ func TestAWaitingWriteThatIsCalledOffIsNeverSent(t *testing.T) {
 	if v := value(t, h, word); fmt.Sprint(v) != "0" || taken != 1 {
 		t.Fatalf("the word is %v, on %d connections", v, taken)
 	}
+	// Called off once it has left, it may still act: it is under way until its time is up.
+	ctx, cancel := context.WithCancel(context.Background())
+	began := time.Now()
+	go func() {
+		w := &pb.WriteItem{Item: word, Value: drv.ToValue(1, int64(8), 0)}
+		_, _ = h.Write(ctx, &pb.WriteBatch{ConnectionId: "plc1", Items: []*pb.WriteItem{w}, TimeoutMs: 700})
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	if _, err := h.Settle(context.Background(), &pb.ConnectionRef{ConnectionId: "plc1"}); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took < 650*time.Millisecond || took > 900*time.Millisecond {
+		t.Fatalf("a write called off on its way was over after %s", took)
+	}
 }

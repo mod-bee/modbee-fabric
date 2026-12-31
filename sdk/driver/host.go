@@ -811,8 +811,9 @@ func (l *link) write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 	return out, err
 }
 
-func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
-	defer l.underWay.enter()()
+func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) (_ []*pb.WriteStatus, err error) {
+	leave := l.underWay.enter()
+	defer func() { l.underWay.end(ctx, err, leave) }()
 	c, _ := l.current()
 	if c == nil {
 		return nil, fmt.Errorf("%s is not connected", l.spec.GetConnectionId())
@@ -884,13 +885,13 @@ func (l *link) writeBit(ctx context.Context, c Conn, w *pb.WriteItem) (*pb.Write
 	}
 	done, err := l.bits.Take(ctx)
 	if err != nil {
-		return nil, err
+		return nil, NeverSent(err)
 	}
 	defer done()
 	wh := BitsOf(it)
 	cur, err := c.Read(ctx, []*pb.Item{wh})
 	if err != nil {
-		return nil, err
+		return nil, NeverSent(err)
 	}
 	if len(cur) != 1 || cur[0].GetQuality() != QualityGood {
 		return refused("could not read %s to change its bit", it.GetAddress()), nil

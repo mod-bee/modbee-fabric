@@ -214,8 +214,23 @@ func TestAWaitingWriteThatIsCalledOffIsNeverSent(t *testing.T) {
 		t.Fatal("Settle answered before the write that had left was answered")
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.holding[49] != 7 {
-		t.Fatalf("the register is %d", d.holding[49])
+	reg = d.holding[49]
+	d.mu.Unlock()
+	if reg != 7 {
+		t.Fatalf("the register is %d", reg)
+	}
+	// Called off once it has left, it may still act: it is under way until its time is up.
+	ctx, cancel := context.WithCancel(context.Background())
+	began := time.Now()
+	go func() {
+		_, _ = h.Write(ctx, &pb.WriteBatch{ConnectionId: "plc1", Items: []*pb.WriteItem{set(item(1, "holding-register:50", pb.WireType_INT16), 8.0, false)}, TimeoutMs: 700})
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	if _, err := h.Settle(context.Background(), &pb.ConnectionRef{ConnectionId: "plc1"}); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took < 650*time.Millisecond || took > 900*time.Millisecond {
+		t.Fatalf("a write called off on its way was over after %s", took)
 	}
 }
