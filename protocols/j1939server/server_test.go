@@ -169,7 +169,7 @@ func TestTheDeviceSendsItsTags(t *testing.T) {
 		if got := o.heard(61444); len(got) != 0 {
 			t.Fatalf("sent without a value: %v", got)
 		}
-		s.SetValues([]northbound.Value{value("speed", 1800.0), value("level", 50.0), value("on", true), value("raw", 258.0), value("hours", 100.0), value("make", "ACME"),
+		s.SetValues([]northbound.Value{value("speed", 1800.0), value("level", 50.0), value("on", 1.0), value("raw", 258.0), value("hours", 100.0), value("make", "ACME"),
 			value("serial", "SN 7"), value("ask", 1200.0)})
 		time.Sleep(1050 * time.Millisecond)
 		speed := o.heard(61444)
@@ -229,13 +229,13 @@ func TestTheDeviceReportsFaults(t *testing.T) {
 		{TagID: "low", Address: "fault:100/1", Direction: dirTransmit},
 	}, func(t *testing.T, s *Server, _ *core, join func(uint8) *other) {
 		o := join(0)
-		s.SetValues([]northbound.Value{value("hot", false), value("low", false)})
+		s.SetValues([]northbound.Value{value("hot", 0.0), value("low", 0.0)})
 		time.Sleep(3 * time.Second)
 		if got := o.heard(j1939.Faults); len(got) != 1 || got[0].Data[0] != 0 {
 			t.Fatalf("without faults it says so once: %+v", got)
 		}
-		s.SetValues([]northbound.Value{value("low", true)})
-		s.SetValues([]northbound.Value{value("hot", true)})
+		s.SetValues([]northbound.Value{value("low", 1.0)})
+		s.SetValues([]northbound.Value{value("hot", 1.0)})
 		time.Sleep(3 * time.Second)
 		got := o.heard(j1939.Faults)
 		if len(got) < 4 || len(got) > 6 {
@@ -245,7 +245,7 @@ func TestTheDeviceReportsFaults(t *testing.T) {
 		if want := []j1939.Fault{{SPN: 110, FMI: 0, Count: 1}, {SPN: 100, FMI: 1, Count: 1}}; err != nil || !slices.Equal(faults, want) || got[len(got)-1].Data[0] != 0x14 {
 			t.Fatalf("%v, lamps %X, %v", faults, got[len(got)-1].Data[0], err)
 		}
-		s.SetValues([]northbound.Value{value("low", false), value("hot", false)})
+		s.SetValues([]northbound.Value{value("low", 0.0), value("hot", 0.0)})
 		time.Sleep(3 * time.Second)
 		if got := o.heard(j1939.Faults); len(got) != 1 {
 			t.Fatalf("their end is said once: %+v", got)
@@ -270,7 +270,7 @@ func TestTheDeviceReportsFaults(t *testing.T) {
 			}
 		}
 		previous(j1939.Fault{SPN: 110, FMI: 0, Count: 1}, j1939.Fault{SPN: 100, FMI: 1, Count: 1})
-		s.SetValues([]northbound.Value{value("hot", true)})
+		s.SetValues([]northbound.Value{value("hot", 1.0)})
 		previous(j1939.Fault{SPN: 100, FMI: 1, Count: 1})
 		if got := ask(j1939.ClearPrevious, 10); len(got) != 1 || got[0].PGN != j1939bus.PGNAck || got[0].Data[0] != 0 {
 			t.Fatalf("cleared: %+v", got)
@@ -370,7 +370,7 @@ func TestTheDriverReadsTheDevice(t *testing.T) {
 		{TagID: "vin", Address: "spn:237", Direction: dirTransmit, Send: sendRequest},
 		{TagID: "hot", Address: "fault:110/0", Direction: dirTransmit},
 	}, func(t *testing.T, s *Server, _ *core, _ func(uint8) *other) {
-		s.SetValues([]northbound.Value{value("speed", 900.0), value("vin", "1HGCM82633A004352"), value("hot", true)})
+		s.SetValues([]northbound.Value{value("speed", 900.0), value("vin", "1HGCM82633A004352"), value("hot", 1.0)})
 		old := canlink.Transports
 		defer func() { canlink.Transports = old }()
 		canlink.Transports.SocketCAN = func(string, string) (canbus.Transport, error) { return s.open(t.Context(), canlink.Link{}) }

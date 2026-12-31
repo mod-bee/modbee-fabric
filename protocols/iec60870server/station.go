@@ -499,7 +499,6 @@ func (s *Station) counterInterrogate(p Peer, req *asdu.ASDU) {
 	}
 	for _, ca := range s.stations(req) {
 		r := as(req, ca)
-		_ = p.Confirm(r)
 		s.mu.Lock()
 		var items []item
 		for _, pt := range s.points {
@@ -518,6 +517,7 @@ func (s *Station) counterInterrogate(p Peer, req *asdu.ASDU) {
 			items = append(items, item{ca, pt.object(v, s.stale, time.Time{})})
 		}
 		s.mu.Unlock()
+		_ = p.Confirm(r) // a freeze is done once it is confirmed
 		if s.answer(p, q.Cause(), items) != nil {
 			return
 		}

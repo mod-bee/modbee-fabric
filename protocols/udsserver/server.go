@@ -26,6 +26,7 @@ import (
 	"github.com/mod-bee/modbee-fabric/protocols/canlink"
 	"github.com/mod-bee/modbee-fabric/protocols/northbound"
 	"github.com/mod-bee/modbee-fabric/protocols/uds"
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 )
 
 const (
@@ -269,7 +270,7 @@ func (s *Server) remember() {
 
 func (s *Server) failing(id [3]byte) bool {
 	v := s.values[s.cfg.faults[id].pt.TagID]
-	on, _ := v.V.(bool)
+	on, _ := drv.Truthy(v.V)
 	return on && good(v.Q)
 }
 

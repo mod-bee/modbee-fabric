@@ -236,6 +236,8 @@ func (s *Server) serve(rw io.ReadWriteCloser, who string) {
 	if col == 0 {
 		col = 3
 	}
+	// The library says that the link is up on a goroutine of its own, perhaps before New has returned it here.
+	ready := make(chan struct{})
 	lcfg := server.Config{
 		Link: cfg.Timing.Link(), LinkAddr: uint8(cfg.LinkAddress), CommonAddr: uint8(cfg.CommonAddress), Fun: iec103.FunctionType(cfg.FunctionType),
 		Identification: iec103.IdentificationOf(uint8(col), cfg.Manufacturer, sw), Handler: server.HandlerFunc(s.handle),
@@ -249,6 +251,7 @@ func (s *Server) serve(rw io.ReadWriteCloser, who string) {
 			s.st.ClockSync(t, by)
 		},
 		OnState: func(st iec103.State, err error) {
+			<-ready
 			s.run.LinkUp(st == iec103.StateUp)
 			if st == iec103.StateUp {
 				s.release()
@@ -291,6 +294,7 @@ func (s *Server) serve(rw io.ReadWriteCloser, who string) {
 	s.mu.Lock()
 	s.lib = lib
 	s.mu.Unlock()
+	close(ready)
 	<-lib.Done()
 	if err := lib.Err(); err != nil {
 		s.logf("the equipment on %s stopped: %v", who, err)

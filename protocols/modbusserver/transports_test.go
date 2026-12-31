@@ -72,8 +72,15 @@ func TestTheMapOverEveryNetworkTransport(t *testing.T) {
 			if _, err := c.ReadRegisters(t.Context(), 1, 0, 1, gomodbus.HoldingRegister); err == nil {
 				t.Fatal("a client off the allowlist was answered")
 			}
-			if st := s.Status(); st.Refused == 0 || st.LastError == nil || !strings.Contains(st.LastError.Message, "allowlist") {
-				t.Fatalf("not reported: %+v", st)
+			// The client hears it before the server has counted it.
+			told := func() bool {
+				st := s.Status()
+				return st.Refused > 0 && st.LastError != nil && strings.Contains(st.LastError.Message, "allowlist")
+			}
+			for end := time.Now().Add(5 * time.Second); !told(); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("not reported: %+v", s.Status())
+				}
 			}
 		})
 	}

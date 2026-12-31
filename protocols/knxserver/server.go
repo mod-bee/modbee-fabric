@@ -319,22 +319,29 @@ func (s *Server) sendLocked(sv *served, raw []byte) {
 func (s *Server) transmit(f *cemi.LData) {
 	s.mu.Lock()
 	ks := s.ks
-	sv := s.byGroup[knx.GroupAddress(f.Destination)]
+	var pt Point
+	if sv := s.byGroup[knx.GroupAddress(f.Destination)]; sv != nil {
+		pt = sv.obj.pt
+	}
 	s.mu.Unlock()
-	if ks == nil || sv == nil || !sv.obj.pt.Transmit {
+	if ks == nil || !pt.Transmit {
 		return
 	}
 	if err := ks.Send(f); err != nil {
-		s.Fail("%s: not sent: %v", sv.obj.pt.Path, err)
+		s.Fail("%s: not sent: %v", pt.Path, err)
 	}
 }
 
-// lookup is the group object of a group address, whether its value is good, and the config, as the decisions read them.
-func (s *Server) lookup(g knx.GroupAddress) (*served, bool, *compiled) {
+// lookup is the group object of a group address with its row now, whether its value is good, and the config, as the
+// decisions read them.
+func (s *Server) lookup(g knx.GroupAddress) (*served, *object, bool, *compiled) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sv := s.byGroup[g]
-	return sv, sv != nil && sv.ok && !s.stale.Load(), s.cfg
+	if sv == nil {
+		return nil, nil, false, s.cfg
+	}
+	return sv, sv.obj, sv.ok && !s.stale.Load(), s.cfg
 }
 
 func (s *Server) authorizeConnect(_ context.Context, req server.ConnectRequest) error {
@@ -365,7 +372,7 @@ func (s *Server) authorizeTelegram(ctx context.Context, req server.TelegramReque
 	if !ok {
 		return nil
 	}
-	sv, isGood, c := s.lookup(g)
+	sv, obj, isGood, c := s.lookup(g)
 	if req.Origin == server.FromRouting && !c.allowed(req.Remote) {
 		s.st.Refuse()
 		return fmt.Errorf("%s is not an allowed router", req.Remote.Addr())
@@ -381,24 +388,24 @@ func (s *Server) authorizeTelegram(ctx context.Context, req server.TelegramReque
 	case apdu.GroupValueReadService:
 		if !isGood {
 			s.st.Exception()
-			return fmt.Errorf("%s: the value is not good", sv.obj.pt.Path)
+			return fmt.Errorf("%s: the value is not good", obj.pt.Path)
 		}
 	case apdu.GroupValueWriteService, apdu.GroupValueResponseService:
-		if svc == apdu.GroupValueResponseService && !sv.obj.pt.Update {
+		if svc == apdu.GroupValueResponseService && !obj.pt.Update {
 			return nil // not taken: the group object has no U flag
 		}
-		if svc == apdu.GroupValueWriteService && !sv.obj.pt.Writable {
+		if svc == apdu.GroupValueWriteService && !obj.pt.Writable {
 			s.st.Exception()
-			return fmt.Errorf("%s is not written by a client", sv.obj.pt.Path)
+			return fmt.Errorf("%s is not written by a client", obj.pt.Path)
 		}
-		v, err := sv.obj.srv.Decode(gv.Data)
+		v, err := obj.srv.Decode(gv.Data)
 		if err != nil {
 			s.st.Exception()
-			return fmt.Errorf("%s: %w", sv.obj.pt.Path, err)
+			return fmt.Errorf("%s: %w", obj.pt.Path, err)
 		}
-		if err := s.w.Write(ctx, sv.obj.pt.TagID, v, clientOf(req)); err != nil {
+		if err := s.w.Write(ctx, obj.pt.TagID, v, clientOf(req)); err != nil {
 			s.st.Exception()
-			s.Fail("%s: the write was refused: %v", sv.obj.pt.Path, err)
+			s.Fail("%s: the write was refused: %v", obj.pt.Path, err)
 			return err
 		}
 		s.took(sv, gv.Data)

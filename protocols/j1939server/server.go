@@ -25,6 +25,7 @@ import (
 	"github.com/mod-bee/modbee-fabric/protocols/j1939"
 	"github.com/mod-bee/modbee-fabric/protocols/j1939bus"
 	"github.com/mod-bee/modbee-fabric/protocols/northbound"
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 )
 
 func good(q int) bool { return q == 192 || q == 2 }
@@ -277,7 +278,7 @@ func (s *Server) schedule() {
 func (s *Server) lay(o *out, r *row, v northbound.Value) bool {
 	has := good(v.Q) && v.V != nil
 	if r.fault != nil {
-		on, _ := v.V.(bool)
+		on, _ := drv.Truthy(v.V)
 		o.has[r] = has
 		h := s.faults[r.fault.Fault]
 		if h == nil {

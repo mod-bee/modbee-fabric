@@ -124,11 +124,14 @@ func (s *Server) serve(rw io.ReadWriteCloser, who string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var lib *server.Server
+	// The library tells and asks on goroutines of its own, the first time perhaps before New has returned it here.
+	ready := make(chan struct{})
 	pr := &peer{who: who, ctx: ctx}
 	lcfg := server.Config{
 		Params: p, LinkAddr: uint16(cfg.LinkAddress), Remote: uint16(cfg.RemoteAddress), CommonAddr: ca, QueueSize: cfg.QueueSize,
-		Handler: server.HandlerFunc(func(_ *server.Server, a *asdu.ASDU) { s.sta.Handle(pr, a) }),
+		Handler: server.HandlerFunc(func(_ *server.Server, a *asdu.ASDU) { <-ready; s.sta.Handle(pr, a) }),
 		OnState: func(st iec101.State, err error) {
+			<-ready
 			s.run.LinkUp(st == iec101.StateUp)
 			if st == iec101.StateUp {
 				s.release(lib, cfg.MeasuredClass2)
@@ -160,6 +163,7 @@ func (s *Server) serve(rw io.ReadWriteCloser, who string) {
 		return
 	}
 	pr.lib = lib
+	close(ready)
 	s.mu.Lock()
 	s.lib = lib
 	s.mu.Unlock()

@@ -148,7 +148,7 @@ var points = []Point{
 func TestATesterReadsAndWrites(t *testing.T) {
 	bus(t, config(points...), func(t *testing.T, s *Server, c *core, a *asker) {
 		a.want("220200", "7F2222")
-		s.SetValues([]northbound.Value{q("level", 1000.0), q("temp", -2.0), q("on", true), q("name", "MODBEE-01"), q("set", 5.0), q("rpm", 1726.0), q("hot", false), q("dry", false)})
+		s.SetValues([]northbound.Value{q("level", 1000.0), q("temp", -2.0), q("on", 1.0), q("name", "MODBEE-01"), q("set", 5.0), q("rpm", 1726.0), q("hot", 0.0), q("dry", 0.0)})
 		a.want("3E00", "7E00")
 		a.want("220200", "62 0200 03E8 FFFE 04")
 		a.want("22F190", "62 F190"+hex.EncodeToString([]byte{})+"4D4F444245452D3031")
@@ -188,14 +188,14 @@ func TestATesterReadsAndWrites(t *testing.T) {
 
 func TestFaults(t *testing.T) {
 	bus(t, config(points...), func(t *testing.T, s *Server, c *core, a *asker) {
-		s.SetValues([]northbound.Value{q("rpm", 1726.0), q("hot", false), q("dry", false)})
+		s.SetValues([]northbound.Value{q("rpm", 1726.0), q("hot", 0.0), q("dry", 0.0)})
 		a.want("1902FF", "59022F")
 		a.want("03", "4300")
-		s.SetValues([]northbound.Value{q("hot", true)})
+		s.SetValues([]northbound.Value{q("hot", 1.0)})
 		a.want("1902FF", "59022F 0217002F")
 		a.want("190101", "59012F010001")
 		a.want("07", "4701 0217")
-		s.SetValues([]northbound.Value{q("hot", false), q("dry", true)})
+		s.SetValues([]northbound.Value{q("hot", 0.0), q("dry", 1.0)})
 		a.want("1902FF", "59022F 02170028 0301112F")
 		a.want("190201", "59022F 0301112F")
 		a.want("190A", "590A2F 02170028 0301112F")
@@ -203,7 +203,7 @@ func TestFaults(t *testing.T) {
 		a.want("0101", "4101 82 000000")
 		a.want("14FFFFFF", "54")
 		a.want("1902FF", "59022F 0301112F")
-		s.SetValues([]northbound.Value{q("dry", false)})
+		s.SetValues([]northbound.Value{q("dry", 0.0)})
 		a.want("14030111", "54")
 		a.want("14123456", "7F1431")
 		a.want("1902FF", "59022F")
