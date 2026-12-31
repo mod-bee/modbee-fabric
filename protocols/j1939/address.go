@@ -328,7 +328,7 @@ func (p *point) take(data []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return shape(p.wire, float64(raw), raw, nil)
+		return can.Shape(p.wire, float64(raw), raw, nil)
 	case p.wire == pb.WireType_STRING:
 		if p.layout.Offset >= len(data) {
 			return nil, fmt.Errorf("the message carries %d bytes", len(data))
@@ -426,7 +426,7 @@ func (p *point) lay(base []byte, v any) ([]byte, error) {
 	case p.kind == kindSignal:
 		return can.LaySignal(p.msg, p.signal, out, v)
 	case p.bits > 0:
-		f, err := number(v, nil)
+		f, err := can.Number(v, nil)
 		if err != nil {
 			return nil, err
 		}

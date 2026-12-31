@@ -35,7 +35,6 @@ import (
 
 	canbus "github.com/otfabric/go-canbus"
 	"github.com/otfabric/go-canbus/candb"
-	"github.com/otfabric/go-canbus/slcan"
 
 	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
@@ -110,7 +109,7 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 		last: map[source]frame{}, muxed: map[key]map[uint64]frame{}, watched: map[key]bool{},
 		links: map[tpKey]*tpLink{}, sent: map[tpKey]frame{}, arrived: make(chan struct{}),
 		listeners: map[int]func(source, frame){}, failed: make(chan error, 1)}
-	cn.adapter, _ = t.(*slcan.Conn)
+	cn.adapter, _ = t.(*canlink.Port)
 	go cn.receive()
 	go cn.watch()
 	return cn, nil
@@ -131,7 +130,7 @@ type conn struct {
 	bus *canbus.Bus
 	sub *canbus.Subscription
 	// adapter is the slcan adapter (nil on SocketCAN): its state records say the controller's state.
-	adapter *slcan.Conn
+	adapter *canlink.Port
 	up      func(name string) error // a SocketCAN interface is there and up
 	cfg     Config
 	db      *candb.Database

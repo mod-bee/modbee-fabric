@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
+
+	"github.com/mod-bee/modbee-fabric/protocols/can"
 )
 
 //go:embed parameters.tsv
@@ -192,7 +194,7 @@ func (p *parameter) take(w pb.WireType, data []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return shape(w, float64(raw)*p.scale+p.offset, raw, states[p.spn])
+	return can.Shape(w, float64(raw)*p.scale+p.offset, raw, states[p.spn])
 }
 
 // text is one of a group's texts.
@@ -234,85 +236,12 @@ func latin(data []byte) []rune {
 	return out
 }
 
-// shape gives a number the form a wire type wants.
-func shape(w pb.WireType, v float64, raw uint64, texts []string) (any, error) {
-	switch w {
-	case pb.WireType_BOOL:
-		return raw != 0, nil
-	case pb.WireType_STRING:
-		if raw < uint64(len(texts)) && texts[raw] != "" {
-			return texts[raw], nil
-		}
-		return strconv.FormatFloat(v, 'f', -1, 64), nil
-	case pb.WireType_FLOAT32, pb.WireType_FLOAT64:
-		return v, nil
-	}
-	low, high := limits(w)
-	if v = math.Round(v); v < low || v > high {
-		return nil, fmt.Errorf("%v does not fit a %s", v, strings.ToLower(w.String()))
-	}
-	if low < 0 {
-		return int64(v), nil
-	}
-	return uint64(v), nil
-}
-
-func limits(w pb.WireType) (low, high float64) {
-	switch w {
-	case pb.WireType_INT8:
-		return math.MinInt8, math.MaxInt8
-	case pb.WireType_INT16:
-		return math.MinInt16, math.MaxInt16
-	case pb.WireType_INT32:
-		return math.MinInt32, math.MaxInt32
-	case pb.WireType_INT64:
-		return math.MinInt64, 1<<63 - 1024
-	case pb.WireType_UINT8:
-		return 0, math.MaxUint8
-	case pb.WireType_UINT16:
-		return 0, math.MaxUint16
-	case pb.WireType_UINT32:
-		return 0, math.MaxUint32
-	}
-	return 0, 1<<64 - 2048
-}
-
-// number reads a value somebody writes; a text may be one of texts.
-func number(v any, texts []string) (float64, error) {
-	switch x := v.(type) {
-	case bool:
-		if x {
-			return 1, nil
-		}
-		return 0, nil
-	case int64:
-		return float64(x), nil
-	case uint64:
-		return float64(x), nil
-	case float32:
-		return float64(x), nil
-	case float64:
-		return x, nil
-	case string:
-		for i, t := range texts {
-			if t != "" && strings.EqualFold(t, strings.TrimSpace(x)) {
-				return float64(i), nil
-			}
-		}
-		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
-			return f, nil
-		}
-		return 0, fmt.Errorf("%q is not a number", x)
-	}
-	return 0, fmt.Errorf("%v is not a number", v)
-}
-
 // lay puts a value into a group's bytes.
 func (p *parameter) lay(data []byte, v any) error {
 	if p.field > 0 {
 		return fmt.Errorf("%s is read, not written", p.name)
 	}
-	f, err := number(v, states[p.spn])
+	f, err := can.Number(v, states[p.spn])
 	if err != nil {
 		return err
 	}

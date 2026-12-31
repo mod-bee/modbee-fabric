@@ -165,23 +165,25 @@ func Open(ctx context.Context, l Link, frames string, listenOnly bool) (canbus.T
 		if baud == 0 {
 			baud = 115200
 		}
-		t, err := Transports.Serial(l.SerialPort, baud, sl)
+		t, err := share(l.SerialPort, sl, func() (canbus.Transport, error) { return Transports.Serial(l.SerialPort, baud, sl) })
 		if err != nil {
 			return nil, fmt.Errorf("opening the slcan adapter on %s: %w", l.SerialPort, err)
 		}
-		return t, softErrorFrames(t)
+		return t, nil
 	case "tcp":
 		address := net.JoinHostPort(l.Host, strconv.Itoa(l.Port))
-		nc, err := Transports.TCP(ctx, address)
-		if err != nil {
-			return nil, fmt.Errorf("connecting to the slcan adapter at %s: %w", address, err)
-		}
 		sl.Name = address
-		t, err := slcan.New(nc, sl)
-		if err != nil {
-			return nil, fmt.Errorf("the slcan adapter at %s: %w", address, err)
-		}
-		return t, softErrorFrames(t)
+		return share(address, sl, func() (canbus.Transport, error) {
+			nc, err := Transports.TCP(ctx, address)
+			if err != nil {
+				return nil, fmt.Errorf("connecting to the slcan adapter at %s: %w", address, err)
+			}
+			t, err := slcan.New(nc, sl)
+			if err != nil {
+				return nil, fmt.Errorf("the slcan adapter at %s: %w", address, err)
+			}
+			return t, nil
+		})
 	}
 	if err := Transports.Up(l.Interface); err != nil {
 		return nil, err
@@ -191,17 +193,6 @@ func Open(ctx context.Context, l Link, frames string, listenOnly bool) (canbus.T
 		return nil, fmt.Errorf("opening the CAN interface %s: %w", l.Interface, err)
 	}
 	return t, nil
-}
-
-// softErrorFrames lets an slcan adapter's error and state records through as error frames.
-func softErrorFrames(t canbus.Transport) error {
-	if f, ok := t.(canbus.Filterer); ok {
-		if err := f.SetFilters(ErrorFrames); err != nil {
-			_ = t.Close()
-			return err
-		}
-	}
-	return nil
 }
 
 // Controller is what the operating system says of a SocketCAN interface's controller: its state and error counters
