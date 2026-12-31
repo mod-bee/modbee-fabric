@@ -185,7 +185,9 @@ func (b *browser) device(parent string, at, depth int) error {
 				drv.Described(n, drv.Say("a group of {bytes} bytes", "bytes", len(data[pgn])))
 			}
 			// One whose values are listed opens; its bytes as they are can still be named.
-			n.Readable = !n.HasChildren
+			if n.HasChildren {
+				n.Readable, n.WireType = false, pb.WireType_WIRE_UNSPECIFIED
+			}
 			n.Writable = n.Readable && !c.cfg.ListenOnly && j1939bus.ToOne(pgn)
 		}
 		if err := b.node(n, depth); err != nil {
