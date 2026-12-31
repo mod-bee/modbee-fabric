@@ -140,7 +140,7 @@ func (c Config) check() error {
 
 // dialOptions builds the library's options: ISO addressing (fields, else the SCL's access point), password, TLS.
 func (c Config) dialOptions(doc *sclDoc) (iec.DialOptions, error) {
-	o := iec.DialOptions{IEDName: strings.TrimSpace(c.IEDName), Cache: iec.CacheLazy}
+	o := iec.DialOptions{IEDName: c.iedName(), Cache: iec.CacheLazy}
 	o.MMS.MMS.MaxPDUSize = c.MaxPDUSize
 	o.MMS.RequestTimeout = c.timeout()
 	if doc != nil && doc.ap != nil {
@@ -226,6 +226,8 @@ func (c Config) tlsConfig() (*tls.Config, error) {
 	}
 	return t, nil
 }
+
+func (c Config) iedName() string { return strings.TrimSpace(c.IEDName) }
 
 // The originator categories of a control (IEC 61850-7-3 orCat).
 var orCats = map[string]iec.OrCat{

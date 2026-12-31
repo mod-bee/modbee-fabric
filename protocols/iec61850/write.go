@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	iec "github.com/otfabric/go-iec61850"
 	"github.com/otfabric/go-mms"
@@ -20,19 +19,25 @@ import (
 func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
 	out := make([]*pb.WriteStatus, len(items))
 	for i, w := range items {
-		err := c.writeOne(ctx, w)
+		st := &pb.WriteStatus{ItemId: w.GetItem().GetItemId()}
+		pending, err := false, error(nil)
+		if a, perr := parse(w.GetItem().GetAddress()); perr == nil && a.kind == kindControl {
+			pending, err = c.command(ctx, w)
+		} else {
+			err = c.writeOne(ctx, w)
+		}
 		if err != nil && c.lost(err) {
 			return nil, err
 		}
-		st := &pb.WriteStatus{ItemId: w.GetItem().GetItemId(), Ok: err == nil}
-		if err != nil {
-			st.Error = err.Error()
+		if st.Ok, st.Pending = err == nil, pending && err == nil; err != nil {
+			st.Error, st.Cause = err.Error(), drv.CauseOf(err)
 		}
 		out[i] = st
 	}
 	return out, nil
 }
 
+// writeOne writes a point that is not a control.
 func (c *conn) writeOne(ctx context.Context, w *pb.WriteItem) error {
 	it := w.GetItem()
 	a, err := parse(it.GetAddress())
@@ -60,12 +65,6 @@ func (c *conn) writeOne(ctx context.Context, w *pb.WriteItem) error {
 			return c.cl.SetEditSGValue(ctx, a.ref, mv)
 		}
 		return c.cl.Write(ctx, a.ref, mv)
-	case kindControl:
-		o, err := optionsOf(it.GetOptionsJson())
-		if err != nil {
-			return err
-		}
-		return c.operate(ctx, a.ref, v, o)
 	case kindDataSet:
 		return c.writeDataSet(ctx, a, v)
 	case kindDeleteFile:
@@ -99,121 +98,6 @@ func (c *conn) writeOne(ctx context.Context, w *pb.WriteItem) error {
 		return c.cl.SelectEditSG(ctx, a.ld, uint8(f))
 	}
 	return fmt.Errorf("%s is not written", a.key())
-}
-
-// ctlModel: a control's model, read from the device once.
-func (c *conn) ctlModel(ctx context.Context, ref iec.Ref) (iec.CtlModel, error) {
-	k := ref.String()
-	c.mu.Lock()
-	m, ok := c.models[k]
-	c.mu.Unlock()
-	if ok {
-		return m, nil
-	}
-	m, err := c.cl.ReadCtlModel(ctx, ref)
-	if err != nil {
-		return 0, fmt.Errorf("the control model of %s: %w", ref, err)
-	}
-	c.mu.Lock()
-	c.models[k] = m
-	c.mu.Unlock()
-	return m, nil
-}
-
-// operate runs a control as its model says: direct, select (SBO) then operate, or with enhanced security select with
-// value (SBOw) then operate and wait for the command termination. A failed operate after a select cancels it.
-func (c *conn) operate(ctx context.Context, ref iec.Ref, v any, o tagOptions) error {
-	model, err := c.ctlModel(ctx, ref)
-	if err != nil {
-		return err
-	}
-	if !model.IsControllable() {
-		return fmt.Errorf("%s is status-only (its ctlModel is %s): it is not operated", ref, model)
-	}
-	ctlRef := iec.Ref{LD: ref.LD, LN: ref.LN, Path: append(append([]string(nil), ref.Path...), "Oper", "ctlVal"), FC: iec.FCCO}
-	ts, err := c.typeOf(ctx, ctlRef)
-	if err != nil {
-		return fmt.Errorf("the control value of %s: %w", ref, err)
-	}
-	ctlVal, err := mmsValue(v, ts)
-	if err != nil {
-		return err
-	}
-	p, err := c.params(ctlVal, o)
-	if err != nil {
-		return err
-	}
-	cancel := func() {
-		cctx, stop := context.WithTimeout(context.WithoutCancel(ctx), c.cfg.timeout())
-		defer stop()
-		_ = c.cl.Cancel(cctx, ref, iec.CancelParams{CtlVal: p.CtlVal, Origin: p.Origin, OperTm: p.OperTm, Test: p.Test})
-	}
-	switch model {
-	case iec.CtlModelDirectNormal:
-		return explain(c.cl.Operate(ctx, ref, p))
-	case iec.CtlModelSBONormal:
-		if _, err := c.cl.Select(ctx, ref); err != nil {
-			return fmt.Errorf("select: %w", explain(err))
-		}
-		if err := c.cl.Operate(ctx, ref, p); err != nil {
-			cancel()
-			return explain(err)
-		}
-		return nil
-	case iec.CtlModelDirectEnhanced:
-		_, err := c.cl.OperateWait(ctx, ref, p)
-		return explain(err)
-	case iec.CtlModelSBOEnhanced:
-		if err := c.cl.SelectWithValue(ctx, ref, p); err != nil {
-			return fmt.Errorf("select with value: %w", explain(err))
-		}
-		if _, err := c.cl.OperateWait(ctx, ref, p); err != nil {
-			cancel()
-			return explain(err)
-		}
-		return nil
-	}
-	return fmt.Errorf("%s has control model %s, which the gateway does not operate", ref, model)
-}
-
-// params: the operate's parameters from the point's options, else the connection's.
-func (c *conn) params(ctlVal *mms.Value, o tagOptions) (iec.OperateParams, error) {
-	cat := o.OrCat
-	if cat == "" {
-		cat = c.cfg.ControlOrCat
-	}
-	oc, err := orCat(cat)
-	if err != nil {
-		return iec.OperateParams{}, err
-	}
-	ident := o.OrIdent
-	if ident == "" {
-		ident = c.cfg.ControlIdent
-	}
-	if ident == "" {
-		ident = "ModBee"
-	}
-	var check iec.CheckConditions
-	if either(o.InterlockCheck, c.cfg.ControlCheckI) {
-		check |= iec.CheckInterlockCheck
-	}
-	if either(o.SynchroCheck, c.cfg.ControlCheckS) {
-		check |= iec.CheckSynchroCheck
-	}
-	p := iec.OperateParams{CtlVal: ctlVal, Origin: &iec.Origin{OrCat: oc, OrIdent: []byte(ident)}, Test: either(o.Test, c.cfg.ControlTest), Check: check}
-	if o.OperateDelayMs > 0 {
-		p.OperTm = time.Now().Add(time.Duration(o.OperateDelayMs) * time.Millisecond)
-	}
-	return p, nil
-}
-
-// explain: a refused control with the cause the server gave (LastApplError's AddCause).
-func explain(err error) error {
-	var ce *iec.ControlError
-	if errors.As(err, &ce) && ce.LastApplError != nil {
-		return fmt.Errorf("%w (the server's cause: %s)", err, ce.LastApplError.AddCause)
-	}
-	return err
 }
 
 // writeDataSet: a data set's members written together (SetDataSetValues), from a JSON object of member references or
@@ -265,15 +149,4 @@ func (c *conn) writeDataSet(ctx context.Context, a address, v any) error {
 		return errors.New("the server refused " + strings.Join(bad, "; "))
 	}
 	return nil
-}
-
-// either: a point's yes or no, else the connection's.
-func either(v string, def bool) bool {
-	switch v {
-	case "yes":
-		return true
-	case "no":
-		return false
-	}
-	return def
 }

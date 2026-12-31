@@ -30,7 +30,7 @@ type Protocol struct{}
 func New() *Protocol { return &Protocol{} }
 
 func (Protocol) Info() *pb.ProtocolInfo {
-	return &pb.ProtocolInfo{Type: "iec-61850", Label: "IEC 61850 (MMS)", Operations: []string{"read", "write", "subscribe", "browse", "discover", "test"}}
+	return &pb.ProtocolInfo{Type: "iec-61850", Label: "IEC 61850 (MMS)", Operations: []string{"read", "write", "subscribe", "browse", "discover", "test", "select"}}
 }
 
 // tagOptions are a point's own settings (edge-contract tagOptions of iec-61850); a control's left empty take the
@@ -127,6 +127,9 @@ type conn struct {
 	types    map[string]*mms.TypeSpec // reference → its MMS type, as the server declares it
 	models   map[string]iec.CtlModel  // control → its control model
 	statusOf map[string]iec.Ref       // control → the attribute its status is read from
+	heldMs   map[string]uint32        // control → how long the device keeps a selection of it
+	selected map[string]*sequence     // handle → the control sequence selected
+	ctlNum   uint8                    // the last control number used
 
 	failed    chan error
 	failOnce  sync.Once
@@ -136,7 +139,7 @@ type conn struct {
 
 func newConn(c Config, cl *iec.Client, doc *sclDoc) *conn {
 	cn := &conn{cfg: c, cl: cl, doc: doc, done: make(chan struct{}), types: map[string]*mms.TypeSpec{}, models: map[string]iec.CtlModel{},
-		statusOf: map[string]iec.Ref{}, failed: make(chan error, 1)}
+		statusOf: map[string]iec.Ref{}, heldMs: map[string]uint32{}, selected: map[string]*sequence{}, failed: make(chan error, 1)}
 	cn.reports = newReporter(cn)
 	return cn
 }

@@ -77,7 +77,15 @@ func (f files) ObtainFile(context.Context, string, string) error { return errors
 // demoServer serves demo.icd on loopback, its SPCSO1 operated as the model given (its handler sets stVal).
 func demoServer(t *testing.T, model iec.CtlModel) (*iec.Server, string, *[]iec.ControlRequest) {
 	t.Helper()
-	doc, err := scl.Parse(bytes.NewReader(demoICD))
+	return controlServer(t, model, iec.ControlHandler{})
+}
+
+// controlServer is demoServer with a handler for SPCSO1; without an OnOperate of its own it sets stVal.
+func controlServer(t *testing.T, model iec.CtlModel, h iec.ControlHandler) (*iec.Server, string, *[]iec.ControlRequest) {
+	t.Helper()
+	// LLN0 with the local/remote key of its device (Loc), which the demo leaves out.
+	icd := bytes.Replace(demoICD, []byte(`<DO name="Beh" type="INS_T"/>`), []byte(`<DO name="Beh" type="INS_T"/><DO name="Loc" type="SPS_T"/>`), 1)
+	doc, err := scl.Parse(bytes.NewReader(icd))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,17 +106,17 @@ func demoServer(t *testing.T, model iec.CtlModel) (*iec.Server, string, *[]iec.C
 	srv.EnableSettingGroups(iec.SettingGroupHandler{})
 	var mu sync.Mutex
 	got := &[]iec.ControlRequest{}
-	err = srv.RegisterControl(domain, "GGIO1.SPCSO1", model, iec.ControlHandler{
-		OnOperate: func(ctx context.Context, req iec.ControlRequest) error {
+	if h.OnOperate == nil {
+		h.OnOperate = func(ctx context.Context, req iec.ControlRequest) error {
 			mu.Lock()
 			*got = append(*got, req)
 			mu.Unlock()
 			on, _ := req.CtlVal.Bool()
 			srv.SetValue(ctx, domain+"/GGIO1$ST$SPCSO1$stVal", mms.NewBoolean(on))
 			return nil
-		},
-	})
-	if err != nil {
+		}
+	}
+	if err = srv.RegisterControl(domain, "GGIO1.SPCSO1", model, h); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := iso.Listen("127.0.0.1:0")
