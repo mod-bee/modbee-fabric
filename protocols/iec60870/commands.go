@@ -393,7 +393,7 @@ func (c *Conn) write(ctx context.Context, it *pb.Item, pv *pb.Value) (pending bo
 	if err := c.sel(ctx, s); err != nil {
 		return false, err
 	}
-	return c.execute(ctx, s, true, func() error { return nil })
+	return c.execute(ctx, s, func() error { return nil })
 }
 
 // function runs a station function.

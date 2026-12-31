@@ -390,7 +390,7 @@ const (
 	CommandStage_STAGE_UNSPECIFIED CommandStage = 0
 	CommandStage_SELECTED          CommandStage = 1 // the point is selected (`handle`, `held_ms`)
 	CommandStage_ACCEPTED          CommandStage = 2 // the device took the operate; it may now move
-	CommandStage_FINISHED          CommandStage = 3 // the device says the command has ended well
+	CommandStage_FINISHED          CommandStage = 3 // the device shows what was commanded, or its protocol says it is reached
 	CommandStage_CANCELLED         CommandStage = 4 // the selection is let go
 	CommandStage_FAILED            CommandStage = 5 // refused, or ended badly (`cause`)
 )

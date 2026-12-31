@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/otfabric/go-iec60870-5/asdu"
+	"github.com/otfabric/go-iec60870-5/iec104"
+	"github.com/otfabric/go-iec60870-5/telecontrol"
 
 	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
@@ -96,11 +98,11 @@ func (c *Conn) sel(ctx context.Context, s *sequence) error {
 }
 
 // execute sends the command and, once the station confirmed it (`accepted`), waits for its end: the point reported in
-// the state commanded (its return information), or the station's activation termination (byState: the termination
-// alone is not enough). A negative termination is an error; no end in the time given is pending, which is no failure:
-// what was commanded may still move. A selection a refused execute leaves behind is let go; after no answer nothing
+// the state commanded (its return information). A station's activation termination does not show that state: many send
+// it with the confirmation. A negative termination is an error; no end in the time given is pending, which is no
+// failure: what was commanded may still move. A selection a refused execute leaves behind is let go; after no answer nothing
 // more is sent.
-func (c *Conn) execute(ctx context.Context, s *sequence, byState bool, accepted func() error) (pending bool, err error) {
+func (c *Conn) execute(ctx context.Context, s *sequence, accepted func() error) (pending bool, err error) {
 	if s.param != nil { // confirmed, with no return information to wait for
 		if err := c.st.Parameter(ctx, s.a.ca, s.param); err != nil {
 			return false, answered("", s, err)
@@ -147,9 +149,6 @@ func (c *Conn) execute(ctx context.Context, s *sequence, byState bool, accepted 
 		case a := <-ended:
 			if a.Negative {
 				return false, negative(a)
-			}
-			if !byState {
-				return false, nil
 			}
 		case <-late.C:
 			return true, nil
@@ -212,6 +211,9 @@ func answered(step string, s *sequence, err error) error {
 			what = step + " of " + what
 		}
 		return drv.Refusal(drv.CauseNoAnswer, "the station did not answer the %s", what)
+	}
+	if errors.Is(err, iec104.ErrPending) || errors.Is(err, telecontrol.ErrPending) {
+		return drv.Refusal(drv.CauseRefused, "nothing was sent to %s: the station has not answered an earlier command to it", s.a.key())
 	}
 	return refused(err)
 }
@@ -297,7 +299,7 @@ func (c *Conn) Step(ctx context.Context, req *pb.CommandRequest, send func(*pb.C
 		}
 		return send(&pb.CommandEvent{Stage: pb.CommandStage_CANCELLED})
 	}
-	pending, err := c.execute(ctx, s, false, func() error { return send(&pb.CommandEvent{Stage: pb.CommandStage_ACCEPTED}) })
+	pending, err := c.execute(ctx, s, func() error { return send(&pb.CommandEvent{Stage: pb.CommandStage_ACCEPTED}) })
 	if err != nil {
 		return send(drv.Failed(err))
 	}

@@ -239,7 +239,7 @@ enum CommandStage {
   STAGE_UNSPECIFIED = 0;
   SELECTED = 1;                    // the point is selected (`handle`, `held_ms`)
   ACCEPTED = 2;                    // the device took the operate; it may now move
-  FINISHED = 3;                    // the device says the command has ended well
+  FINISHED = 3;                    // the device shows what was commanded, or its protocol says it is reached
   CANCELLED = 4;                   // the selection is let go
   FAILED = 5;                      // refused, or ended badly (`cause`)
 }
