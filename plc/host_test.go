@@ -345,12 +345,17 @@ func (l *late) Changed([]Value) {}
 func (l *late) Status() any     { return nil }
 func (l *late) Close()          {}
 
+// lateRole is the one the running test looks at: a protocol is registered once, a test may run several times.
+var lateRole atomic.Pointer[late]
+
+func init() { Register("test-late", func(Env) Role { return lateRole.Load() }) }
+
 func TestStartsAgain(t *testing.T) {
 	first, most := retryFirst, retryMost
 	retryFirst, retryMost = 10*time.Millisecond, 20*time.Millisecond
 	defer func() { retryFirst, retryMost = first, most }()
 	l := &late{}
-	Register("test-late", func(Env) Role { return l })
+	lateRole.Store(l)
 	a, b := net.Pipe()
 	defer b.Close()
 	h := NewHost(a, "test", t.TempDir())
