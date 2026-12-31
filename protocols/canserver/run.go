@@ -21,6 +21,6 @@ func (l coreLink) Write(ctx context.Context, tagID string, v any, client string)
 func Run(ctx context.Context, c *northbound.Core, version string, logf func(string, ...any)) error {
 	s := New(coreLink{c}, logf)
 	logf("ModBee CAN transmitter %s starting", version)
-	northbound.RunBus[Config](ctx, c, s, func() any { return s.Status() }, logf)
+	northbound.RunBus(ctx, c, s, func(c Config) int { return len(c.Points) }, func() any { return s.Status() }, logf)
 	return nil
 }

@@ -119,7 +119,7 @@ func New(w Writer, pki string, logf func(string, ...any)) *Server {
 func Run(ctx context.Context, c *northbound.Core, version, pki string, logf func(string, ...any)) error {
 	s := New(c, pki, logf)
 	logf("ModBee UDS control unit %s starting", version)
-	northbound.RunBus[Config](ctx, c, s, func() any { return s.Status() }, logf)
+	northbound.RunBus(ctx, c, s, func(c Config) int { return len(c.Points) }, func() any { return s.Status() }, logf)
 	return nil
 }
 

@@ -59,7 +59,7 @@ func TestABusIsOpenedAndClosedByOneAtATime(t *testing.T) {
 	r, done := &role{}, make(chan struct{})
 	go func() {
 		defer close(done)
-		RunBus[busConfig](ctx, &Core{URL: hs.URL, Name: "x", HTTP: hs.Client()}, r, func() any { return nil }, t.Logf)
+		RunBus[busConfig](ctx, &Core{URL: hs.URL, Name: "x", HTTP: hs.Client()}, r, func(busConfig) int { return 0 }, func() any { return nil }, t.Logf)
 	}()
 	time.Sleep(5 * time.Second)
 	stop()

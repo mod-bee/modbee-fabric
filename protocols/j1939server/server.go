@@ -116,7 +116,7 @@ func New(w Writer, logf func(string, ...any)) *Server {
 func Run(ctx context.Context, c *northbound.Core, version string, logf func(string, ...any)) error {
 	s := New(c, logf)
 	logf("ModBee J1939 device %s starting", version)
-	northbound.RunBus[Config](ctx, c, s, func() any { return s.Status() }, logf)
+	northbound.RunBus(ctx, c, s, func(c Config) int { return len(c.Points) }, func() any { return s.Status() }, logf)
 	return nil
 }
 

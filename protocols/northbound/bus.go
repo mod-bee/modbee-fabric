@@ -104,8 +104,8 @@ type BusRole[C any] interface {
 
 // RunBus runs a role on a bus as the agent does: core's config first (nothing is sent before it) and again when its
 // version changes, the live values, and the bus until ctx ends, opened again every second when it is not there. status is
-// posted to core every 5 s.
-func RunBus[C any](ctx context.Context, c *Core, s BusRole[C], status func() any, logf func(string, ...any)) {
+// posted to core every 5 s; points is how many a config has, for the log.
+func RunBus[C any](ctx context.Context, c *Core, s BusRole[C], points func(C) int, status func() any, logf func(string, ...any)) {
 	config := func() (C, error) {
 		var cfg C
 		ctx, cancel := context.WithTimeout(ctx, configBudget)
@@ -169,7 +169,7 @@ func RunBus[C any](ctx context.Context, c *Core, s BusRole[C], status func() any
 				s.Fail("the new config was not taken: %v", err)
 				continue
 			}
-			logf("config %d taken", s.Version())
+			logf("config %d taken (%d points)", s.Version(), points(cfg))
 		}
 	}()
 	look, report := time.NewTicker(busEvery), time.NewTicker(statusEvery)
