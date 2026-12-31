@@ -10,11 +10,11 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/mod-bee/modbee-fabric/protocols/iec60870"
+	"github.com/mod-bee/modbee-fabric/protocols/northbound"
 )
 
 // SerialLine is where an IEC 101, 102 or 103 server's line is: a serial port of the gateway (transport serial), a
@@ -53,24 +53,6 @@ func (l SerialLine) Where(port int) string {
 		return fmt.Sprintf("TCP port %d", port)
 	}
 	return l.Line.String()
-}
-
-// allowed tells whether an address is in a list of addresses and networks (an empty list allows any).
-func allowed(list []string, addr netip.Addr) bool {
-	if len(list) == 0 {
-		return true
-	}
-	addr = addr.Unmap()
-	for _, e := range list {
-		e = strings.TrimSpace(e)
-		if p, err := netip.ParsePrefix(e); err == nil && p.Contains(addr) {
-			return true
-		}
-		if a, err := netip.ParseAddr(e); err == nil && a.Unmap() == addr {
-			return true
-		}
-	}
-	return false
 }
 
 // Retry is the pause before a line that failed or closed is opened again.
@@ -119,7 +101,7 @@ func Serve(ctx context.Context, l SerialLine, port int, serve func(rw io.ReadWri
 		}
 		who := c.RemoteAddr().String()
 		ap, perr := netip.ParseAddrPort(who)
-		if perr != nil || !allowed(l.Allow, ap.Addr()) {
+		if perr != nil || !northbound.Allowed(l.Allow, ap.Addr()) {
 			fail("refused %s: not an allowed controlling station", who)
 			_ = c.Close()
 			continue

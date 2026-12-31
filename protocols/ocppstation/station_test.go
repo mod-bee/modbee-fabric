@@ -150,9 +150,10 @@ func start(t *testing.T, v ocpp.Version) *harness {
 	hs := httptest.NewServer(core)
 	t.Cleanup(hs.Close)
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	ended := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-ended })
 	c := &northbound.Core{URL: hs.URL, Token: "secret", Name: "ocpp-station", HTTP: hs.Client()}
-	go func() { _ = Run(ctx, c, t.Logf) }()
+	go func() { defer close(ended); _ = Run(ctx, c, t.Logf) }()
 	core.live <- []northbound.Value{
 		{ID: "status1", V: "Charging", Q: 192}, {ID: "energy1", V: 2.5, Q: 192}, {ID: "amps1", V: 16.0, Q: 192}, {ID: "limit1", V: 20.0, Q: 192},
 		{ID: "tx1", V: false, Q: 192}, {ID: "card1", V: "CARD-7", Q: 192}, {ID: "maxA", V: 32.0, Q: 192}, {ID: "site", V: "Depot", Q: 192},
@@ -213,8 +214,12 @@ func TestStationOCPP16(t *testing.T) {
 	if r := h.ask("RemoteStartTransaction", `{"connectorId":1,"idTag":"CARD-9"}`); r["status"] != "Accepted" || h.core.written(t, "start1") != "CARD-9" {
 		t.Fatalf("remote start %v", r)
 	}
-	if r := h.ask("RemoteStopTransaction", `{"transactionId":42}`); r["status"] != "Accepted" || h.core.written(t, "stop1") != true {
-		t.Fatalf("remote stop %v", r)
+	stop := h.ask("RemoteStopTransaction", `{"transactionId":42}`)
+	for end := time.Now().Add(ocpptest.Timeout); stop["status"] != "Accepted" && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		stop = h.ask("RemoteStopTransaction", `{"transactionId":42}`) // the station may not have read the transaction's number yet
+	}
+	if stop["status"] != "Accepted" || h.core.written(t, "stop1") != true {
+		t.Fatalf("remote stop %v", stop)
 	}
 	if r := h.ask("UnlockConnector", `{"connectorId":1}`); r["status"] != "Unlocked" {
 		t.Fatalf("unlock %v", r)

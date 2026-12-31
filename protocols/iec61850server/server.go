@@ -349,7 +349,7 @@ func (s *Server) setBinding(ctx context.Context, r *running, b *binding, v north
 		s.fillSettingGroups(ctx, r, b, v)
 		return
 	}
-	val, err := encode(b.value.bType, v.V)
+	val, err := encode(b.value.bType, b.DataType, v.V)
 	if err != nil && v.V != nil {
 		s.fail("%s: %v", b.Path, err)
 	}

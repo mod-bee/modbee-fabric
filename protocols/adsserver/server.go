@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/otfabric/go-ads/discovery"
 	"github.com/otfabric/go-ads/server"
 
+	"github.com/mod-bee/modbee-fabric/protocols/adsline"
 	"github.com/mod-bee/modbee-fabric/protocols/northbound"
 )
 
@@ -201,9 +203,13 @@ func (s *Server) listen() error {
 	if c.cfg.Discoverable {
 		s.answerSearches(c)
 	}
+	in := gate{Listener: adsline.Listen(ln, helloBudget), s: s, known: map[netip.Addr]bool{}, strangers: make(chan struct{}, maxStrangers)}
+	for _, r := range c.clients {
+		in.known[r.ip] = true
+	}
 	ctx := s.ctx
 	go func() {
-		if err := srv.Serve(gate{Listener: ln, s: s}); err != nil && !errors.Is(err, server.ErrClosed) && ctx.Err() == nil {
+		if err := srv.Serve(in); err != nil && !errors.Is(err, server.ErrClosed) && ctx.Err() == nil {
 			s.Fail("stopped serving: %v", err)
 		}
 	}()
@@ -614,21 +620,55 @@ func (s *Server) Disconnect(id string) error {
 	return conn.Close()
 }
 
+// maxStrangers is how many connections of addresses that are not let in may be asked for their name at once.
+const maxStrangers = 16
+
+// stranger turns away a connection from an address that nobody let in. It is heard first, since what it asks has its AMS
+// Net ID, which somebody needs to let it in.
+func (s *Server) stranger(c net.Conn, from netip.Addr) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(helloBudget))
+	b := make([]byte, 6+ams.HeaderLen)
+	var id ams.NetID
+	if _, err := io.ReadFull(c, b); err == nil && b[0] == 0 && b[1] == 0 {
+		copy(id[:], b[6+8:])
+	}
+	s.turnAway(server.Event{Time: time.Now(), Remote: netip.AddrPortFrom(from, 0), Source: ams.Addr{NetID: id}, Reason: "it is not let in"})
+}
+
 // gate keeps the connections of the listener, so that one can be ended.
 type gate struct {
 	net.Listener
-	s *Server
+	s         *Server
+	known     map[netip.Addr]bool
+	strangers chan struct{}
 }
 
 func (g gate) Accept() (net.Conn, error) {
-	c, err := g.Listener.Accept()
-	if err != nil {
-		return nil, err
+	var c net.Conn
+	var at netip.AddrPort
+	for {
+		var err error
+		if c, err = g.Listener.Accept(); err != nil {
+			return nil, err
+		}
+		at, _ = netip.ParseAddrPort(c.RemoteAddr().String())
+		at = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
+		if g.known[at.Addr()] {
+			break
+		}
+		select {
+		case g.strangers <- struct{}{}:
+			go func() {
+				defer func() { <-g.strangers }()
+				g.s.stranger(c, at.Addr())
+			}()
+		default:
+			g.s.st.Refuse()
+			_ = c.Close()
+		}
 	}
-	key := c.RemoteAddr().String()
-	if at, err := netip.ParseAddrPort(key); err == nil {
-		key = netip.AddrPortFrom(at.Addr().Unmap(), at.Port()).String()
-	}
+	key := at.String()
 	k := &kept{Conn: c}
 	k.gone = sync.OnceFunc(func() {
 		g.s.cmu.Lock()

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +51,9 @@ func (*lost) OnRequest(uint8, gomodbus.FunctionCode)                     {}
 func (*lost) OnResponse(uint8, gomodbus.FunctionCode, time.Duration)     {}
 func (*lost) OnError(uint8, gomodbus.FunctionCode, time.Duration, error) {}
 func (*lost) OnTimeout(uint8, gomodbus.FunctionCode, time.Duration)      {}
+
+// broadcastRest is the pause after a broadcast (Modbus over Serial Line: 100 to 200 ms).
+const broadcastRest = 200 * time.Millisecond
 
 var (
 	linesMu sync.Mutex
@@ -97,8 +101,14 @@ func openLine(ctx context.Context, e endpoint, o lineOptions, shared bool) (*lin
 		return l, nil
 	}
 	unanswered := &lost{}
+	// On a serial line of the gateway's own, unit 0 is every device: a write to it is sent once, nobody answers, and
+	// the line rests while the devices take it.
+	var rest time.Duration
+	if strings.HasPrefix(e.url, "rtu://") || strings.HasPrefix(e.url, "ascii://") {
+		rest = broadcastRest
+	}
 	conf := gomodbus.Config{
-		Metrics: unanswered, Dialer: drv.DialContext,
+		Metrics: unanswered, Dialer: drv.DialContext, BroadcastDelay: rest,
 		URL: e.url, Speed: e.speed, DataBits: e.dataBits, Parity: e.parity, StopBits: e.stopBits, SerialVerifySettings: e.verify,
 		SerialFlowControl: e.flow, SerialRS485: e.rs485,
 		Timeout: o.timeout, DialTimeout: o.timeout, TLSClientCert: e.cert, TLSRootCAs: e.roots, MaxConns: o.conns,
@@ -134,7 +144,9 @@ func trace(ctx context.Context, ex gomodbus.PDUExchange) {
 	}
 	note := fmt.Sprintf("unit %d", ex.UnitID)
 	drv.Trace(id, "tx", ex.Request, note)
-	drv.Trace(id, "rx", ex.Response, note)
+	if len(ex.Response) > 0 { // nobody answers a broadcast
+		drv.Trace(id, "rx", ex.Response, note)
+	}
 }
 
 // leave: a connection is done with the line; the last one out closes it.
@@ -232,7 +244,7 @@ func (c *conn) writeCoils(ctx context.Context, u uint8, first int, bits []bool) 
 func (c *conn) writeRegs(ctx context.Context, u uint8, first int, regs []uint16) error {
 	addr := uint16(first - 1)
 	switch {
-	case c.cfg.RegisterWrite == "read-write":
+	case c.cfg.RegisterWrite == "read-write" && !c.everybody(u): // a broadcast reads nothing back
 		back, err := c.line.cl.ReadWriteMultipleRegisters(ctx, u, addr, uint16(len(regs)), addr, regs)
 		if err != nil {
 			return c.failed(err)
@@ -255,6 +267,9 @@ func (c *conn) writeRegs(ctx context.Context, u uint8, first int, regs []uint16)
 func (c *conn) writeBit(ctx context.Context, u uint8, first, bit int, on, alone bool) error {
 	if done, err := c.maskBit(ctx, u, first, uint16(1)<<bit, on); done || err != nil {
 		return err
+	}
+	if c.everybody(u) {
+		return refuse("a bit sent to every device needs Mask Write (function 22): choose it as the connection's way to write a bit, or write the whole register")
 	}
 	if alone {
 		return drv.Shared(fmt.Sprintf("bit %d of holding-register:%d", bit, first))
@@ -284,7 +299,8 @@ func (c *conn) maskBit(ctx context.Context, u uint8, first int, mask uint16, on 
 		return false, nil
 	}
 	auto := c.cfg.BitWrite != "mask"
-	if auto && c.masks.without(u) {
+	// Nobody answers a write to every device, so none says that it lacks the function: it is sent only where chosen.
+	if auto && (c.everybody(u) || c.masks.without(u)) {
 		return false, nil
 	}
 	or := uint16(0)

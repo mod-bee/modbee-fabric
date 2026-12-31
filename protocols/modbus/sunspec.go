@@ -560,17 +560,13 @@ func (c *conn) readSunSpec(ctx context.Context, pts []point, out []*pb.Value) er
 	return nil
 }
 
-// writeSunSpec writes one SunSpec point with go-sunspec's WritePoint: the model read first (its scale factor is the
-// device's current one), the point's registers written with function 16, the model read back.
+// writeSunSpec writes a SunSpec point, or the points of a model or group given as a structure.
 func (c *conn) writeSunSpec(ctx context.Context, u uint8, a Address, v any) error {
 	t, err := resolve(a)
 	if err != nil {
 		return refuse("%v", err)
 	}
-	if t.point == nil {
-		return refuse("a whole model or group is read, not written: write its points")
-	}
-	if t.point.Access != "RW" {
+	if t.point != nil && t.point.Access != "RW" {
 		return refuse("%s of model %d is read-only", t.point.Name, a.Number)
 	}
 	d, err := c.sunspecDevice(ctx, u)
@@ -584,11 +580,25 @@ func (c *conn) writeSunSpec(ctx context.Context, u uint8, a Address, v any) erro
 	if mi == nil {
 		return refuse("the device has no model %d (instance %d)", a.Number, a.Instance)
 	}
+	if t.point == nil {
+		return c.writeSunSpecGroup(ctx, d, *mi, a, t, v)
+	}
 	val, err := sunspecWriteValue(t.point, v)
 	if err != nil {
 		return refuse("%v", err)
 	}
-	_, err = d.WritePoint(ctx, *mi, a.Name, val)
+	return c.writeSunSpecPoint(ctx, d, *mi, sunspecWrite{path: a.Name, meta: t.point, val: val})
+}
+
+// writeSunSpecPoint writes one point with go-sunspec's WritePoint: the model read first (its scale factor is the
+// device's current one), the point's registers written with function 16, the model read back.
+func (c *conn) writeSunSpecPoint(ctx context.Context, d *sunspec.Device, mi sunspec.ModelInstance, w sunspecWrite) error {
+	_, err := d.WritePoint(ctx, mi, w.path, w.val)
+	return c.sunspecError(d.UnitID, err)
+}
+
+// sunspecError is what a request about a model failed with: a refusal of the write, or the line's failure.
+func (c *conn) sunspecError(u uint8, err error) error {
 	switch {
 	case err == nil:
 		return nil

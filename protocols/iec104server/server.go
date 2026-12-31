@@ -123,7 +123,7 @@ func (s *Server) listen() error {
 		allow := cfg.Allow
 		opts = append(opts, server.WithAccept(func(remote net.Addr) bool {
 			ap, err := netip.ParseAddrPort(remote.String())
-			ok := err == nil && allowed(allow, ap.Addr())
+			ok := err == nil && northbound.Allowed(allow, ap.Addr())
 			if !ok {
 				s.st.Refuse()
 				s.logf("refused %s: not an allowed controlling station", remote)

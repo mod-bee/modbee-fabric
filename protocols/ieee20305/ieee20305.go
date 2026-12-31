@@ -82,13 +82,15 @@ type conn struct {
 	start time.Time
 
 	mu       sync.Mutex
-	defaults any                // the DefaultDERControl in force
-	prices   map[string]float64 // the price of each TimeTariffInterval (by href), from its ConsumptionTariffIntervals
+	defaults any              // the DefaultDERControl in force
+	prices   map[string]price // each active TimeTariffInterval's (by href), from its ConsumptionTariffIntervals
 	der      map[derResource]map[string]any
 	mirror   map[string]float64
 	lastErr  error
 	failures int
 	changed  chan struct{} // closed (and made again) at each transition of an event or the default control
+
+	pricing sync.Mutex // one asks for a price at a time, the others wait for its answer
 
 	failed  chan error
 	once    sync.Once
@@ -135,7 +137,7 @@ func dial(ctx context.Context, cfg Config, log *slog.Logger) (*conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	x := &conn{cfg: cfg, c: c, id: client.IdentityOf(pair.Leaf), log: log, start: time.Now(), prices: map[string]float64{},
+	x := &conn{cfg: cfg, c: c, id: client.IdentityOf(pair.Leaf), log: log, start: time.Now(), prices: map[string]price{},
 		der: map[derResource]map[string]any{}, mirror: map[string]float64{}, failed: make(chan error, 1), changed: make(chan struct{})}
 	ac := agent.Config{
 		Client: c, Identity: x.id, Metrics: polls{x},
@@ -152,8 +154,14 @@ func dial(ctx context.Context, cfg Config, log *slog.Logger) (*conn, error) {
 		OnEndDeviceControl: func(context.Context, schedule.Transition) error { x.wake(); return nil },
 		OnTextMessage:      func(context.Context, schedule.Transition) error { x.wake(); return nil },
 		OnTimeTariffInterval: func(ctx context.Context, t schedule.Transition) error {
-			if t.To == schedule.Active {
-				x.price(ctx, t.Event.Value)
+			if tti, ok := interval(t.Event.Value); ok {
+				if t.To == schedule.Active {
+					x.price(ctx, tti)
+				} else {
+					x.mu.Lock()
+					delete(x.prices, deref(tti.Href))
+					x.mu.Unlock()
+				}
 			}
 			x.wake()
 			return nil
@@ -327,19 +335,42 @@ func (x *conn) Identity(ctx context.Context) (string, error) {
 		"url", x.cfg.URL, "lfdi", x.id.LFDI, "sfdi", x.id.SFDI, "assignments", len(st.Assignments))), nil
 }
 
-// price reads the price of a TimeTariffInterval that became active: the first of its ConsumptionTariffIntervals.
-func (x *conn) price(ctx context.Context, v any) {
-	tti, ok := interval(v)
-	if !ok || tti.ConsumptionTariffIntervalListLink == nil {
-		return
+// price is what an active TimeTariffInterval costs, once the server told it.
+type price struct {
+	value float64
+	told  bool
+	asked time.Time
+}
+
+// priceAgain is how long after the server did not tell a price it is asked again.
+const priceAgain = 30 * time.Second
+
+// price is the price of an active TimeTariffInterval: the first of its ConsumptionTariffIntervals, asked of the server
+// once, and again while it did not tell it.
+func (x *conn) price(ctx context.Context, tti *sep.TimeTariffInterval) (float64, bool) {
+	if tti.ConsumptionTariffIntervalListLink == nil {
+		return 0, false
+	}
+	x.pricing.Lock()
+	defer x.pricing.Unlock()
+	href := deref(tti.Href)
+	x.mu.Lock()
+	p := x.prices[href]
+	x.mu.Unlock()
+	if p.told || time.Since(p.asked) < priceAgain {
+		return p.value, p.told
 	}
 	var list sep.ConsumptionTariffIntervalList
-	if err := x.c.Get(ctx, tti.ConsumptionTariffIntervalListLink.Href, &list); err != nil || len(list.ConsumptionTariffInterval) == 0 || list.ConsumptionTariffInterval[0].Price == nil {
-		return
+	if err := x.c.Get(ctx, tti.ConsumptionTariffIntervalListLink.Href, &list); err == nil && len(list.ConsumptionTariffInterval) > 0 && list.ConsumptionTariffInterval[0].Price != nil {
+		p.value, p.told = float64(*list.ConsumptionTariffInterval[0].Price), true
+	} else if ctx.Err() != nil {
+		return 0, false // not the server's doing
 	}
+	p.asked = time.Now()
 	x.mu.Lock()
-	x.prices[deref(tti.Href)] = float64(*list.ConsumptionTariffInterval[0].Price)
+	x.prices[href] = p
 	x.mu.Unlock()
+	return p.value, p.told
 }
 
 // interval is a TimeTariffInterval: the base document, or CSIP-AUS's, which embeds it.

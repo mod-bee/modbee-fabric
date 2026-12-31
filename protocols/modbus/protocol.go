@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	gomodbus "github.com/otfabric/go-modbus"
@@ -315,6 +316,19 @@ type conn struct {
 	// masks: the units that have Mask Write Register (22). bits: one register read, changed and written back at a time.
 	masks *maskWrites
 	bits  drv.Turn
+	// sent: the value written last to each point of every device (unit 0 of a serial line), which nobody answers for:
+	// it is what the point reads.
+	sentMu sync.Mutex
+	sent   map[string]any
+}
+
+// everybody: the unit is 0 on a serial line of the gateway's own, where it means every device: they take a write and
+// none answers.
+func (c *conn) everybody(u uint8) bool { return u == 0 && !c.p.network(c.cfg) }
+
+// broadcastKey names a point sent to every device: its address and how its value is laid out.
+func broadcastKey(a Address, it *pb.Item) string {
+	return fmt.Sprintf("%s|%d|%d|%d", a, it.GetWireType(), it.GetBitIndex(), drv.Count(it))
 }
 
 // WritesAlone: a bit addressed as one is written alone, or refused (drv.AloneWriter).
@@ -322,10 +336,13 @@ func (c *conn) WritesAlone() {}
 
 func (c *conn) Close() error { return c.line.leave() }
 
-// unitOf: the unit a point's requests name.
+// unitOf: the unit a point's requests name. A coil or a holding register may name 0 on a serial line: every device.
 func (c *conn) unitOf(a Address) (uint8, error) {
 	if a.Unit < 0 {
 		return c.unit, nil
+	}
+	if a.Unit == 0 && c.everybody(0) && (a.Table == Coil || a.Table == HoldingReg) {
+		return 0, nil
 	}
 	if lo, hi := c.p.unitRange(c.cfg); a.Unit < lo || a.Unit > hi {
 		return 0, fmt.Errorf("unit %d: a device on this line is unit %d to %d", a.Unit, lo, hi)
@@ -401,8 +418,12 @@ func (c *conn) ping(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := c.unitOf(a); err != nil {
+	u, err := c.unitOf(a)
+	if err != nil {
 		return "", err
+	}
+	if c.everybody(u) {
+		return "", fmt.Errorf("health check %s: unit 0 is every device on the line, and none answers", addr)
 	}
 	it := &pb.Item{ItemId: 1, Address: addr, WireType: pb.WireType_UINT16, BitIndex: -1}
 	switch {
@@ -438,12 +459,44 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		if err != nil && !refused(err) && !errors.Is(err, errRefused) && drv.CauseOf(err) == nil {
 			return nil, err // the connection failed
 		}
+		if err == nil {
+			c.noteSent(w)
+		}
 		out[i] = &pb.WriteStatus{ItemId: id, Ok: err == nil}
 		if err != nil {
 			out[i].Error, out[i].Cause = err.Error(), drv.CauseOf(err)
 		}
 	}
 	return out, nil
+}
+
+// noteSent keeps a value every device was sent, as what its point reads.
+func (c *conn) noteSent(w *pb.WriteItem) {
+	a, _, err := validate(w.GetItem())
+	if err != nil || a.Unit != 0 || !c.everybody(0) {
+		return
+	}
+	v, err := drv.FromValue(w.GetValue())
+	if err != nil {
+		return
+	}
+	c.sentMu.Lock()
+	defer c.sentMu.Unlock()
+	if c.sent == nil {
+		c.sent = map[string]any{}
+	}
+	c.sent[broadcastKey(a, w.GetItem())] = v
+}
+
+// wasSent is what every device was sent last at a point, as its value; bad before anything was.
+func (c *conn) wasSent(pt point, now int64) *pb.Value {
+	c.sentMu.Lock()
+	v, ok := c.sent[broadcastKey(pt.a, pt.it)]
+	c.sentMu.Unlock()
+	if !ok {
+		return drv.Bad(pt.it.GetItemId(), drv.QualityBad, now)
+	}
+	return drv.ToValue(pt.it.GetItemId(), v, now)
 }
 
 // errRefused: a write the gateway refuses before sending it (wrong table, a value that does not fit).

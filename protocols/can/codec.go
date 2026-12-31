@@ -77,9 +77,9 @@ func encode(p point, base []byte, v any, limit int) ([]byte, error) {
 		out = append(out, make([]byte, end-len(out))...)
 	}
 	if p.wire == pb.WireType_BOOL {
-		on, ok := v.(bool)
-		if !ok {
-			return nil, fmt.Errorf("%v is not true or false", v)
+		on, err := drv.Truthy(v)
+		if err != nil {
+			return nil, err
 		}
 		if on {
 			out[p.offset] |= 1 << p.bit

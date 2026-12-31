@@ -57,7 +57,7 @@ func (h *handler) HandleReadFileRecords(_ context.Context, req *gomodbus.ReadFil
 	if err != nil {
 		return nil, err
 	}
-	s := (*Server)(h)
+	s := h.s
 	out := make([][]uint16, 0, len(req.Requests))
 	for _, r := range req.Requests {
 		words, ex := s.recordWords(cfg, int(r.FileNumber), int(r.RecordNumber), int(r.RecordLength))
@@ -76,7 +76,7 @@ func (h *handler) HandleWriteFileRecords(ctx context.Context, req *gomodbus.Writ
 	if err != nil {
 		return err
 	}
-	s := (*Server)(h)
+	s := h.s
 	client := hostOf(req.ClientAddr)
 	type one struct {
 		p *Point
@@ -113,7 +113,7 @@ func (h *handler) HandleReadFIFOQueue(_ context.Context, req *gomodbus.FIFOQueue
 	if err != nil {
 		return nil, err
 	}
-	s := (*Server)(h)
+	s := h.s
 	p := cfg.fifos[int(req.Addr)]
 	if p == nil {
 		return nil, exErr(ExIllegalAddress)

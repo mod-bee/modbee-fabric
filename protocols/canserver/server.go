@@ -46,8 +46,6 @@ type Status struct {
 	Held     int64  `json:"held"`
 }
 
-const writeBudget = 5 * time.Second
-
 // out is a transmitted frame's state: its payload now and which of its rows hold a good value.
 type out struct {
 	f       *frameOut
@@ -84,12 +82,7 @@ type Server struct {
 	links   map[string]*isotp.Conn
 	lastIn  map[*row]any
 
-	// The received values waiting to be written through core, one per row (its newest) in the order they came, and
-	// whether a writer is writing them: one at a time, so core never gets a row's older value after its newer.
-	qmu     sync.Mutex
-	queue   []taken
-	queued  map[*row]int
-	writing bool
+	inbox northbound.Inbox[*row]
 
 	open   func(context.Context, canlink.Link, string) (canbus.Transport, error)
 	up     func(canlink.Link) error
@@ -98,12 +91,14 @@ type Server struct {
 
 // New returns a transmitter that writes through w and logs with logf.
 func New(w Writer, logf func(string, ...any)) *Server {
-	return &Server{w: w, log: logf, st: northbound.NewStats(), values: map[string]northbound.Value{},
+	s := &Server{w: w, log: logf, st: northbound.NewStats(), values: map[string]northbound.Value{},
 		open: func(ctx context.Context, l canlink.Link, frames string) (canbus.Transport, error) {
 			return canlink.Open(ctx, l, frames, false)
 		},
 		up:     func(l canlink.Link) error { return upIf(l) },
 		manage: can.ManageInterface}
+	s.inbox.Write = s.write
+	return s
 }
 
 func upIf(l canlink.Link) error {
@@ -481,13 +476,6 @@ func (s *Server) messages(ctx context.Context, name string, conn *isotp.Conn) {
 	}
 }
 
-// taken is a received row's value, from the frame or message of name.
-type taken struct {
-	r    *row
-	v    any
-	name string
-}
-
 // take writes each received row's value that changed through core, in the map's order, after the values received
 // before it.
 func (s *Server) take(name string, data []byte, match func(*row) bool) {
@@ -501,7 +489,6 @@ func (s *Server) take(name string, data []byte, match func(*row) bool) {
 		}
 	}
 	s.mu.Unlock()
-	var changes []taken
 	for _, r := range rows {
 		s.received.Add(1)
 		v, err := r.srv.Take(data)
@@ -518,56 +505,19 @@ func (s *Server) take(name string, data []byte, match func(*row) bool) {
 		s.mu.Unlock()
 		if changed {
 			s.st.Request("bus")
-			changes = append(changes, taken{r, v, name})
+			s.inbox.Put(r, v, name)
 		}
-	}
-	if len(changes) == 0 {
-		return
-	}
-	s.qmu.Lock()
-	if s.queued == nil {
-		s.queued = map[*row]int{}
-	}
-	for _, c := range changes {
-		if i, ok := s.queued[c.r]; ok {
-			s.queue[i] = c // not written yet: its newest value goes in its place
-			continue
-		}
-		s.queued[c.r] = len(s.queue)
-		s.queue = append(s.queue, c)
-	}
-	start := !s.writing
-	s.writing = true
-	s.qmu.Unlock()
-	if start {
-		go s.write()
 	}
 }
 
-// write writes the queued values through core in their order until none waits.
-func (s *Server) write() {
-	for {
-		s.qmu.Lock()
-		batch := s.queue
-		s.queue, s.queued = nil, nil
-		if len(batch) == 0 {
-			s.writing = false
-			s.qmu.Unlock()
-			return
-		}
-		s.qmu.Unlock()
-		for _, c := range batch {
-			ctx, cancel := context.WithTimeout(context.Background(), writeBudget)
-			err := s.w.Write(ctx, c.r.pt.TagID, c.v, c.name)
-			cancel()
-			if err != nil {
-				s.st.Exception()
-				s.Fail("%s: the write from %s was refused: %v", c.r.pt.Path, c.name, err)
-				s.mu.Lock()
-				delete(s.lastIn, c.r) // taken again with the next frame
-				s.mu.Unlock()
-			}
-		}
+// write writes a received value through core.
+func (s *Server) write(ctx context.Context, r *row, v any, name string) {
+	if err := s.w.Write(ctx, r.pt.TagID, v, name); err != nil {
+		s.st.Exception()
+		s.Fail("%s: the write from %s was refused: %v", r.pt.Path, name, err)
+		s.mu.Lock()
+		delete(s.lastIn, r) // taken again with the next frame
+		s.mu.Unlock()
 	}
 }
 

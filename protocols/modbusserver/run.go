@@ -104,10 +104,29 @@ func Run(ctx context.Context, c *northbound.Core, version string, port int, lim 
 		return err
 	}
 	if lim.Line != nil {
-		if err := s.StartLine(*lim.Line); err != nil {
-			s.Fail("the serial line: %v", err)
-		} else {
-			logf("ModBee Modbus server %s a Modbus RTU slave on %s", version, lim.Line.Port)
+		go func() {
+			if err := s.ServeLine(ctx, *lim.Line); err != nil {
+				s.Fail("the serial line: %v", err)
+			}
+		}()
+	}
+	switch {
+	case lim.Security.TLS && (lim.UDP || lim.Tunnel != nil):
+		s.Fail("clients connect over TLS only: UDP and serial frames over the network are not answered")
+	default:
+		if lim.UDP {
+			if _, err := s.StartUDP(fmt.Sprintf(":%d", port)); err != nil {
+				s.Fail("cannot listen on UDP port %d: %v", port, err)
+			} else {
+				logf("ModBee Modbus server %s listening on UDP port %d", version, port)
+			}
+		}
+		if t := lim.Tunnel; t != nil {
+			if _, err := s.StartTunnel("", *t); err != nil {
+				s.Fail("cannot listen on port %d for serial frames over the network: %v", t.Port, err)
+			} else {
+				logf("ModBee Modbus server %s listening on port %d for serial frames (%s)", version, t.Port, t.Kind)
+			}
 		}
 	}
 	if lim.Security.TLS {

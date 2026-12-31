@@ -74,7 +74,7 @@ func (s *Server) seedLogs(ctx context.Context, c Config, r *running) {
 						if b == nil || err != nil || smp.Value == nil {
 							continue
 						}
-						v, err := encode(b.value.bType, smp.Value)
+						v, err := encode(b.value.bType, b.DataType, smp.Value)
 						if err != nil {
 							continue
 						}

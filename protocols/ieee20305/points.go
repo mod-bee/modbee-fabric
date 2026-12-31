@@ -202,7 +202,7 @@ func eventName(v any) string {
 	return ""
 }
 
-func (x *conn) value(it *pb.Item, p point, ts int64) *pb.Value {
+func (x *conn) value(ctx context.Context, it *pb.Item, p point, ts int64) *pb.Value {
 	id := it.GetItemId()
 	bad := drv.Bad(id, drv.QualityBad, ts)
 	switch p.kind {
@@ -266,10 +266,7 @@ func (x *conn) value(it *pb.Item, p point, ts int64) *pb.Value {
 	case kindPrice:
 		if len(active) > 0 {
 			if tti, ok := interval(active[0]); ok {
-				x.mu.Lock()
-				v, ok := x.prices[deref(tti.Href)]
-				x.mu.Unlock()
-				if ok {
+				if v, ok := x.price(ctx, tti); ok {
 					return as(it, v, ts)
 				}
 			}
@@ -323,7 +320,7 @@ func as(it *pb.Item, v any, ts int64) *pb.Value {
 	return drv.Bad(id, drv.QualityBad, ts)
 }
 
-func (x *conn) Read(_ context.Context, items []*pb.Item) ([]*pb.Value, error) {
+func (x *conn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) {
 	x.mu.Lock()
 	err := x.lastErr
 	x.mu.Unlock()
@@ -338,7 +335,7 @@ func (x *conn) Read(_ context.Context, items []*pb.Item) ([]*pb.Value, error) {
 			out[i] = drv.Bad(it.GetItemId(), drv.QualityBad, ts)
 			continue
 		}
-		out[i] = x.value(it, p, ts)
+		out[i] = x.value(ctx, it, p, ts)
 	}
 	return out, nil
 }

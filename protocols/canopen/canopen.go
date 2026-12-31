@@ -530,11 +530,7 @@ func (c *conn) receive() {
 			if f.IsExtended() {
 				key |= 1 << 31
 			}
-			at := f.Timestamp
-			if at.IsZero() {
-				at = time.Now()
-			}
-			c.deliver(key, slices.Clone(f.Data[:f.Len]), at)
+			c.deliver(key, slices.Clone(f.Data[:f.Len]), canlink.Received(f.Timestamp))
 		}
 	}
 	for {

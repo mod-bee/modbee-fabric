@@ -15,7 +15,8 @@ import (
 type Role interface {
 	// Apply takes the node's configuration: once after the role is made, and again whenever a download changed the
 	// node or its devices (the variables' numbers may change with it). An error is the node's status; the role stays and
-	// is given the next configuration.
+	// is given the same configuration again from time to time until it takes it (what runs already is left alone), or
+	// the next one.
 	Apply(ctx context.Context, n *Node) error
 	// Changed: variables of the node that changed in the program, with their new values (all of them after a start or
 	// a configuration). Called on the host's one goroutine: return quickly.

@@ -170,7 +170,7 @@ func (s *Server) restoreSettingGroups(r *running) {
 					break
 				}
 				if old := kept[b.value.key]; int(sg) <= len(old) && old[sg-1] != nil {
-					if mv, err := encode(b.value.bType, old[sg-1]); err == nil && e.SetSettingGroupValue(ctx, b.value.key, sg, mv) == nil {
+					if mv, err := encode(b.value.bType, b.DataType, old[sg-1]); err == nil && e.SetSettingGroupValue(ctx, b.value.key, sg, mv) == nil {
 						bank = append(bank, old[sg-1])
 						r.sgFilled[b.value.key] = true
 						continue
@@ -197,7 +197,7 @@ func (s *Server) fillSettingGroups(ctx context.Context, r *running, b *binding, 
 	if r.sgFilled[b.value.key] {
 		return
 	}
-	mv, err := encode(b.value.bType, v.V)
+	mv, err := encode(b.value.bType, b.DataType, v.V)
 	if err != nil {
 		s.fail("%s: %v", b.Path, err)
 		return

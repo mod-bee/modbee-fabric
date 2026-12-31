@@ -46,6 +46,9 @@ var (
 	retryLast  = 2 * time.Minute
 )
 
+// firstValues is how long the station waits for core's live values before it connects without them.
+const firstValues = 5 * time.Second
+
 // Station is the charging station: its config, the mapped tags' values, and its session with the central system.
 type Station struct {
 	core *northbound.Core
@@ -64,6 +67,8 @@ type Station struct {
 	txSeq     map[int]int
 	stats     Status
 	changed   chan struct{}
+	first     chan struct{} // closed with the first live values
+	once      sync.Once
 }
 
 // Status is what the station tells core every five seconds, for the Settings card.
@@ -86,7 +91,7 @@ type lastError struct {
 // New is a station that talks to core through c.
 func New(c *northbound.Core, logf func(string, ...any)) *Station {
 	return &Station{core: c, logf: logf, values: map[string]northbound.Value{}, sentState: map[int]string{}, txActive: map[int]bool{},
-		tx: map[int]string{}, txSeq: map[int]int{}, changed: make(chan struct{}, 1)}
+		tx: map[int]string{}, txSeq: map[int]int{}, changed: make(chan struct{}, 1), first: make(chan struct{})}
 }
 
 func (s *Station) fail(format string, a ...any) {
@@ -123,6 +128,13 @@ func Run(ctx context.Context, c *northbound.Core, logf func(string, ...any)) err
 			continue
 		}
 		cfg = got
+	}
+	// The first live values come before the central system is told anything: a connector whose value is not there yet
+	// would be reported unavailable.
+	select {
+	case <-ctx.Done():
+	case <-s.first:
+	case <-time.After(firstValues):
 	}
 	backoff := retryFirst
 	for ctx.Err() == nil {
@@ -231,6 +243,7 @@ func (s *Station) took(vs []northbound.Value) {
 		s.values[v.ID] = v
 	}
 	s.mu.Unlock()
+	s.once.Do(func() { close(s.first) })
 	s.poke()
 }
 
