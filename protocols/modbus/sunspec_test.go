@@ -191,6 +191,53 @@ func TestSunSpecWrites(t *testing.T) {
 			t.Errorf("%s: the device holds %v (%T), want %v", w.it.GetAddress(), got, got, w.want)
 		}
 	}
+	// Several points in one write, laid out as the group or model reads; a read-only point stays out, or as it is.
+	curve := ss(6, "sunspec:705:Crv[1]", pb.WireType_JSON)
+	now := readAll(t, c, curve)[0].(map[string]any)
+	pts := now["Pt"].([]any)
+	pts[0].(map[string]any)["V"], pts[1].(map[string]any)["V"] = 91.5, 108.5
+	for _, w := range []struct {
+		it *pb.Item
+		v  any
+	}{
+		{curve, now},
+		{ss(7, "sunspec:705:Crv", pb.WireType_JSON), []any{map[string]any{"Pt": []any{nil, map[string]any{"V": 109.5}}}}},
+		{ss(8, "sunspec:123", pb.WireType_JSON), map[string]any{"WMaxLimPct": 60.5, "Conn": "CONNECT"}},
+	} {
+		if st := writeOne(t, c, w.it, w.v); !st.GetOk() {
+			t.Errorf("%s: %s", w.it.GetAddress(), st.GetError())
+		}
+	}
+	for path, want := range map[string]float64{"Crv[1].Pt[1].V": 91.5, "Crv[1].Pt[2].V": 109.5} {
+		if got := held(5, path); got != want {
+			t.Errorf("%s is %v, want %v", path, got, want)
+		}
+	}
+	if pct, conn := held(3, "WMaxLimPct"), held(3, "Conn"); pct != 60.5 || conn != uint16(1) {
+		t.Errorf("model 123 holds %v, %v", pct, conn)
+	}
+	for _, w := range []struct {
+		it   *pb.Item
+		v    any
+		says string
+	}{
+		{ss(9, "sunspec:123", pb.WireType_JSON), map[string]any{"WMaxLimPct": 10.0, "WMaxLim": 1.0}, "there is no WMaxLim"},
+		{ss(9, "sunspec:123", pb.WireType_JSON), map[string]any{"WMaxLimPct": 10.0, "ID": int64(9)}, "ID is read-only"},
+		{ss(9, "sunspec:123", pb.WireType_JSON), map[string]any{}, "nothing in it is written"},
+		{ss(9, "sunspec:123", pb.WireType_JSON), 1.0, "takes a structure"},
+		{ss(9, "sunspec:705:Crv", pb.WireType_JSON), map[string]any{}, "is a list"},
+		{ss(9, "sunspec:705:Crv[1]", pb.WireType_JSON), map[string]any{"Pt": []any{nil, nil, map[string]any{"V": 1.0}}}, "the device has no Crv[1].Pt[3].V"},
+	} {
+		if st := writeOne(t, c, w.it, w.v); st.GetOk() || !strings.Contains(st.GetError(), w.says) {
+			t.Errorf("%s = %v: %+v, want %q", w.it.GetAddress(), w.v, st, w.says)
+		}
+	}
+	if pct := held(3, "WMaxLimPct"); pct != 60.5 {
+		t.Errorf("a refused structure wrote a part: %v", pct)
+	}
+	if st := writeOne(t, c, ss(1, "sunspec:123:WMaxLimPct", pb.WireType_FLOAT64), 75.5); !st.GetOk() {
+		t.Error(st.GetError())
+	}
 	for _, it := range []*pb.Item{ss(1, "sunspec:103:W", pb.WireType_FLOAT64), ss(2, "sunspec:123", pb.WireType_JSON),
 		ss(3, "sunspec:160/2:module[1].DCW", pb.WireType_FLOAT64)} {
 		if st := writeOne(t, c, it, 1.0); st.GetOk() {

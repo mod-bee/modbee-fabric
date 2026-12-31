@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,7 +105,11 @@ func (b *browser) sunspecChildren(from string) ([]*pb.BrowseNode, error) {
 		return nil, err
 	}
 	// The node itself, as one value: the whole model, group or instance.
-	self := &pb.BrowseNode{Address: from, Parent: from, Readable: true, WireType: pb.WireType_JSON}
+	whole := t.group
+	if whole == nil {
+		whole = t.model.Group
+	}
+	self := &pb.BrowseNode{Address: from, Parent: from, Readable: true, Writable: written(whole), WireType: pb.WireType_JSON}
 	if a.Name == "" {
 		self.Name, self.Description = t.model.Name, "the whole model as one value (json)"
 		return append([]*pb.BrowseNode{self}, b.sunspecGroup(a, "", dm.Group, t.model.Group)...), nil
@@ -133,6 +138,11 @@ func (b *browser) sunspecChildren(from string) ([]*pb.BrowseNode, error) {
 	}
 	self.Name, self.Description = inst.Name, "the whole group as one value (json)"
 	return append([]*pb.BrowseNode{self}, b.sunspecGroup(a, a.Name, inst, t.group)...), nil
+}
+
+// written: the group, or one in it, has a point a client may write.
+func written(gm *registry.GroupMeta) bool {
+	return slices.ContainsFunc(gm.Points, func(p registry.PointMeta) bool { return p.Access == "RW" }) || slices.ContainsFunc(gm.Groups, written)
 }
 
 // sunspecGroup lists a group instance's points and its nested groups; prefix is the instance's path ("" at the top).

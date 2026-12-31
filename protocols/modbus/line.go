@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,9 @@ type line struct {
 	// check says what the serial port saw when a request on it failed.
 	check *serialtext.LineCheck
 }
+
+// broadcastRest is the pause after a broadcast (Modbus over Serial Line: 100 to 200 ms).
+const broadcastRest = 200 * time.Millisecond
 
 var (
 	linesMu sync.Mutex
@@ -78,8 +82,15 @@ func openLine(ctx context.Context, e endpoint, o lineOptions, shared bool) (*lin
 		l.refs++
 		return l, nil
 	}
+	// On a serial line of the gateway's own, unit 0 is every device: a write to it is sent once, nobody answers, and
+	// the line rests while the devices take it.
+	var rest time.Duration
+	if strings.HasPrefix(e.url, "rtu://") || strings.HasPrefix(e.url, "ascii://") {
+		rest = broadcastRest
+	}
 	conf := gomodbus.Config{
-		URL: e.url, Speed: e.speed, DataBits: e.dataBits, Parity: e.parity, StopBits: e.stopBits, SerialVerifySettings: e.verify,
+		BroadcastDelay: rest,
+		URL:            e.url, Speed: e.speed, DataBits: e.dataBits, Parity: e.parity, StopBits: e.stopBits, SerialVerifySettings: e.verify,
 		SerialFlowControl: e.flow, SerialRS485: e.rs485,
 		Timeout: o.timeout, DialTimeout: o.timeout, TLSClientCert: e.cert, TLSRootCAs: e.roots, MaxConns: o.conns,
 		AllowedFunctionCodes: o.allowed, PDUTap: gomodbus.PDUTapFunc(trace),
@@ -114,7 +125,9 @@ func trace(ctx context.Context, ex gomodbus.PDUExchange) {
 	}
 	note := fmt.Sprintf("unit %d", ex.UnitID)
 	drv.Trace(id, "tx", ex.Request, note)
-	drv.Trace(id, "rx", ex.Response, note)
+	if len(ex.Response) > 0 { // nobody answers a broadcast
+		drv.Trace(id, "rx", ex.Response, note)
+	}
 }
 
 // leave: a connection is done with the line; the last one out closes it.
@@ -212,7 +225,7 @@ func (c *conn) writeCoils(ctx context.Context, u uint8, first int, bits []bool) 
 func (c *conn) writeRegs(ctx context.Context, u uint8, first int, regs []uint16) error {
 	addr := uint16(first - 1)
 	switch {
-	case c.cfg.RegisterWrite == "read-write":
+	case c.cfg.RegisterWrite == "read-write" && !c.everybody(u): // a broadcast reads nothing back
 		back, err := c.line.cl.ReadWriteMultipleRegisters(ctx, u, addr, uint16(len(regs)), addr, regs)
 		if err != nil {
 			return c.failed(err)
@@ -239,6 +252,9 @@ func (c *conn) writeBit(ctx context.Context, u uint8, first, bit int, on bool) e
 			or = 1 << bit
 		}
 		return c.failed(c.line.cl.MaskWriteRegister(ctx, u, addr, and, or))
+	}
+	if c.everybody(u) {
+		return refuse("a bit sent to every device needs Mask Write (function 22): choose it as the connection's way to write a bit, or write the whole register")
 	}
 	cur, err := c.readRegs(ctx, u, HoldingReg, first, 1)
 	if err != nil {

@@ -17,11 +17,17 @@ import (
 )
 
 // project answers as a controller does for the object that tells its project: a count of edits, and times.
-type project struct{ edits, missing atomic.Uint32 }
+type project struct {
+	edits, missing atomic.Uint32
+	absent         atomic.Bool // as a device without the object answers
+}
 
 func (*project) Class() cip.Class { return programClass }
 
 func (p *project) ServeCIP(_ context.Context, r *server.Request) cip.Response {
+	if p.absent.Load() {
+		return cip.Response{Status: cip.StatusPathDestinationUnknown}
+	}
 	if r.Service != cip.ServiceGetAttributeList || r.Instance != 1 {
 		return cip.Response{Status: cip.StatusServiceNotSupported}
 	}
@@ -56,11 +62,13 @@ func TestTheProjectIsAnotherOnceItWasEdited(t *testing.T) {
 		must(t, err)
 		return uint32(vals[0].GetQuality())
 	}
+	p := &project{}
+	p.absent.Store(true)
+	tg.srv.RegisterObject(p)
 	if quality() == uint32(drv.QualityGood) {
 		t.Fatal("a device without the object tells a project")
 	}
-	p := &project{}
-	tg.srv.RegisterObject(p)
+	p.absent.Store(false)
 	was := read(t, c, ask)[0]
 	if same := read(t, c, ask)[0]; same != was || len(was.(string)) != 9 {
 		t.Fatalf("%v, then %v", was, same)

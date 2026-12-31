@@ -34,6 +34,8 @@ type readPlan struct {
 	rest []point
 	// sun: the SunSpec model points, read through the device's model map.
 	sun []point
+	// all: the points of every device (unit 0 of a serial line), which nobody answers for.
+	all []point
 	err error
 }
 
@@ -50,6 +52,10 @@ func (c *conn) Plan(items []*pb.Item) drv.ReadPlan {
 		}
 		if err != nil {
 			p.bad = append(p.bad, i)
+			continue
+		}
+		if c.everybody(u) {
+			p.all = append(p.all, point{i: i, it: it, a: a, u: u})
 			continue
 		}
 		if a.Table.planned() {
@@ -92,6 +98,9 @@ func (p *readPlan) Read(ctx context.Context) ([]*pb.Value, error) {
 	out := make([]*pb.Value, len(p.items))
 	for _, i := range p.bad {
 		out[i] = drv.Bad(p.items[i].GetItemId(), drv.QualityBad, now)
+	}
+	for _, pt := range p.all {
+		out[pt.i] = p.c.wasSent(pt, now)
 	}
 	if err := p.readPlanned(ctx, out); err != nil {
 		return nil, err

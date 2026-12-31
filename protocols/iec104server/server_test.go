@@ -529,6 +529,14 @@ func TestResetProcess(t *testing.T) {
 	for i := range 30 {
 		s.SetValues([]northbound.Value{val("breaker", i%2 == 0, 192)})
 	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) { // the first ones are on their way
+		col.mu.Lock()
+		some := len(col.got) > 0
+		col.mu.Unlock()
+		if some {
+			break
+		}
+	}
 	if err := c.ResetProcess(ctx, 1, asdu.ResetPendingEvents); err != nil {
 		t.Fatal(err)
 	}
