@@ -37,8 +37,10 @@ type tags struct {
 	byID     map[string]plc.Var
 	writable map[string]bool
 	byV      map[int][]string
-	writes   uint64
-	refused  uint64
+	// live is a value as the protocol takes it, where that is not liveOf's (by the tag id)
+	live    func(id string, v any) any
+	writes  uint64
+	refused uint64
 }
 
 func newTags(env plc.Env) *tags {
@@ -98,7 +100,7 @@ func (t *tags) values(vals []plc.Value) []northbound.Value {
 	var out []northbound.Value
 	for _, v := range vals {
 		for _, id := range t.byV[v.Var] {
-			out = append(out, northbound.Value{ID: id, V: liveOf(v.Value), Q: 192, T: now})
+			out = append(out, northbound.Value{ID: id, V: t.shown(id, v.Value), Q: 192, T: now})
 		}
 	}
 	return out
@@ -117,10 +119,23 @@ func (t *tags) all() []northbound.Value {
 	var out []northbound.Value
 	for _, id := range ids {
 		if v, ok := t.env.Value(t.byID[id].V); ok {
-			out = append(out, northbound.Value{ID: id, V: liveOf(v), Q: 192, T: now})
+			out = append(out, northbound.Value{ID: id, V: t.shown(id, v), Q: 192, T: now})
 		}
 	}
 	return out
+}
+
+func (t *tags) setLive(f func(id string, v any) any) {
+	t.mu.Lock()
+	t.live = f
+	t.mu.Unlock()
+}
+
+func (t *tags) shown(id string, v any) any {
+	if t.live != nil {
+		return t.live(id, v)
+	}
+	return liveOf(v)
 }
 
 func liveOf(v any) any {
@@ -177,6 +192,8 @@ type serverKind struct {
 	// held are the values the protocol itself still holds for the program after a cold start (a BACnet client's
 	// command in a priority array), by tag: written into the program again.
 	held func(s serving) map[string]any
+	// run tells the server whether the program runs, where its clients can ask for that.
+	run func(s serving, run bool)
 	// sendOnly: the protocol never writes into the program (a publisher), so its status leaves out the write counts.
 	sendOnly bool
 }
@@ -185,7 +202,7 @@ var serverKinds = map[string]serverKind{}
 
 func registerServer(id string, k serverKind) {
 	serverKinds[id] = k
-	plc.Register(id, func(env plc.Env) plc.Role { return &srvRole{env: env, kind: k, tags: newTags(env)} })
+	plc.Register(id, func(env plc.Env) plc.Role { return &srvRole{env: env, kind: k, tags: newTags(env), run: true} })
 }
 
 type srvRole struct {
@@ -197,6 +214,17 @@ type srvRole struct {
 	srv  serving
 	node *plc.Node
 	why  string
+	run  bool
+}
+
+// Running: the program runs, or stops.
+func (s *srvRole) Running(run bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.run = run
+	if s.srv != nil && s.kind.run != nil {
+		s.kind.run(s.srv, run)
+	}
 }
 
 func (s *srvRole) Apply(ctx context.Context, n *plc.Node) error {
@@ -224,6 +252,9 @@ func (s *srvRole) Apply(ctx context.Context, n *plc.Node) error {
 		return err
 	}
 	s.srv = srv
+	if s.kind.run != nil {
+		s.kind.run(srv, s.run)
+	}
 	s.tags.set(vars, w)
 	srv.SetValues(s.tags.all())
 	s.why = ""

@@ -33,8 +33,9 @@ type s7Row struct {
 
 type s7Writer struct{ t *tags }
 
-func (w s7Writer) Write(_ context.Context, tagID string, v any, client string) (*northbound.Value, byte, error) {
-	if err := w.t.write(tagID, v, client); err != nil {
+func (w s7Writer) Write(_ context.Context, tagID string, v any, _ string) (*northbound.Value, byte, error) {
+	// (no client: the server writes the line of the log itself)
+	if err := w.t.write(tagID, v, ""); err != nil {
 		return nil, s7server.CodeAccess, err
 	}
 	return nil, s7server.CodeOK, nil
