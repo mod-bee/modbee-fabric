@@ -97,6 +97,14 @@ func (id ID) String() string {
 	return s
 }
 
+// Common is the identifier on which every control unit on a bus is asked at once.
+func (id ID) Common() uint32 {
+	if id.Extended {
+		return 0x18DB33F1
+	}
+	return 0x7DF
+}
+
 // Name is what usually has these identifiers in a road vehicle ("" for others).
 func (id ID) Name() string {
 	switch {
@@ -192,11 +200,11 @@ func (c *conn) newUnit(id ID) (*unit, error) {
 // echoed is how many bytes of a request its answer repeats after the service.
 func echoed(service byte) int {
 	switch service {
-	case svcRead, svcWrite, svcControl, svcFreeze:
+	case SvcRead, SvcWrite, SvcControl, SvcFreeze:
 		return 2
-	case svcRoutine:
+	case SvcRoutine:
 		return 3
-	case svcLive, svcVehicle, svcSession, svcReset, svcFaults, svcSecurity, svcTesterPresent:
+	case SvcLive, SvcVehicle, SvcSession, SvcReset, SvcFaults, SvcSecurity, SvcTesterPresent:
 		return 1
 	}
 	return 0
@@ -222,7 +230,7 @@ func (u *unit) exchange(ctx context.Context, req []byte) ([]byte, error) {
 			return nil, fmt.Errorf("asking the control unit %s: %w", u.id, err)
 		}
 		answer, err := u.answer(ctx, req, time.Now().Add(u.c.timeout))
-		if is(err, codeBusy) && busy < u.c.timeout {
+		if is(err, CodeBusy) && busy < u.c.timeout {
 			if err := pause(ctx, busyAgain); err != nil {
 				return nil, err
 			}
@@ -247,14 +255,14 @@ func (u *unit) answer(ctx context.Context, req []byte, deadline time.Time) ([]by
 			return nil, u.unheard()
 		case err != nil:
 			return nil, fmt.Errorf("the control unit %s answers in part: %w", u.id, err)
-		case len(msg) >= 3 && msg[0] == refused && msg[1] == req[0]:
-			if msg[2] == codePending {
+		case len(msg) >= 3 && msg[0] == Refused && msg[1] == req[0]:
+			if msg[2] == CodePending {
 				deadline = time.Now().Add(max(pendingTimeout, u.c.timeout))
 				continue
 			}
 			u.heard()
 			return nil, &Refusal{Service: msg[1], Code: msg[2]}
-		case len(msg) >= 1+n && msg[0] == req[0]+answered && bytes.Equal(msg[1:1+n], req[1:1+n]):
+		case len(msg) >= 1+n && msg[0] == req[0]+Answered && bytes.Equal(msg[1:1+n], req[1:1+n]):
 			u.heard()
 			return msg[1:], nil
 		}
@@ -312,7 +320,7 @@ func (u *unit) ask(ctx context.Context, req ...byte) ([]byte, error) {
 		}
 	}
 	answer, err := u.exchange(ctx, req)
-	if opened && is(err, codeNotInSession, codeServiceNotNow, codeDenied, codeOutOfRange) && u.lost(ctx, err) {
+	if opened && is(err, CodeNotInSession, CodeServiceNotNow, CodeDenied, CodeOutOfRange) && u.lost(ctx, err) {
 		if err := u.open(ctx); err != nil {
 			return nil, err
 		}
@@ -323,14 +331,14 @@ func (u *unit) ask(ctx context.Context, req ...byte) ([]byte, error) {
 
 // lost says whether the control unit fell out of the connection's session, or is locked again.
 func (u *unit) lost(ctx context.Context, why error) bool {
-	if is(why, codeDenied) && u.c.cfg.SecurityLevel > 0 {
+	if is(why, CodeDenied) && u.c.cfg.SecurityLevel > 0 {
 		return true
 	}
 	if u.c.cfg.Session <= 1 {
 		return false
 	}
-	b, err := u.exchange(ctx, []byte{svcRead, 0xF1, 0x86}) // the active session
-	return err == nil && len(b) == 3 && b[2] != u.c.cfg.Session || is(err) && is(why, codeNotInSession, codeServiceNotNow)
+	b, err := u.exchange(ctx, []byte{SvcRead, 0xF1, 0x86}) // the active session
+	return err == nil && len(b) == 3 && b[2] != u.c.cfg.Session || is(err) && is(why, CodeNotInSession, CodeServiceNotNow)
 }
 
 // unlocked: a seed of zeros says that no key is needed any more.
@@ -341,14 +349,14 @@ func unlocked(seed []byte) bool {
 // open brings the control unit into the connection's session, and unlocks it.
 func (u *unit) open(ctx context.Context) error {
 	if s := u.c.cfg.Session; s > 1 {
-		if _, err := u.exchange(ctx, []byte{svcSession, s}); err != nil {
+		if _, err := u.exchange(ctx, []byte{SvcSession, s}); err != nil {
 			return fmt.Errorf("diagnostic session %d: %w", s, err)
 		}
 	}
 	if l := u.c.cfg.SecurityLevel; l > 0 {
-		seed, err := u.exchange(ctx, []byte{svcSecurity, l})
+		seed, err := u.exchange(ctx, []byte{SvcSecurity, l})
 		if err == nil && !unlocked(seed) {
-			_, err = u.exchange(ctx, append([]byte{svcSecurity, l + 1}, u.c.cfg.key(seed[1:])...))
+			_, err = u.exchange(ctx, append([]byte{SvcSecurity, l + 1}, u.c.cfg.key(seed[1:])...))
 		}
 		if err != nil {
 			return fmt.Errorf("security access, level %d: %w", l, err)
@@ -369,7 +377,7 @@ func (u *unit) keep(ctx context.Context) {
 		return // a question that is being asked says it too
 	}
 	defer u.turn.give()
-	_ = u.link.Send(ctx, []byte{svcTesterPresent, quiet})
+	_ = u.link.Send(ctx, []byte{SvcTesterPresent, Quiet})
 }
 
 // away says that the control unit did not answer a moment ago.

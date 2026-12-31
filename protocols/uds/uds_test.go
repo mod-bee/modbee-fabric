@@ -91,26 +91,26 @@ type ecu struct {
 }
 
 func (e *ecu) answer(q []byte) []byte {
-	no := func(code byte) []byte { return []byte{refused, q[0], code} }
-	yes := func(b ...byte) []byte { return append([]byte{q[0] + answered}, b...) }
+	no := func(code byte) []byte { return []byte{Refused, q[0], code} }
+	yes := func(b ...byte) []byte { return append([]byte{q[0] + Answered}, b...) }
 	id := func() uint16 { return binary.BigEndian.Uint16(q[1:]) }
 	if e.session != 1 && time.Since(e.heard) > 5*time.Second {
 		e.session, e.open = 1, false
 	}
 	e.heard = time.Now()
 	switch q[0] {
-	case svcTesterPresent:
-		if q[1]&quiet != 0 {
+	case SvcTesterPresent:
+		if q[1]&Quiet != 0 {
 			return nil
 		}
 		return yes(0)
-	case svcSession:
+	case SvcSession:
 		e.session, e.open = q[1], false
 		return yes(q[1], 0, 50, 1, 0xF4)
-	case svcSecurity:
+	case SvcSecurity:
 		switch {
 		case e.session == 1:
-			return no(codeNotInSession)
+			return no(CodeNotInSession)
 		case q[1] == 3 && e.open:
 			return yes(3, 0, 0, 0, 0)
 		case q[1] == 3:
@@ -119,22 +119,22 @@ func (e *ecu) answer(q []byte) []byte {
 			e.open = true
 			return yes(4)
 		}
-		return no(codeWrongKey)
-	case svcRead, svcWrite, svcControl:
-		if id() == 0xF186 && q[0] == svcRead {
+		return no(CodeWrongKey)
+	case SvcRead, SvcWrite, SvcControl:
+		if id() == 0xF186 && q[0] == SvcRead {
 			return yes(0xF1, 0x86, e.session)
 		}
 		b, ok := e.dids[id()]
 		switch {
 		case !ok:
-			return no(codeOutOfRange)
+			return no(CodeOutOfRange)
 		case e.needs[id()] > 1 && e.session != e.needs[id()]:
-			return no(codeServiceNotNow)
+			return no(CodeServiceNotNow)
 		case e.locked[id()] && !e.open:
-			return no(codeDenied)
-		case q[0] == svcRead:
+			return no(CodeDenied)
+		case q[0] == SvcRead:
 			return yes(append(slices.Clone(q[1:3]), b...)...)
-		case q[0] == svcControl:
+		case q[0] == SvcControl:
 			e.adjusted = slices.Clone(q[3:])
 			return yes(q[1:]...)
 		case len(q)-3 != len(b):
@@ -142,22 +142,22 @@ func (e *ecu) answer(q []byte) []byte {
 		}
 		e.dids[id()] = slices.Clone(q[3:])
 		return yes(q[1:3]...)
-	case svcLive:
+	case SvcLive:
 		if b, ok := e.pids[q[1]]; ok {
 			return yes(append([]byte{q[1]}, b...)...)
 		}
-		return no(codeNoSuchSub)
-	case svcFreeze:
+		return no(CodeNoSuchSub)
+	case SvcFreeze:
 		if b, ok := e.pids[q[1]]; ok {
 			return yes(append([]byte{q[1], q[2]}, b...)...)
 		}
-		return no(codeNoSuchSub)
-	case svcVehicle:
+		return no(CodeNoSuchSub)
+	case SvcVehicle:
 		if q[1] == 0 {
 			return yes(0, 1, 0x50, 0, 0, 0)
 		}
 		return yes(append([]byte{q[1], 1}, "WVWZZZ1JZ3W386752"...)...)
-	case svcFaults:
+	case SvcFaults:
 		out := yes(q[1], 0xFF)
 		for _, f := range e.faults {
 			if f.Status&q[2] != 0 {
@@ -165,35 +165,35 @@ func (e *ecu) answer(q []byte) []byte {
 			}
 		}
 		return out
-	case svcStored:
+	case SvcStored:
 		out := yes(byte(len(e.faults)))
 		for _, f := range e.faults {
 			out = append(out, f.Code[0], f.Code[1])
 		}
 		return out
-	case svcClear, svcClearStored:
+	case SvcClear, SvcClearStored:
 		e.faults = nil
 		return yes()
-	case svcReset:
+	case SvcReset:
 		e.session, e.open = 1, false
 		return yes(q[1])
-	case svcRoutine:
+	case SvcRoutine:
 		if q[1] == 3 {
 			return yes(append(slices.Clone(q[1:4]), e.routine...)...)
 		}
 		e.routine = append([]byte{q[1]}, q[4:]...)
 		return yes(q[1:4]...)
-	case svcReadMemory:
+	case SvcReadMemory:
 		b := e.memory[binary.BigEndian.Uint32(q[2:])]
 		if b == nil {
-			return no(codeOutOfRange)
+			return no(CodeOutOfRange)
 		}
 		return yes(b[:binary.BigEndian.Uint16(q[6:])]...)
-	case svcWriteMemory:
+	case SvcWriteMemory:
 		copy(e.memory[binary.BigEndian.Uint32(q[2:])], q[8:])
 		return yes(q[1:8]...)
 	}
-	return no(codeNoSuchService)
+	return no(CodeNoSuchService)
 }
 
 func (e *ecu) serve(ctx context.Context) {
@@ -217,14 +217,14 @@ func (e *ecu) serve(ctx context.Context) {
 		}
 		var a []byte
 		if busy {
-			a = []byte{refused, q[0], codeBusy}
+			a = []byte{Refused, q[0], CodeBusy}
 		} else {
 			a = e.answer(q)
 		}
 		e.mu.Unlock()
 		if slow > 0 {
 			for range 2 {
-				_ = e.link.Send(ctx, []byte{refused, q[0], codePending})
+				_ = e.link.Send(ctx, []byte{Refused, q[0], CodePending})
 				time.Sleep(slow)
 			}
 		}
@@ -372,7 +372,7 @@ func TestReading(t *testing.T) {
 		same(t, read(t, c, item("did:F190", text), item("did:0200", u16), item("did:0200", u32), item("did:0200", raw), item("did:0201:1", i16), item("did:0201:3", f32),
 			item("did:0201:7.6/3", u8), item("did:0201:7.1/1", yes), item("did:0200@7E1", u16), item("did:0999", u16)),
 			"WVWZZZ1JZ3W386752", uint64(0x1234), uint64(0x1234), []byte{0x12, 0x34}, int64(-2), 12.5, uint64(5), true, uint64(5), bad)
-		if n := engine.questions(svcRead); n != 4 {
+		if n := engine.questions(SvcRead); n != 4 {
 			t.Errorf("one record is asked for once for all its points: %d questions", n)
 		}
 		same(t, read(t, c, item("pid:0C", f64), item("pid:05", i16), item("pid:0D", u8), item("pid:04", f64), item("pid:01", yes), item("pid:01/2", u8), item("pid:14/2", f64), item("freeze:0C", f64),
@@ -452,7 +452,7 @@ func TestASessionIsKept(t *testing.T) {
 		}
 		want("at first")
 		time.Sleep(time.Minute)
-		if n := e.questions(svcSession); n != 1 {
+		if n := e.questions(SvcSession); n != 1 {
 			t.Errorf("it is kept: opened %d times", n)
 		}
 		want("after a minute without a question")

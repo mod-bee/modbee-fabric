@@ -152,8 +152,8 @@ func (b *browser) children(parent string, depth int) error {
 
 // data lists one data identifier, when the control unit has it.
 func (b *browser) data(u *unit, id uint16, name, parent, at string, depth int) error {
-	answer, err := u.ask(b.ctx, svcRead, byte(id>>8), byte(id))
-	if is(err, codeOutOfRange, codeNoSuchService, codeNoSuchSub) {
+	answer, err := u.ask(b.ctx, SvcRead, byte(id>>8), byte(id))
+	if is(err, CodeOutOfRange, CodeNoSuchService, CodeNoSuchSub) {
 		return nil
 	}
 	n := &pb.BrowseNode{Address: fmt.Sprintf("did:%04X", id) + at, Name: name, Parent: parent, Readable: true, Writable: true, WireType: pb.WireType_BYTES}
@@ -217,7 +217,7 @@ func (u *unit) numbers(ctx context.Context, service byte) ([]byte, error) {
 			return out, err
 		}
 		bits := answer[1:]
-		if service == svcVehicle && len(bits) == 5 {
+		if service == SvcVehicle && len(bits) == 5 {
 			bits = bits[1:] // how many follow
 		}
 		if len(bits) < 4 {
@@ -236,7 +236,7 @@ func (u *unit) numbers(ctx context.Context, service byte) ([]byte, error) {
 }
 
 func (b *browser) live(u *unit, parent, at string, depth int) error {
-	pids, err := u.numbers(b.ctx, svcLive)
+	pids, err := u.numbers(b.ctx, SvcLive)
 	if err != nil && !errors.Is(err, ErrSilent) {
 		return err
 	}
@@ -265,7 +265,7 @@ func (b *browser) about(u *unit, parent, at string, depth int) error {
 			return err
 		}
 	}
-	infos, err := u.numbers(b.ctx, svcVehicle)
+	infos, err := u.numbers(b.ctx, SvcVehicle)
 	if err != nil && !errors.Is(err, ErrSilent) {
 		return err
 	}
@@ -295,7 +295,7 @@ func (b *browser) faults(u *unit, parent, at string, depth int) error {
 		return b.node(drv.Described(&pb.BrowseNode{Address: address + at, Name: name, Parent: parent, Readable: true, Writable: true, WireType: pb.WireType_BOOL},
 			drv.Say("written true: the control unit is asked to clear them")), depth)
 	}
-	_, err := u.ask(b.ctx, svcFaults, 2, StatusConfirmed)
+	_, err := u.ask(b.ctx, SvcFaults, 2, StatusConfirmed)
 	if err != nil && !is(err) && !errors.Is(err, ErrSilent) {
 		return err
 	}
@@ -305,7 +305,7 @@ func (b *browser) faults(u *unit, parent, at string, depth int) error {
 			return err
 		}
 	}
-	_, err = u.ask(b.ctx, svcStored)
+	_, err = u.ask(b.ctx, SvcStored)
 	if is(err) || errors.Is(err, ErrSilent) {
 		return nil
 	}
@@ -325,7 +325,7 @@ func (c *conn) present(ctx context.Context) ([]ID, error) {
 	}
 	defer sub.Close()
 	found := map[ID]bool{c.cfg.unit: true}
-	for _, ask := range [][]byte{{2, svcTesterPresent, 0}, {2, svcLive, 0}} {
+	for _, ask := range [][]byte{{2, SvcTesterPresent, 0}, {2, SvcLive, 0}} {
 		frame := append(slices.Clone(ask), 0xCC, 0xCC, 0xCC, 0xCC, 0xCC)
 		short, _ := canbus.NewStandard(0x7DF, frame)
 		long, _ := canbus.NewExtended(0x18DB33F1, frame)
@@ -371,7 +371,7 @@ func (c *conn) present(ctx context.Context) ([]ID, error) {
 // answers says whose answer to a common request a frame is: any, also a no.
 func answers(f *canbus.Frame, service byte) (ID, bool) {
 	b := f.Payload()
-	if f.Flags&canbus.FlagError != 0 || len(b) < 3 || b[0] > 7 || b[1] != service+answered && (b[1] != refused || b[2] != service) {
+	if f.Flags&canbus.FlagError != 0 || len(b) < 3 || b[0] > 7 || b[1] != service+Answered && (b[1] != Refused || b[2] != service) {
 		return ID{}, false
 	}
 	from := uint32(f.ID)

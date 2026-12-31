@@ -24,6 +24,7 @@ The industrial protocols of ModBee, in Go, on the [ot-fabric](https://github.com
 | BACnet/IP, BACnet/SC | `bacnet` | `bacnetserver` | go-bacnet |
 | CANopen | `canopen` (master) | `canopenserver` (node) | go-canopen, go-canbus |
 | J1939 | `j1939` | `j1939server` (device) | go-canbus |
+| UDS and OBD-II over CAN | `uds` | `udsserver` (control unit) | go-canbus |
 | CAN (raw frames, DBC/KCD/ARXML) | `can` | `canserver` | go-canbus |
 | Beckhoff ADS (TwinCAT 2 and 3) | `ads` | `adsserver` | go-ads |
 | S7 | `s7` | `s7server` | go-s7comm |

@@ -305,9 +305,9 @@ func (u *unit) present(ctx context.Context) error {
 	if u.c.cfg.special() {
 		return u.open(ctx)
 	}
-	_, err := u.exchange(ctx, []byte{svcTesterPresent, 0})
+	_, err := u.exchange(ctx, []byte{SvcTesterPresent, 0})
 	if errors.Is(err, ErrSilent) {
-		_, err = u.exchange(ctx, []byte{svcLive, 0}) // one that only has the emissions diagnostics
+		_, err = u.exchange(ctx, []byte{SvcLive, 0}) // one that only has the emissions diagnostics
 	}
 	if is(err) {
 		return nil
@@ -322,7 +322,7 @@ func (c *conn) Identity(ctx context.Context) (string, error) {
 		words[0] = n + " " + words[0]
 	}
 	for _, id := range []uint16{0xF190, 0xF18A, 0xF197, 0xF187, 0xF18C} {
-		b, err := c.main.ask(ctx, svcRead, byte(id>>8), byte(id))
+		b, err := c.main.ask(ctx, SvcRead, byte(id>>8), byte(id))
 		switch {
 		case err != nil && !is(err):
 			return "", err
@@ -331,7 +331,7 @@ func (c *conn) Identity(ctx context.Context) (string, error) {
 		}
 	}
 	if len(words) == 1 {
-		b, err := c.main.ask(ctx, svcVehicle, 2)
+		b, err := c.main.ask(ctx, SvcVehicle, 2)
 		if err != nil && !is(err) && !errors.Is(err, ErrSilent) {
 			return "", err
 		}
@@ -347,24 +347,24 @@ func (p *point) question() []byte {
 	id := []byte{byte(p.num >> 8), byte(p.num)}
 	switch p.kind {
 	case kindData, kindControl:
-		return []byte{svcRead, id[0], id[1]}
+		return []byte{SvcRead, id[0], id[1]}
 	case kindLive:
 		if p.freeze {
-			return []byte{svcFreeze, id[1], 0}
+			return []byte{SvcFreeze, id[1], 0}
 		}
-		return []byte{svcLive, id[1]}
+		return []byte{SvcLive, id[1]}
 	case kindVehicle:
-		return []byte{svcVehicle, id[1]}
+		return []byte{SvcVehicle, id[1]}
 	case kindFaults:
-		return []byte{svcFaults, 2, statusOf[p.what]}
+		return []byte{SvcFaults, 2, statusOf[p.what]}
 	case kindStored:
-		return []byte{map[string]byte{"stored": svcStored, "pending": svcPending, "permanent": svcPermanent}[p.what]}
+		return []byte{map[string]byte{"stored": SvcStored, "pending": SvcPending, "permanent": SvcPermanent}[p.what]}
 	case kindRoutine:
-		return []byte{svcRoutine, 3, id[0], id[1]}
+		return []byte{SvcRoutine, 3, id[0], id[1]}
 	case kindMemory:
-		return binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint32([]byte{svcReadMemory, 0x24}, p.num), uint16(max(drv.Size(p.wire), 1)*p.count))
+		return binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint32([]byte{SvcReadMemory, 0x24}, p.num), uint16(max(drv.Size(p.wire), 1)*p.count))
 	case kindSession:
-		return []byte{svcRead, 0xF1, 0x86}
+		return []byte{SvcRead, 0xF1, 0x86}
 	}
 	return nil
 }
@@ -566,25 +566,25 @@ func (c *conn) write(ctx context.Context, w *pb.WriteItem) error {
 		if err != nil {
 			return err
 		}
-		_, err = u.ask(ctx, append([]byte{svcWrite, id[0], id[1]}, record...)...)
+		_, err = u.ask(ctx, append([]byte{SvcWrite, id[0], id[1]}, record...)...)
 		return err
 	case kindControl:
 		if p.what == "release" {
 			if !on {
 				return nil
 			}
-			_, err = u.ask(ctx, svcControl, id[0], id[1], 0)
+			_, err = u.ask(ctx, SvcControl, id[0], id[1], 0)
 			return err
 		}
 		record, err := c.record(ctx, u, p, v)
 		if err != nil {
 			return err
 		}
-		_, err = u.ask(ctx, append([]byte{svcControl, id[0], id[1], 3}, record...)...)
+		_, err = u.ask(ctx, append([]byte{SvcControl, id[0], id[1], 3}, record...)...)
 		return err
 	case kindRoutine:
 		if p.wire == pb.WireType_BOOL && !on {
-			_, err = u.ask(ctx, svcRoutine, 2, id[0], id[1])
+			_, err = u.ask(ctx, SvcRoutine, 2, id[0], id[1])
 			return err
 		}
 		var with []byte
@@ -593,7 +593,7 @@ func (c *conn) write(ctx context.Context, w *pb.WriteItem) error {
 				return err
 			}
 		}
-		_, err = u.ask(ctx, append([]byte{svcRoutine, 1, id[0], id[1]}, with...)...)
+		_, err = u.ask(ctx, append([]byte{SvcRoutine, 1, id[0], id[1]}, with...)...)
 		return err
 	case kindMemory:
 		size := max(drv.Size(p.wire), 1) * p.count
@@ -607,23 +607,23 @@ func (c *conn) write(ctx context.Context, w *pb.WriteItem) error {
 		if err != nil {
 			return err
 		}
-		_, err = u.ask(ctx, append(binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint32([]byte{svcWriteMemory, 0x24}, p.num), uint16(size)), record...)...)
+		_, err = u.ask(ctx, append(binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint32([]byte{SvcWriteMemory, 0x24}, p.num), uint16(size)), record...)...)
 		return err
 	case kindClear:
 		if !on {
 			return nil
 		}
 		if p.what == "obd" {
-			_, err = u.ask(ctx, svcClearStored)
+			_, err = u.ask(ctx, SvcClearStored)
 		} else {
-			_, err = u.ask(ctx, svcClear, 0xFF, 0xFF, 0xFF)
+			_, err = u.ask(ctx, SvcClear, 0xFF, 0xFF, 0xFF)
 		}
 		return err
 	case kindReset:
 		if !on {
 			return nil
 		}
-		_, err = u.ask(ctx, svcReset, resets[p.what])
+		_, err = u.ask(ctx, SvcReset, resets[p.what])
 		u.mu.Lock()
 		u.opened = false
 		u.mu.Unlock()
@@ -633,7 +633,7 @@ func (c *conn) write(ctx context.Context, w *pb.WriteItem) error {
 		if err != nil || n < 1 || n > 0x7E {
 			return errors.New("a diagnostic session is 1 to 126")
 		}
-		_, err = u.exchange(ctx, []byte{svcSession, byte(n)})
+		_, err = u.exchange(ctx, []byte{SvcSession, byte(n)})
 		return err
 	}
 	return fmt.Errorf("%s is read, not written", p)
