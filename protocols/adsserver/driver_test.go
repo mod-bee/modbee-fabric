@@ -50,6 +50,10 @@ func TestTheDriverReadsThisServer(t *testing.T) {
 	if v := read(); v[0].GetD() != 20.5 || v[2].GetQuality() == drv.QualityGood {
 		t.Errorf("one is written and one is not good: %v", v)
 	}
+	s.SetValues([]northbound.Value{{ID: "starts", V: 43.0, Q: 192}})
+	if v := read(); v[2].GetQuality() != drv.QualityGood || v[2].GetI() != 43 {
+		t.Errorf("good again: %v", v[2])
+	}
 	if err := s.SetConfig(config(2, append([]Point{{TagID: "speed", Name: "MAIN.nStarts", Type: "REAL"}}, points[0], points[5])...)); err != nil {
 		t.Fatal(err)
 	}
