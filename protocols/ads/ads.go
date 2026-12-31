@@ -12,7 +12,8 @@
 // change moved it.
 //
 // A TwinCAT router answers only an AMS Net ID it has a route to. The connection can add that route itself, with a user
-// of the controller; else it is added on the controller, and the error says for which Net ID.
+// of the controller; else it is added on the controller, and the error says for which Net ID. A controller that is read
+// may ask this machine's ADS server at the same time, on the same connection (adsline).
 package ads
 
 import (
@@ -31,6 +32,7 @@ import (
 	"github.com/otfabric/go-ads/connect"
 	"github.com/otfabric/go-ads/discovery"
 
+	"github.com/mod-bee/modbee-fabric/protocols/adsline"
 	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
@@ -172,7 +174,14 @@ func (p *Protocol) connect(ctx context.Context, t target) (*conn, error) {
 // dial opens the line to a controller: asks for its Net ID where it is not given, and adds the route where it is
 // missing and a user of the controller is given.
 func dial(ctx context.Context, t target, single bool) (*connect.Connection, error) {
-	opts := []client.Option{client.WithRequestTimeout(t.timeout), client.WithLimits(client.Limits{Handles: maxHandles})}
+	opts := []client.Option{client.WithRequestTimeout(t.timeout), client.WithLimits(client.Limits{Handles: maxHandles}),
+		client.WithDialer(func(ctx context.Context, network, address string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return adsline.Both(c), nil
+		})}
 	if t.local != (ams.NetID{}) {
 		opts = append(opts, client.WithLocalAddr(ams.Addr{NetID: t.local, Port: 33000}))
 	}

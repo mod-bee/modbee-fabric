@@ -23,6 +23,7 @@ import (
 	"github.com/otfabric/go-ads/discovery"
 	"github.com/otfabric/go-ads/server"
 
+	"github.com/mod-bee/modbee-fabric/protocols/adsline"
 	"github.com/mod-bee/modbee-fabric/protocols/northbound"
 )
 
@@ -203,7 +204,7 @@ func (s *Server) listen() error {
 	}
 	ctx := s.ctx
 	go func() {
-		if err := srv.Serve(gate{Listener: ln, s: s}); err != nil && !errors.Is(err, server.ErrClosed) && ctx.Err() == nil {
+		if err := srv.Serve(gate{Listener: adsline.Listen(ln, helloBudget), s: s}); err != nil && !errors.Is(err, server.ErrClosed) && ctx.Err() == nil {
 			s.Fail("stopped serving: %v", err)
 		}
 	}()
