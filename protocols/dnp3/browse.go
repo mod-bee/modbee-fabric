@@ -181,8 +181,12 @@ func (c *conn) browsePoints(long, from string, send func(*pb.BrowseNode) error) 
 	sort.Ints(idx)
 	for _, n := range idx {
 		addr := fmt.Sprintf("%s:%d", long, n)
+		shown := coerce(vals[n].value, kd.wires[0])
+		if shown == nil {
+			shown = vals[n].value
+		}
 		if err := send(&pb.BrowseNode{Address: addr, Name: addr, Parent: from, Readable: true, Writable: kd.write != readOnly,
-			WireType: kd.wires[0], Description: fmt.Sprintf("%v", coerce(vals[n].value, kd.wires[0]))}); err != nil {
+			WireType: kd.wires[0], Description: fmt.Sprintf("%v", shown)}); err != nil {
 			return err
 		}
 	}

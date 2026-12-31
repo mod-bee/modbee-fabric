@@ -136,13 +136,19 @@ func wireOf(t asdu.TypeID) pb.WireType {
 	return pb.WireType_FLOAT32
 }
 
-// coerce is a reported value as the item's wire type reads it.
+// coerce is a reported value as the item's wire type reads it; nil when it has no such value (a double point that is
+// neither ON nor OFF, read as a bool).
 func coerce(x any, w pb.WireType, coded bool) any {
 	switch w {
 	case pb.WireType_BOOL:
-		if coded { // a double point is ON only at code 2; 1 is OFF (read as a number it stays its code)
-			n, _ := x.(int64)
-			return n == 2
+		if coded { // read as a number it stays its code
+			switch n, _ := x.(int64); n {
+			case 1:
+				return false
+			case 2:
+				return true
+			}
+			return nil
 		}
 		if b, ok := x.(bool); ok {
 			return b
@@ -202,7 +208,10 @@ func ValueOf(it *pb.Item, r Report) *pb.Value {
 			x = fmt.Sprint(v)
 		}
 	default:
-		x = coerce(r.Value, it.GetWireType(), r.Coded)
+		if x = coerce(r.Value, it.GetWireType(), r.Coded); x == nil && r.Coded {
+			// Between its ends or faulty: neither ON nor OFF is claimed.
+			return drv.Bad(it.GetItemId(), max(r.Quality, drv.QualityBad), r.At)
+		}
 	}
 	v := drv.ToValue(it.GetItemId(), x, r.At)
 	v.Quality = r.Quality

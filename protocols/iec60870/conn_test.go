@@ -39,9 +39,22 @@ func TestTheStationsQualityFlagsTravelWithEachValue(t *testing.T) {
 }
 
 func TestADoublePointIsOnOnlyAtTwo(t *testing.T) {
+	it := &pb.Item{ItemId: 7, WireType: pb.WireType_BOOL}
 	for code, want := range map[int64]bool{1: false, 2: true} {
-		if got := coerce(code, pb.WireType_BOOL, true); got != want {
-			t.Errorf("double point %d read as %v", code, got)
+		v := ValueOf(it, Report{Value: code, Coded: true, Quality: drv.QualityLastKnown, At: 5})
+		if b, ok := v.GetV().(*pb.Value_B); !ok || b.B != want || v.GetQuality() != drv.QualityLastKnown {
+			t.Errorf("double point %d read as %v", code, v)
+		}
+	}
+	// Between its ends (0) and faulty (3) it is neither: no value, and never a good one.
+	for _, code := range []int64{0, 3} {
+		for from, want := range map[uint32]uint32{drv.QualityGood: drv.QualityBad, drv.QualityStale: drv.QualityStale} {
+			if v := ValueOf(it, Report{Value: code, Coded: true, Quality: from, At: 5}); v.GetV() != nil || v.GetQuality() != want || v.GetSourceTsMs() != 5 {
+				t.Errorf("double point %d read as %v, want no value with quality %d", code, v, want)
+			}
+		}
+		if v := ValueOf(&pb.Item{WireType: pb.WireType_UINT8}, Report{Value: code, Coded: true, Quality: drv.QualityGood}); v.GetU() != uint64(code) || v.GetQuality() != drv.QualityGood {
+			t.Errorf("double point %d read as a number: %v", code, v)
 		}
 	}
 	if got := coerce(int64(2), pb.WireType_INT32, true); got != int64(2) {

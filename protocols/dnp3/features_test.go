@@ -398,6 +398,25 @@ func TestIndicationsBatchesAndEventLimits(t *testing.T) {
 	}
 }
 
+// A double-bit input read as a bool is on or off at its ends only: between them (0) and faulty (3) it has no value,
+// whatever its flags say.
+func TestADoubleBitIsOnOrOffAtItsEndsOnly(t *testing.T) {
+	cn := &conn{last: map[string]report{}, listeners: map[int]func(string, report){}}
+	for code, want := range map[app.DoubleBit]any{app.DoubleBitOff: false, app.DoubleBitOn: true, app.DoubleBitIntermediate: nil, app.DoubleBitIndeterminate: nil} {
+		cn.keep([]client.Measurement{{Index: 0, GV: app.G3V2, Value: app.DoubleBitBinary{Value: code, Flags: app.FlagOnline}}})
+		v := value(&pb.Item{WireType: pb.WireType_BOOL}, cn.last["dbi:0"])
+		if want == nil {
+			if v.GetV() != nil || v.GetQuality() != drv.QualityBad {
+				t.Errorf("%v read as %v, want no value, bad", code, v)
+			}
+			continue
+		}
+		if b, ok := v.GetV().(*pb.Value_B); !ok || b.B != want || v.GetQuality() != drv.QualityGood {
+			t.Errorf("%v read as %v, want a good %v", code, v, want)
+		}
+	}
+}
+
 func TestValuesOfEachType(t *testing.T) {
 	for _, c := range []struct {
 		in   any

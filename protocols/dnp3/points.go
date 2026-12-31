@@ -151,12 +151,19 @@ func (c *conn) terminal(f *app.Fragment) {
 	}
 }
 
-// coerce: a reported value as the item's wire type reads it.
+// coerce: a reported value as the item's wire type reads it; nil when it has no such value (a double-bit input that is
+// neither on nor off, read as a bool).
 func coerce(x any, w pb.WireType) any {
 	switch v := x.(type) {
-	case uint8: // a double-bit's code: ON only at 2 (closed); read as a number it stays its code
+	case uint8: // a double-bit's code: read as a number it stays its code
 		if w == pb.WireType_BOOL {
-			return v == uint8(app.DoubleBitOn)
+			switch app.DoubleBit(v) {
+			case app.DoubleBitOff:
+				return false
+			case app.DoubleBitOn:
+				return true
+			}
+			return nil
 		}
 		return uint64(v)
 	case uint32:
@@ -203,7 +210,11 @@ func coerce(x any, w pb.WireType) any {
 }
 
 func value(it *pb.Item, r report) *pb.Value {
-	v := drv.ToValue(it.GetItemId(), coerce(r.value, it.GetWireType()), r.at)
+	x := coerce(r.value, it.GetWireType())
+	if x == nil {
+		return drv.Bad(it.GetItemId(), max(r.quality, drv.QualityBad), r.at)
+	}
+	v := drv.ToValue(it.GetItemId(), x, r.at)
 	v.Quality = r.quality
 	return v
 }
