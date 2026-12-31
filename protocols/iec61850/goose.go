@@ -559,15 +559,22 @@ func browseStreams(req *pb.BrowseRequest, send func(*pb.BrowseNode) error, cbs m
 	for i := 0; i < n; i++ {
 		name, desc := fmt.Sprintf("Member %d", i), ""
 		w := pb.WireType_JSON
+		var texts *pb.ValueTexts
 		if inSCL && i < len(cb.Members) {
 			m := cb.Members[i]
 			name, desc = m.Ref, "["+m.FC+"]"
 			mt := m.Type
 			w = wireOf(&mt, lastName(m.Ref))
+			if lastName(m.Ref) == "stVal" && mt.Type == mms.ValueTypeBitString && (mt.Size == 2 || mt.Size == -2) {
+				texts = dbposTexts
+			}
 		} else if i < len(p.AllData) {
 			w = wireOfValue(p.AllData[i])
+			if bits, ok := p.AllData[i].BitStringLength(); ok && bits == 2 { // named by nothing: a double point sends 2 bits
+				texts = dbposTexts
+			}
 		}
-		if err := send(&pb.BrowseNode{Address: fmt.Sprintf("%s#%d", from, i), Name: name, Parent: from, Readable: true, WireType: w, Count: 1, Description: desc}); err != nil {
+		if err := send(&pb.BrowseNode{Address: fmt.Sprintf("%s#%d", from, i), Name: name, Parent: from, Readable: true, WireType: w, Count: 1, Description: desc, ValueTexts: texts}); err != nil {
 			return err
 		}
 	}
