@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
-	"strings"
 	"time"
 
 	"github.com/otfabric/go-iec60870-5/asdu"
@@ -126,24 +125,6 @@ func (c Config) rules() iec60870server.Rules {
 		LongPulse:          time.Duration(c.LongPulseMs) * time.Millisecond,
 		TimeTaggedCommands: true,
 	}
-}
-
-// allowed tells whether an address is in a list of addresses and networks (an empty list allows any).
-func allowed(list []string, addr netip.Addr) bool {
-	if len(list) == 0 {
-		return true
-	}
-	addr = addr.Unmap()
-	for _, e := range list {
-		e = strings.TrimSpace(e)
-		if p, err := netip.ParsePrefix(e); err == nil && p.Contains(addr) {
-			return true
-		}
-		if a, err := netip.ParseAddr(e); err == nil && a.Unmap() == addr {
-			return true
-		}
-	}
-	return false
 }
 
 // check is why a config cannot be served (the rules core checks, again), or nil.

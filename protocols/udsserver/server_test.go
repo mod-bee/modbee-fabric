@@ -103,7 +103,7 @@ func bus(t *testing.T, cfg Config, f func(t *testing.T, s *Server, c *core, a *a
 		vb := virtual.New(virtual.Config{})
 		defer vb.Close()
 		c := &core{}
-		s := New(c, t.Logf)
+		s := New(c, "", t.Logf)
 		s.open = func(context.Context, canlink.Link, string) (canbus.Transport, error) { return vb.Open() }
 		s.up = func(canlink.Link) error { return nil }
 		s.manage = func(canlink.Link, string, can.Managed) error { return nil }
@@ -303,17 +303,17 @@ func TestConfig(t *testing.T) {
 		{"read, not written", []Point{{TagID: "a", Address: "pid:0C", Writable: true}}},
 		{"without another's identifier", []Point{{TagID: "a", Address: "did:0200@7E1", WireType: "UINT8", Bit: -1}}},
 	} {
-		if err := New(nil, t.Logf).SetConfig(config(c.points...)); err == nil || !strings.Contains(err.Error(), c.say) {
+		if err := New(nil, "", t.Logf).SetConfig(config(c.points...)); err == nil || !strings.Contains(err.Error(), c.say) {
 			t.Errorf("%s: %v", c.say, err)
 		}
 	}
 	cfg := config()
 	cfg.Unit = "7F9"
-	if err := New(nil, t.Logf).SetConfig(cfg); err == nil {
+	if err := New(nil, "", t.Logf).SetConfig(cfg); err == nil {
 		t.Error("an identifier that cannot be one was taken")
 	}
 	cfg.Unit, cfg.SecurityKey = "7E3", "XYZ"
-	if err := New(nil, t.Logf).SetConfig(cfg); err == nil {
+	if err := New(nil, "", t.Logf).SetConfig(cfg); err == nil {
 		t.Error("a key that is none was taken")
 	}
 }

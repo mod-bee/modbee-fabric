@@ -17,6 +17,8 @@ import (
 
 	canbus "github.com/otfabric/go-canbus"
 	"github.com/otfabric/go-canbus/isotp"
+
+	"github.com/mod-bee/modbee-fabric/protocols/doip"
 )
 
 const (
@@ -37,15 +39,17 @@ const (
 // ErrSilent: the control unit does not answer.
 var ErrSilent = errors.New("the control unit does not answer")
 
-// ID names a control unit on the bus: the identifiers of what is sent to it and of what it answers.
+// ID names a control unit: on a CAN bus the identifiers of what is sent to it and of what it answers; over Ethernet its
+// logical address.
 type ID struct {
 	To, From uint32
 	Extended bool // 29-bit identifiers
+	Logical  bool // To is a logical address, and there is no From
 }
 
 var idForm = regexp.MustCompile(`(?i)^(?:0x)?([0-9a-f]{1,8})(?:/(?:0x)?([0-9a-f]{1,8}))?$`)
 
-// ParseID reads 7E0, 7E0/7E8 or 18DA10F1. Without the answer's identifier it is the usual one: 8 more, or for 29 bits
+// ParseID reads 7E0, 7E0/7E8 or 18DA10F1, or a logical address, which has four digits: 1001. Without the answer's identifier it is the usual one: 8 more, or for 29 bits
 // the two addresses swapped.
 func ParseID(s string) (ID, error) {
 	m := idForm.FindStringSubmatch(strings.TrimSpace(s))
@@ -53,6 +57,12 @@ func ParseID(s string) (ID, error) {
 		return ID{}, fmt.Errorf("a control unit is named by its request identifier (7E0), or with the one it answers on (7E0/7E8), not %q", s)
 	}
 	to, _ := strconv.ParseUint(m[1], 16, 32)
+	if len(m[1]) == 4 && m[2] == "" {
+		if to == 0 || to >= 0xE000 {
+			return ID{}, fmt.Errorf("%04X is no control unit's logical address: those are 0001 to DFFF", to)
+		}
+		return ID{To: uint32(to), Logical: true}, nil
+	}
 	id := ID{To: uint32(to), Extended: len(m[1]) > 3}
 	if m[2] != "" {
 		from, _ := strconv.ParseUint(m[2], 16, 32)
@@ -77,6 +87,8 @@ func ParseID(s string) (ID, error) {
 
 func (id ID) usual() (uint32, bool) {
 	switch {
+	case id.Logical:
+		return 0, true
 	case !id.Extended:
 		return id.To + 8, id.To+8 <= 0x7FF
 	case id.To>>16 == 0x18DA || id.To>>16 == 0x18CE:
@@ -87,8 +99,11 @@ func (id ID) usual() (uint32, bool) {
 
 func (id ID) String() string {
 	width := 3
-	if id.Extended {
+	switch {
+	case id.Extended:
 		width = 8
+	case id.Logical:
+		width = 4
 	}
 	s := fmt.Sprintf("%0*X", width, id.To)
 	if from, ok := id.usual(); !ok || from != id.From {
@@ -97,17 +112,21 @@ func (id ID) String() string {
 	return s
 }
 
-// Common is the identifier on which every control unit on a bus is asked at once.
+// Common is the identifier on which every control unit on a bus is asked at once, or the logical address.
 func (id ID) Common() uint32 {
+	if id.Logical {
+		return uint32(doip.Everybody)
+	}
 	if id.Extended {
 		return 0x18DB33F1
 	}
 	return 0x7DF
 }
 
-// Name is what usually has these identifiers in a road vehicle ("" for others).
+// Name is what usually has these identifiers in a road vehicle ("" for others; logical addresses are the maker's own).
 func (id ID) Name() string {
 	switch {
+	case id.Logical:
 	case !id.Extended && id.To == 0x7E0, id.Extended && id.To>>8&0xFF == 0x10:
 		return "Engine"
 	case !id.Extended && id.To == 0x7E1, id.Extended && id.To>>8&0xFF == 0x18:
@@ -116,11 +135,18 @@ func (id ID) Name() string {
 	return ""
 }
 
+// link carries whole messages to a control unit and back.
+type link interface {
+	Send(ctx context.Context, message []byte) error
+	Receive(ctx context.Context) ([]byte, error)
+	Close() error
+}
+
 // unit is a control unit the connection talks to, one question at a time.
 type unit struct {
 	id   ID
 	c    *conn
-	link *isotp.Conn
+	link link
 	turn *turn
 
 	mu     sync.Mutex
@@ -189,6 +215,15 @@ func (u *unit) close() {
 }
 
 func (c *conn) newUnit(id ID) (*unit, error) {
+	if id.Logical != c.cfg.ethernet() {
+		if id.Logical {
+			return nil, fmt.Errorf("%s is a control unit's logical address over Ethernet: on a CAN bus it is named by the identifier it is asked on (7E0)", id)
+		}
+		return nil, fmt.Errorf("%s is a control unit's identifier on a CAN bus: over Ethernet it is named by its logical address, four hexadecimal digits (1001)", id)
+	}
+	if id.Logical {
+		return &unit{id: id, c: c, link: c.vehicle.Link(uint16(id.To)), turn: turnOf(c.cfg.Where(), id)}, nil
+	}
 	l, err := isotp.Dial(c.bus, isotp.Config{TxID: canbus.ID(id.To), RxID: canbus.ID(id.From), ExtendedIDs: id.Extended,
 		Padding: !c.cfg.NoPadding, FD: c.cfg.Frames == "fd", BRS: c.cfg.BRS, TimeoutBs: c.timeout, TimeoutCr: c.timeout, MaxMessageSize: maxMessage})
 	if err != nil {
@@ -224,7 +259,7 @@ func (u *unit) exchange(ctx context.Context, req []byte) ([]byte, error) {
 				return nil, u.c.gone()
 			case ctx.Err() != nil:
 				return nil, ctx.Err()
-			case errors.Is(err, isotp.ErrTimeout):
+			case errors.Is(err, isotp.ErrTimeout), errors.Is(err, doip.ErrTimeout), errors.Is(err, doip.ErrNoUnit):
 				return nil, u.unheard()
 			}
 			return nil, fmt.Errorf("asking the control unit %s: %w", u.id, err)
@@ -288,7 +323,7 @@ func (u *unit) drain() {
 	now, stop := context.WithCancel(context.Background())
 	stop()
 	for {
-		if _, err := u.link.Receive(now); errors.Is(err, context.Canceled) || errors.Is(err, canbus.ErrClosed) {
+		if _, err := u.link.Receive(now); errors.Is(err, context.Canceled) || errors.Is(err, canbus.ErrClosed) || u.c.gone() != nil {
 			return
 		}
 	}

@@ -4,10 +4,12 @@
 package uds
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,10 +21,14 @@ import (
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 
 	"github.com/mod-bee/modbee-fabric/protocols/can"
+	"github.com/mod-bee/modbee-fabric/protocols/doip"
 )
 
 // listen is how long the control units on a bus have to answer who is there.
 const listen = 500 * time.Millisecond
+
+// findFor is how long the vehicles on the gateway's networks have to answer.
+const findFor = 1500 * time.Millisecond
 
 // identifiers are the data identifiers ISO 14229-1 gives a meaning.
 var identifiers = []struct {
@@ -326,6 +332,9 @@ func (b *browser) faults(u *unit, parent, at string, depth int) error {
 // present asks everybody on the bus who is there: the connection's own control unit, and those that answer the common
 // request of 11-bit identifiers (7DF) or of 29-bit ones (18DB33F1).
 func (c *conn) present(ctx context.Context) ([]ID, error) {
+	if c.vehicle != nil {
+		return c.aboard(ctx)
+	}
 	sub, err := c.bus.Subscribe(canbus.WithoutEcho(), canbus.WithQueueSize(1024))
 	if err != nil {
 		return nil, err
@@ -375,6 +384,38 @@ func (c *conn) present(ctx context.Context) ([]ID, error) {
 	return out, nil
 }
 
+// aboard asks everybody over Ethernet who is there: the connection's own control unit, the one that answers at the
+// vehicle's address, and those with emissions diagnostics. The maker's others answer by their address alone.
+func (c *conn) aboard(ctx context.Context) ([]ID, error) {
+	found := map[uint32]bool{c.cfg.unit.To: true, uint32(c.vehicle.Entity()): true}
+	all := c.vehicle.Link(doip.Everybody)
+	defer all.Close()
+	for _, ask := range [][]byte{{SvcTesterPresent, 0}, {SvcLive, 0}} {
+		if err := all.Send(ctx, ask); errors.Is(err, doip.ErrNoUnit) || errors.Is(err, doip.ErrTimeout) {
+			break // this vehicle has no address for everybody
+		} else if err != nil {
+			return nil, err
+		}
+		until, stop := context.WithTimeout(ctx, listen)
+		for {
+			a, err := all.Next(until)
+			if err != nil {
+				break
+			}
+			found[uint32(a.From)] = true
+		}
+		stop()
+		if err := cmp.Or(ctx.Err(), c.gone()); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]ID, 0, len(found))
+	for _, to := range slices.Sorted(maps.Keys(found)) {
+		out = append(out, ID{To: to, Logical: true})
+	}
+	return out, nil
+}
+
 // answers says whose answer to a common request a frame is: any, also a no.
 func answers(f *canbus.Frame, service byte) (ID, bool) {
 	b := f.Payload()
@@ -391,8 +432,34 @@ func answers(f *canbus.Frame, service byte) (ID, bool) {
 	return ID{}, false
 }
 
-// Discover finds the gateway's CAN interfaces.
+// Discover finds the gateway's CAN interfaces, and the vehicles on its networks that answer who asks for them.
 func (Protocol) Discover(ctx context.Context, req *pb.DiscoverRequest, send func(*pb.DiscoveredDevice) error) error {
+	buses := interfaces(ctx, req, send)
+	vehicles, err := doip.Find(ctx, findFor)
+	if err != nil {
+		return cmp.Or(buses, err)
+	}
+	for _, v := range vehicles {
+		if err := send(vehicle(v)); err != nil {
+			return err
+		}
+	}
+	if len(vehicles) > 0 {
+		return nil // a gateway without CAN has found something all the same
+	}
+	return buses
+}
+
+func vehicle(v doip.Vehicle) *pb.DiscoveredDevice {
+	cfg, _ := json.Marshal(map[string]any{"transport": "ethernet", "doipHost": v.Host})
+	d := &pb.DiscoveredDevice{Name: v.VIN, ConfigJson: string(cfg)}
+	if v.VIN == "" {
+		d = drv.Named(d, drv.Say("Vehicle at {host}", "host", v.Host))
+	}
+	return drv.Found(d, drv.Say("Diagnostics over Ethernet (DoIP), control unit {unit}", "unit", fmt.Sprintf("%04X", v.Entity)), drv.Say("asking the network"))
+}
+
+func interfaces(ctx context.Context, req *pb.DiscoverRequest, send func(*pb.DiscoveredDevice) error) error {
 	return can.New().Discover(ctx, req, func(d *pb.DiscoveredDevice) error {
 		var cfg map[string]any
 		if err := json.Unmarshal([]byte(d.ConfigJson), &cfg); err != nil {

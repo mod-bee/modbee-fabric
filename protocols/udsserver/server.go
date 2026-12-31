@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Package udsserver is the gateway as a control unit on a CAN bus (northbound): a workshop's tester, or a scan tool,
+// Package udsserver is the gateway as a control unit on a CAN bus or over Ethernet (DoIP) (northbound): a workshop's tester, or a scan tool,
 // reads the gateway's tags as data identifiers and as the live data every vehicle has, by the map an administrator keeps
 // in core; sees faults while their tags are true, and the ones that were until it clears them; and writes the tags it may
 // write through core's one write path. A record with a tag that is not good is refused as not available now.
@@ -11,9 +11,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -24,6 +27,7 @@ import (
 
 	"github.com/mod-bee/modbee-fabric/protocols/can"
 	"github.com/mod-bee/modbee-fabric/protocols/canlink"
+	"github.com/mod-bee/modbee-fabric/protocols/doip"
 	"github.com/mod-bee/modbee-fabric/protocols/northbound"
 	"github.com/mod-bee/modbee-fabric/protocols/uds"
 	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
@@ -64,6 +68,7 @@ type Server struct {
 	w   Writer
 	log func(format string, a ...any)
 	st  *northbound.Stats
+	pki string // the folder of its certificate, for encrypted connections
 
 	answered atomic.Int64
 
@@ -73,19 +78,29 @@ type Server struct {
 	version int
 	values  map[string]northbound.Value
 	was     map[[3]byte]bool // faults that were there since they were cleared last
-	bus     *canbus.Bus
+	on      way              // nil: on nothing
 	busCfg  string
 	stop    context.CancelFunc
 	done    chan struct{}
+
+	// Wrong keys count whoever tried them, so that a tester that connects again has no more tries than one that stays.
+	wrong int
+	until time.Time // no key is taken before
 
 	open   func(context.Context, canlink.Link, string) (canbus.Transport, error)
 	up     func(canlink.Link) error
 	manage func(canlink.Link, string, can.Managed) error
 }
 
-// New returns a control unit that writes through w and logs with logf.
-func New(w Writer, logf func(string, ...any)) *Server {
-	return &Server{w: w, log: logf, st: northbound.NewStats(), values: map[string]northbound.Value{}, was: map[[3]byte]bool{}, manage: can.ManageInterface,
+// way is what the control unit is on: a CAN bus, or the network.
+type way interface {
+	Done() <-chan struct{}
+	Close() error
+}
+
+// New returns a control unit that writes through w and logs with logf; pki is the folder of its certificate.
+func New(w Writer, pki string, logf func(string, ...any)) *Server {
+	return &Server{w: w, pki: pki, log: logf, st: northbound.NewStats(), values: map[string]northbound.Value{}, was: map[[3]byte]bool{}, manage: can.ManageInterface,
 		open: func(ctx context.Context, l canlink.Link, frames string) (canbus.Transport, error) {
 			return canlink.Open(ctx, l, frames, false)
 		},
@@ -99,8 +114,8 @@ func New(w Writer, logf func(string, ...any)) *Server {
 
 // Run is the control unit as the agent runs it (modbee-drivers --server uds), against core's internal API
 // (/api/v1/uds-server/internal).
-func Run(ctx context.Context, c *northbound.Core, version string, logf func(string, ...any)) error {
-	s := New(c, logf)
+func Run(ctx context.Context, c *northbound.Core, version, pki string, logf func(string, ...any)) error {
+	s := New(c, pki, logf)
 	logf("ModBee UDS control unit %s starting", version)
 	northbound.RunBus[Config](ctx, c, s, func() any { return s.Status() }, logf)
 	return nil
@@ -125,9 +140,9 @@ func (s *Server) Fail(format string, a ...any) {
 func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Status: s.st.View(), BusUp: s.bus != nil}
+	st := Status{Status: s.st.View(), BusUp: s.on != nil}
 	if s.cfg != nil {
-		st.Bus, st.Unit = s.cfg.cfg.Link.Where(), s.cfg.unit.String()
+		st.Bus, st.Unit = s.cfg.cfg.where(), s.cfg.unit.String()
 		for _, id := range s.cfg.order {
 			if s.failing(id) {
 				st.Faults++
@@ -138,6 +153,9 @@ func (s *Server) Status() Status {
 }
 
 func (c *compiled) busKey() string {
+	if c.cfg.ethernet() {
+		return fmt.Sprintf("%+v/%s", c.cfg.Ethernet, c.unit)
+	}
 	return fmt.Sprintf("%+v/%+v/%s/%v/%s", c.cfg.Link, c.cfg.Managed, c.cfg.Frames, c.cfg.BRS, c.unit)
 }
 
@@ -155,7 +173,7 @@ func (s *Server) SetConfig(cfg Config) error {
 		}
 	}
 	s.remember()
-	again := s.bus != nil && s.busCfg != c.busKey()
+	again := s.on != nil && s.busCfg != c.busKey()
 	s.mu.Unlock()
 	if !again {
 		return nil
@@ -165,11 +183,14 @@ func (s *Server) SetConfig(cfg Config) error {
 	return s.Start()
 }
 
-// Start opens the bus and answers on it.
+// Start opens the bus, or the port, and answers there.
 func (s *Server) Start() error {
 	s.mu.Lock()
 	c := s.cfg
 	s.mu.Unlock()
+	if c.cfg.ethernet() {
+		return s.listen(c)
+	}
 	link, frames := c.cfg.Link, c.cfg.Frames
 	if err := s.manage(link, frames, c.cfg.Managed); err != nil {
 		return err
@@ -202,16 +223,62 @@ func (s *Server) Start() error {
 	run, stop := context.WithCancel(context.Background())
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.bus, s.busCfg, s.stop, s.done = b, c.busKey(), stop, make(chan struct{})
+	s.on, s.busCfg, s.stop, s.done = b, c.busKey(), stop, make(chan struct{})
 	go s.serve(run, s.done, tp, common, c.unit)
 	return nil
 }
 
-// Stop leaves the bus.
+// listen answers testers over the network, each by itself.
+func (s *Server) listen(c *compiled) error {
+	e := c.cfg.Ethernet
+	cfg := doip.ServerConfig{Port: e.Port, Unit: uint16(c.unit.To), VIN: e.VIN, Testers: e.Testers,
+		Allow:  func(a netip.Addr) bool { return northbound.Allowed(e.Allow, a) },
+		Joined: func(t *doip.Tester) { s.st.Join(t.String(), t.String()) },
+		Left:   func(t *doip.Tester) { s.st.Leave(t.String()) },
+		Refused: func(who, why string) {
+			s.st.Refuse()
+			s.Fail("refused %s: %s", who, why)
+		},
+		Serve: func(ctx context.Context, from *doip.Tester) {
+			t := &tester{session: 1, who: from.String(), name: fmt.Sprintf("tester %s on %s", from, c.unit)}
+			for {
+				q, err := from.Receive(ctx)
+				if err != nil {
+					return
+				}
+				if len(q.Data) > 0 {
+					s.reply(ctx, from, t, question{q.Data, q.Everybody})
+				}
+			}
+		},
+	}
+	if e.Encrypted {
+		if s.pki == "" {
+			return errors.New("there is no folder for the certificate that encrypted connections need")
+		}
+		own, err := northbound.OwnCertificate(s.pki, 0)
+		if err != nil {
+			return fmt.Errorf("the gateway's certificate: %w", err)
+		}
+		cfg.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{own}}
+	}
+	d, err := doip.Listen(cfg)
+	if err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	close(done) // Close waits for its testers
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.on, s.busCfg, s.stop, s.done = d, c.busKey(), func() {}, done
+	return nil
+}
+
+// Stop leaves the bus, or the network.
 func (s *Server) Stop() {
 	s.mu.Lock()
-	b, stop, done := s.bus, s.stop, s.done
-	s.bus = nil
+	b, stop, done := s.on, s.stop, s.done
+	s.on = nil
 	s.mu.Unlock()
 	if b != nil {
 		stop()
@@ -223,21 +290,28 @@ func (s *Server) Stop() {
 // Up says whether the bus is still there; one that went away is closed (Start opens it again).
 func (s *Server) Up() bool {
 	s.mu.Lock()
-	b, c := s.bus, s.cfg
+	on, c := s.on, s.cfg
 	s.mu.Unlock()
-	if b == nil {
+	if on == nil {
 		return false
 	}
+	b, onCan := on.(*canbus.Bus)
 	failed := false
 	select {
-	case <-b.Done():
+	case <-on.Done():
 		failed = true
 	default:
-		failed = b.State() == canbus.StateDown || s.up(c.cfg.Link) != nil
+		failed = onCan && (b.State() == canbus.StateDown || s.up(c.cfg.Link) != nil)
 	}
 	if failed {
+		if d, ok := on.(*doip.Server); ok && d.Err() != nil {
+			s.Fail("%v", d.Err())
+		}
 		s.Stop()
 		return false
+	}
+	if !onCan {
+		return true
 	}
 	if err := can.RecoverBusOff(c.cfg.Link, c.cfg.Frames, c.cfg.Managed); err != nil && c.cfg.Managed.Manage {
 		s.Fail("%v", err)
@@ -283,12 +357,17 @@ func (s *Server) SetStale() {
 
 // tester is what the control unit keeps of the one that asks: the session it opened, and whether it is let in.
 type tester struct {
+	who     string // its connection, for the counts
+	name    string // what its writes are recorded as
 	session byte
 	seed    []byte
 	in      bool
-	wrong   int
-	until   time.Time // no key is taken before
 	heard   time.Time
+}
+
+// sender takes an answer to who asked.
+type sender interface {
+	Send(ctx context.Context, answer []byte) error
 }
 
 type question struct {
@@ -333,7 +412,7 @@ func (s *Server) serve(ctx context.Context, done chan struct{}, tp *isotp.Conn, 
 			}
 		}
 	}()
-	t := &tester{session: 1}
+	t := &tester{session: 1, who: "bus", name: "tester on " + unit.String()}
 	for {
 		select {
 		case <-ctx.Done():
@@ -344,7 +423,7 @@ func (s *Server) serve(ctx context.Context, done chan struct{}, tp *isotp.Conn, 
 	}
 }
 
-func (s *Server) reply(ctx context.Context, tp *isotp.Conn, t *tester, q question) {
+func (s *Server) reply(ctx context.Context, tp sender, t *tester, q question) {
 	if time.Since(t.heard) > sessionEnds {
 		t.session, t.in, t.seed = 1, false, nil
 	}
@@ -359,7 +438,7 @@ func (s *Server) reply(ctx context.Context, tp *isotp.Conn, t *tester, q questio
 			if a == nil || q.common && len(a) == 3 && a[0] == uds.Refused && slices.Contains([]byte{uds.CodeNoSuchService, uds.CodeNoSuchSub, uds.CodeOutOfRange, uds.CodeNotInSession, uds.CodeServiceNotNow}, a[2]) {
 				return
 			}
-			s.st.Request("bus")
+			s.st.Request(t.who)
 			if a[0] == uds.Refused {
 				s.st.Exception()
 			}
@@ -482,6 +561,13 @@ func (s *Server) answer(ctx context.Context, t *tester, q []byte) []byte {
 	return no(uds.CodeNoSuchService)
 }
 
+// locked says whether keys are not taken for a while, after wrong ones.
+func (s *Server) locked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Now().Before(s.until)
+}
+
 // letIn is the security access: a seed, and the key made of it.
 func (s *Server) letIn(c *compiled, t *tester, q []byte, yes func(...byte) []byte, no func(byte) []byte) []byte {
 	switch {
@@ -491,7 +577,7 @@ func (s *Server) letIn(c *compiled, t *tester, q []byte, yes func(...byte) []byt
 		return no(0x13)
 	case t.session == 1:
 		return no(uds.CodeServiceNotNow)
-	case time.Now().Before(t.until):
+	case s.locked():
 		return no(uds.CodeWaitFirst)
 	case q[1] == 1 && t.in:
 		return yes(append([]byte{1}, make([]byte, len(c.secret))...)...)
@@ -511,12 +597,14 @@ func (s *Server) letIn(c *compiled, t *tester, q []byte, yes func(...byte) []byt
 		key[i] ^= c.secret[i]
 	}
 	t.seed = nil
-	if bytes.Equal(key, q[2:]) {
-		t.in, t.wrong = true, 0
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if subtle.ConstantTimeCompare(key, q[2:]) == 1 {
+		t.in, s.wrong = true, 0
 		return yes(2)
 	}
-	if t.wrong++; t.wrong >= 3 {
-		t.wrong, t.until = 0, time.Now().Add(10*time.Second)
+	if s.wrong++; s.wrong >= 3 {
+		s.wrong, s.until = 0, time.Now().Add(10*time.Second)
 		s.Fail("a tester tried %d wrong keys", 3)
 		return no(uds.CodeTooManyAttempts)
 	}
@@ -593,7 +681,7 @@ func (s *Server) write(ctx context.Context, c *compiled, t *tester, id uint16, d
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	for _, w := range changes {
-		if err := s.w.WriteTag(ctx, w.row.pt.TagID, w.v, "tester on "+c.unit.String()); err != nil {
+		if err := s.w.WriteTag(ctx, w.row.pt.TagID, w.v, t.name); err != nil {
 			s.Fail("%s: the write from the tester was refused: %v", w.row.pt.Path, err)
 			return uds.CodeNotNow
 		}

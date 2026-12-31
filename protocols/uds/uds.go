@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Package uds is the gateway's driver for the diagnostics of control units on a CAN bus: Unified Diagnostic Services
-// (ISO 14229 over ISO 15765-2), and the emissions diagnostics every road vehicle answers (ISO 15031-5). The gateway is
-// the tester: it asks, and a control unit answers.
+// Package uds is the gateway's driver for the diagnostics of control units, on a CAN bus (ISO 15765-2) or over Ethernet
+// (DoIP, ISO 13400-2): Unified Diagnostic Services (ISO 14229), and the emissions diagnostics every road vehicle answers
+// (ISO 15031-5). The gateway is the tester: it asks, and a control unit answers.
 //
 // A point is something a control unit is asked for (address.go has the grammar). @ and a request identifier says which
 // one; a point without it asks the connection's:
@@ -20,7 +20,7 @@
 //	control:0200        written: an output is set by hand; control:0200:release gives it back
 //	memory:20001000     memory by its address
 //	reset:soft          written: the control unit starts again
-//	session, did:F190@7E1
+//	session, did:F190@7E1, did:F190@1001 (over Ethernet a control unit has a logical address)
 //
 // Values are asked for at the point's scan rate. What a control unit refuses is bad, and says why when it is written.
 package uds
@@ -44,6 +44,7 @@ import (
 
 	"github.com/mod-bee/modbee-fabric/protocols/can"
 	"github.com/mod-bee/modbee-fabric/protocols/canlink"
+	"github.com/mod-bee/modbee-fabric/protocols/doip"
 )
 
 type Protocol struct{}
@@ -64,8 +65,12 @@ func (Protocol) Validate(it *pb.Item) (string, error) {
 
 // Config is a UDS connection's config bag (edge-contract FIELD_PROTOCOLS 'uds').
 type Config struct {
+	// Transport "ethernet" reaches the vehicle over the network; the others are the CAN bus's.
 	canlink.Link
 	can.Managed
+	doip.Endpoint
+	// Target is the control unit, over Ethernet, of the points that name none ("": the one that answers there).
+	Target string `json:"doipTarget"`
 	// Frames: classic or fd.
 	Frames string `json:"frames"`
 	BRS    bool   `json:"bitRateSwitch"`
@@ -87,7 +92,27 @@ type Config struct {
 	secret []byte
 }
 
-func (c *Config) check() error {
+// ethernet says whether the control units are reached over the network.
+func (c *Config) ethernet() bool { return c.Transport == "ethernet" }
+
+// Where is what the control units are on, for messages.
+func (c *Config) Where() string {
+	if c.ethernet() {
+		return c.Endpoint.Address()
+	}
+	return c.Link.Where()
+}
+
+// reach checks how the control units are reached, and which one is asked.
+func (c *Config) reach() error {
+	if c.ethernet() {
+		if err := c.Endpoint.Check(); err != nil || strings.TrimSpace(c.Target) == "" {
+			return err
+		}
+		to, err := doip.ParseAddress(c.Target)
+		c.unit = ID{To: uint32(to), Logical: true}
+		return err
+	}
 	if c.Frames == "" {
 		c.Frames = "classic"
 	}
@@ -101,9 +126,18 @@ func (c *Config) check() error {
 		c.Unit = "7E0"
 	}
 	var err error
-	if c.unit, err = ParseID(c.Unit); err != nil {
+	c.unit, err = ParseID(c.Unit)
+	if err == nil && c.unit.Logical {
+		return fmt.Errorf("%s is a control unit's logical address over Ethernet: on a CAN bus it is named by the identifier it is asked on (7E0)", c.unit)
+	}
+	return err
+}
+
+func (c *Config) check() error {
+	if err := c.reach(); err != nil {
 		return err
 	}
+	var err error
 	switch {
 	case c.SecurityMethod == "none":
 		c.SecurityLevel = 0
@@ -172,7 +206,7 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 	return c, nil
 }
 
-// open joins the bus, without a word to the control unit.
+// open joins the bus or the vehicle's network, without a word to the control unit.
 func open(ctx context.Context, configJSON string) (*conn, error) {
 	var c Config
 	if err := json.Unmarshal([]byte(configJSON), &c); err != nil {
@@ -185,18 +219,11 @@ func open(ctx context.Context, configJSON string) (*conn, error) {
 	if c.TimeoutMs > 0 {
 		cn.timeout = time.Duration(c.TimeoutMs) * time.Millisecond
 	}
-	if err := can.ManageInterface(c.Link, c.Frames, c.Managed); err != nil {
-		return nil, err
-	}
-	t, err := canlink.Open(ctx, c.Link, c.Frames, false)
-	if err != nil {
-		return nil, err
-	}
-	if cn.bus, err = canbus.NewBus(t, canbus.WithInterfaceName(c.Where())); err != nil {
-		_ = t.Close()
+	if err := cn.join(ctx); err != nil {
 		return nil, err
 	}
 	cn.run, cn.stop = context.WithCancel(context.Background())
+	var err error
 	if cn.main, err = cn.unitOf(nil); err != nil {
 		_ = cn.Close()
 		return nil, err
@@ -205,8 +232,33 @@ func open(ctx context.Context, configJSON string) (*conn, error) {
 	return cn, nil
 }
 
+func (c *conn) join(ctx context.Context) error {
+	if c.cfg.ethernet() {
+		var err error
+		if c.vehicle, err = doip.Dial(ctx, c.cfg.Endpoint); err != nil {
+			return err
+		}
+		if c.cfg.unit.To == 0 {
+			c.cfg.unit = ID{To: uint32(c.vehicle.Entity()), Logical: true}
+		}
+		return nil
+	}
+	if err := can.ManageInterface(c.cfg.Link, c.cfg.Frames, c.cfg.Managed); err != nil {
+		return err
+	}
+	t, err := canlink.Open(ctx, c.cfg.Link, c.cfg.Frames, false)
+	if err != nil {
+		return err
+	}
+	if c.bus, err = canbus.NewBus(t, canbus.WithInterfaceName(c.cfg.Where())); err != nil {
+		_ = t.Close()
+	}
+	return err
+}
+
 type conn struct {
-	bus     *canbus.Bus
+	bus     *canbus.Bus  // on a CAN bus
+	vehicle *doip.Client // over Ethernet
 	up      func(name string) error
 	cfg     Config
 	timeout time.Duration
@@ -230,7 +282,18 @@ func (c *conn) Close() error {
 			u.close()
 		}
 	})
+	if c.vehicle != nil {
+		return c.vehicle.Close()
+	}
 	return c.bus.Close()
+}
+
+// ended is closed when the bus or the vehicle went away.
+func (c *conn) ended() <-chan struct{} {
+	if c.vehicle != nil {
+		return c.vehicle.Done()
+	}
+	return c.bus.Done()
 }
 
 // Failed: the bus went away or the interface down (drv.Watcher).
@@ -238,7 +301,10 @@ func (c *conn) Failed() <-chan error { return c.failed }
 
 func (c *conn) gone() error {
 	select {
-	case <-c.bus.Done():
+	case <-c.ended():
+		if c.vehicle != nil {
+			return c.vehicle.Err()
+		}
 		if err := c.bus.Err(); err != nil {
 			return fmt.Errorf("%s went away or down: %w", c.cfg.Where(), err)
 		}
@@ -248,7 +314,7 @@ func (c *conn) gone() error {
 	return nil
 }
 
-// watch fails the connection when the bus ends, or its interface goes away or down, which nothing tells a socket; and
+// watch fails the connection when the bus or the vehicle ends it, or its interface goes away or down, which nothing tells a socket; and
 // keeps the control units in their session.
 func (c *conn) watch() {
 	t := time.NewTicker(time.Second)
@@ -258,16 +324,16 @@ func (c *conn) watch() {
 		select {
 		case <-c.run.Done():
 			return
-		case <-c.bus.Done():
+		case <-c.ended():
 			c.failed <- c.gone()
 			return
 		case <-t.C:
 		}
-		if c.bus.State() == canbus.StateDown {
+		if c.bus != nil && c.bus.State() == canbus.StateDown {
 			c.failed <- fmt.Errorf("%s went away or down", c.cfg.Where())
 			return
 		}
-		if c.cfg.SocketCAN() {
+		if c.bus != nil && c.cfg.SocketCAN() {
 			_ = can.RecoverBusOff(c.cfg.Link, c.cfg.Frames, c.cfg.Managed)
 			if err := c.up(c.cfg.Interface); err != nil {
 				c.failed <- err
@@ -475,8 +541,12 @@ func (c *conn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) 
 			continue
 		}
 		u, err := c.unitOf(p.unit)
-		if err != nil {
+		if errors.Is(err, canbus.ErrClosed) {
 			return nil, err
+		}
+		if err != nil { // named as on a CAN bus over Ethernet, or the reverse
+			out[i] = drv.Bad(it.GetItemId(), drv.QualityBad, time.Now().UnixMilli())
+			continue
 		}
 		t := at[u.id]
 		if t == nil {
