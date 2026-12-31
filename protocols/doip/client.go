@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 )
 
 const (
@@ -221,6 +223,7 @@ func dial(ctx context.Context, e *Endpoint, version byte) (*wire, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the vehicle at %s: %w", e.Address(), err)
 	}
+	nc = drv.LineDialer(ctx).Hold(nc.(*net.TCPConn))
 	if e.tls != nil {
 		tc := tls.Client(nc, e.tls)
 		if err := tc.HandshakeContext(ctx); err != nil {

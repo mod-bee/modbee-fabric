@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -204,8 +203,9 @@ func openLine(ctx context.Context, s *settings) (io.ReadWriteCloser, error) {
 		return openTCPListen(s)
 	}
 	if s.Transport == "tcp" {
-		d := net.Dialer{Timeout: s.timeout}
-		c, err := d.DialContext(ctx, "tcp", s.where())
+		dctx, done := context.WithTimeout(ctx, s.timeout)
+		defer done()
+		c, err := drv.LineDialer(ctx).DialContext(dctx, "tcp", s.where())
 		if err != nil {
 			return nil, fmt.Errorf("cannot connect to %s: %w", s.where(), err)
 		}

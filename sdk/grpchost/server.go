@@ -33,6 +33,7 @@ var codeOf = map[driver.Kind]codes.Code{
 	driver.FailedPrecondition: codes.FailedPrecondition,
 	driver.Unimplemented:      codes.Unimplemented,
 	driver.Unavailable:        codes.Unavailable,
+	driver.NotYet:             codes.DeadlineExceeded,
 }
 
 // toStatus is err as gRPC answers it: a HostError's kind as its code (the message is err's text, as gRPC gives a

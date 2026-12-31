@@ -225,7 +225,7 @@ func connect(ctx context.Context, configJSON string) (*conn, error) {
 	}
 	cn := &conn{cfg: c, last: map[string]report{}, attrAt: map[string]time.Time{}, listeners: map[int]func(string, report){},
 		failed: make(chan error, 1)}
-	opts, err := cn.options()
+	opts, err := cn.options(ctx)
 	if err != nil {
 		return nil, err
 	}

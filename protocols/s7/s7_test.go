@@ -5,6 +5,7 @@ package s7
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"testing"
 
@@ -191,12 +192,12 @@ func TestS7Options(t *testing.T) {
 		{Host: "plc", LocalTSAP: "0100", RemoteTSAP: "03.02"},
 		{Host: "plc", AutoRackSlot: true},
 	} {
-		if _, err := c.options(); err != nil {
+		if _, err := c.options(context.Background()); err != nil {
 			t.Errorf("%+v: %v", c, err)
 		}
 	}
 	for _, c := range []Config{{}, {Host: "plc", ConnectionType: "HMI"}, {Host: "plc", LocalTSAP: "zz", RemoteTSAP: "0200"}, {Host: "plc", LocalTSAP: "0100"}} {
-		if _, err := c.options(); err == nil {
+		if _, err := c.options(context.Background()); err == nil {
 			t.Errorf("%+v should be refused", c)
 		}
 	}

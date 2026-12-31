@@ -156,14 +156,26 @@ func (l *link) step(ctx context.Context, req *pb.CommandRequest, send func(*pb.C
 	leave := l.underWay.enter()
 	asked, over := context.WithTimeout(ctx, stepAnswer) // the end is followed for longer
 	defer over()
-	defer func() { l.underWay.end(asked, err, leave) }()
+	got := silent
+	defer func() {
+		if err != nil {
+			got = silent
+		}
+		l.underWay.end(asked, got, err, leave)
+	}()
 	ctx = WithOptions(withConnection(ctx, id), req.GetOptions())
 	Trace(id, "", nil, fmt.Sprintf("%s %s", req.GetStep(), req.GetCommand().GetItem().GetAddress()))
 	told := send
 	send = func(e *pb.CommandEvent) error {
 		Trace(id, "", nil, fmt.Sprintf("%s %s: %s", req.GetStep(), req.GetCommand().GetItem().GetAddress(), said(e)))
-		if e.GetStage() == pb.CommandStage_ACCEPTED {
+		switch e.GetStage() {
+		case pb.CommandStage_ACCEPTED:
 			leave() // what follows is only heard
+			got = plain
+		case pb.CommandStage_SELECTED, pb.CommandStage_FINISHED, pb.CommandStage_CANCELLED:
+			got = plain
+		case pb.CommandStage_FAILED:
+			got = answerOf([]*pb.WriteStatus{{Cause: e.GetCause()}}, nil)
 		}
 		return told(e)
 	}

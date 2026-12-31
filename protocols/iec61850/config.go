@@ -4,6 +4,7 @@
 package iec61850
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -140,10 +141,10 @@ func (c Config) check() error {
 }
 
 // dialOptions builds the library's options: ISO addressing (fields, else the SCL's access point), password, TLS.
-func (c Config) dialOptions(doc *sclDoc) (iec.DialOptions, error) {
+func (c Config) dialOptions(ctx context.Context, doc *sclDoc) (iec.DialOptions, error) {
 	o := iec.DialOptions{IEDName: c.iedName(), Cache: iec.CacheLazy}
 	o.MMS.MMS.MaxPDUSize = c.MaxPDUSize
-	o.Dialer = drv.DialContext
+	o.Dialer = drv.LineDialer(ctx).DialContext
 	o.MMS.RequestTimeout = c.timeout()
 	if doc != nil && doc.ap != nil {
 		if err := iec.ApplySCLAddress(&o.MMS, *doc.ap); err != nil {

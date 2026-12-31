@@ -29,6 +29,7 @@ import (
 // time. A Modbus TCP connection has a line of its own.
 type line struct {
 	key    string
+	tcp    drv.Dialer
 	cl     *gomodbus.Client
 	refs   int
 	shared bool
@@ -98,9 +99,11 @@ func openLine(ctx context.Context, e endpoint, o lineOptions, shared bool) (*lin
 	defer linesMu.Unlock()
 	if l := lines[e.key()]; shared && l != nil {
 		l.refs++
+		l.tcp.Share(ctx)
 		return l, nil
 	}
 	unanswered := &lost{}
+	tcp := drv.LineDialer(ctx)
 	// On a serial line of the gateway's own, unit 0 is every device: a write to it is sent once, nobody answers, and
 	// the line rests while the devices take it.
 	var rest time.Duration
@@ -108,7 +111,7 @@ func openLine(ctx context.Context, e endpoint, o lineOptions, shared bool) (*lin
 		rest = broadcastRest
 	}
 	conf := gomodbus.Config{
-		Metrics: unanswered, Dialer: drv.DialContext, BroadcastDelay: rest,
+		Metrics: unanswered, Dialer: tcp.DialContext, BroadcastDelay: rest,
 		URL: e.url, Speed: e.speed, DataBits: e.dataBits, Parity: e.parity, StopBits: e.stopBits, SerialVerifySettings: e.verify,
 		SerialFlowControl: e.flow, SerialRS485: e.rs485,
 		Timeout: o.timeout, DialTimeout: o.timeout, TLSClientCert: e.cert, TLSRootCAs: e.roots, MaxConns: o.conns,
@@ -128,7 +131,7 @@ func openLine(ctx context.Context, e endpoint, o lineOptions, shared bool) (*lin
 	if err := cl.OpenContext(ctx); err != nil {
 		return nil, err
 	}
-	l := &line{key: e.key(), cl: cl, lost: unanswered, refs: 1, shared: shared, check: &serialtext.LineCheck{Flow: e.flow}}
+	l := &line{key: e.key(), tcp: tcp, cl: cl, lost: unanswered, refs: 1, shared: shared, check: &serialtext.LineCheck{Flow: e.flow}}
 	if shared {
 		lines[l.key] = l
 	}

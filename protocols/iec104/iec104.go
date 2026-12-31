@@ -53,7 +53,7 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 	if err := c.check(); err != nil {
 		return nil, err
 	}
-	opts, ap, err := c.options()
+	opts, ap, err := c.options(ctx)
 	if err != nil {
 		return nil, err
 	}

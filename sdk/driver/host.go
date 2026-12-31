@@ -33,6 +33,8 @@ type Host struct {
 	stopped map[string]bool
 	// closing are the links that left links and have not yet ended (retire): a stopping host waits for them too.
 	closing map[*link]struct{}
+	// underWay is what is being written over each connection, by its id.
+	underWay map[string]*underWay
 }
 
 // NewHost is a host that dials with DefaultReconnect.
@@ -43,7 +45,7 @@ func NewHost(family, version string, protocols ...Protocol) *Host {
 // NewHostWith is a host that dials as r says (what r leaves unset is the default).
 func NewHostWith(family, version string, r Reconnect, protocols ...Protocol) *Host {
 	h := &Host{family: family, version: version, started: time.Now(), protocols: map[string]Protocol{}, links: map[string]*link{},
-		closing: map[*link]struct{}{}, stopped: map[string]bool{}, gate: newDialGate(r)}
+		closing: map[*link]struct{}{}, underWay: map[string]*underWay{}, stopped: map[string]bool{}, gate: newDialGate(r)}
 	for _, p := range protocols {
 		h.protocols[p.Info().GetType()] = p
 	}
@@ -205,6 +207,11 @@ func (h *Host) Open(spec *pb.ConnectionSpec, stream SendStream[pb.LinkEvent]) er
 	}
 	l := newLink(spec, p, h.gate)
 	h.mu.Lock()
+	if u := h.underWay[spec.GetConnectionId()]; u != nil {
+		l.underWay = u
+	} else {
+		h.underWay[spec.GetConnectionId()] = l.underWay
+	}
 	l.appStop = h.stopped[spec.GetConnectionId()]
 	h.mu.Unlock()
 	go l.run()
@@ -412,17 +419,22 @@ func (h *Host) Write(ctx context.Context, b *pb.WriteBatch) (*pb.WriteResult, er
 	return &pb.WriteResult{Items: res}, nil
 }
 
-// Settle answers once the writes and command steps under way on a connection have ended.
+// Settle answers once the writes and command steps under way on a connection have ended, also those of an earlier link of
+// it. NotYet: they had not when ctx ended.
 func (h *Host) Settle(ctx context.Context, ref *pb.ConnectionRef) (*pb.Empty, error) {
-	l, err := h.link(ref.GetConnectionId())
-	if err != nil {
+	h.mu.Lock()
+	u := h.underWay[ref.GetConnectionId()]
+	h.mu.Unlock()
+	if u == nil {
+		_, err := h.link(ref.GetConnectionId())
 		return nil, err
 	}
+	ended := u.ended()
 	select {
-	case <-l.underWay.ended():
+	case <-ended:
 		return &pb.Empty{}, nil
 	case <-ctx.Done():
-		return nil, hostError(Unavailable, ctx.Err().Error())
+		return nil, hostError(NotYet, "writes are still under way")
 	}
 }
 
@@ -457,7 +469,7 @@ type link struct {
 	reason  string
 	cause   error // what the reason says, for its message key
 
-	underWay underWay
+	underWay *underWay
 	// bits: one read-change-write of an integer at a time, so that two bits of one word do not undo each other.
 	bits Turn
 }
@@ -465,7 +477,7 @@ type link struct {
 func newLink(spec *pb.ConnectionSpec, p Protocol, g *dialGate) *link {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &link{spec: spec, proto: p, gate: g, events: make(chan *pb.LinkEvent, 16), done: make(chan struct{}), ended: make(chan struct{}), kick: make(chan struct{}, 1),
-		ctx: ctx, cancel: cancel, st: pb.LinkState_LINK_UNSPECIFIED}
+		ctx: ctx, cancel: cancel, underWay: &underWay{}, st: pb.LinkState_LINK_UNSPECIFIED}
 }
 
 func (l *link) state() pb.LinkState {
@@ -662,7 +674,7 @@ func (l *link) dial(stopped bool) (Conn, error) {
 		}
 	}
 	defer l.gate.release()
-	ctx := withConnection(l.ctx, l.spec.GetConnectionId())
+	ctx := context.WithValue(withConnection(l.ctx, l.spec.GetConnectionId()), linesKey{}, &l.underWay.lines)
 	if stopped {
 		ctx = WithAppStopped(ctx)
 	}
@@ -811,9 +823,9 @@ func (l *link) write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 	return out, err
 }
 
-func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) (_ []*pb.WriteStatus, err error) {
+func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) (res []*pb.WriteStatus, err error) {
 	leave := l.underWay.enter()
-	defer func() { l.underWay.end(ctx, err, leave) }()
+	defer func() { l.underWay.end(ctx, answerOf(res, err), err, leave) }()
 	c, _ := l.current()
 	if c == nil {
 		return nil, fmt.Errorf("%s is not connected", l.spec.GetConnectionId())

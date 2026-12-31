@@ -368,7 +368,20 @@ func dialLink(ctx context.Context, c *Config) (*linkBus, error) {
 	b.addr = net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	topts := []tunnel.Option{tunnel.WithConnectTimeout(timeout), tunnel.WithRequestTimeout(timeout),
 		tunnel.WithHeartbeat(time.Duration(c.HeartbeatSeconds)*time.Second, timeout, heartbeatAttempts)}
-	if ifIP != "" {
+	if c.Transport == transportTCP {
+		line := drv.LineDialer(ctx)
+		topts = append(topts, tunnel.WithDialer(func(ctx context.Context, network, address string) (net.Conn, error) {
+			var d net.Dialer
+			if ifIP != "" {
+				d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(ifIP)}
+			}
+			n, err := d.DialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return line.Hold(n.(*net.TCPConn)), nil
+		}))
+	} else if ifIP != "" {
 		topts = append(topts, tunnel.WithLocalAddr(ifIP))
 	}
 	// securely: the options of a secure session as this user (UDP when the transport says so).

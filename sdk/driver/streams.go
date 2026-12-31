@@ -38,6 +38,8 @@ const (
 	Unimplemented
 	// Unavailable: the device could not be reached for it.
 	Unavailable
+	// NotYet: what was waited for had not come when the caller's time was up (gRPC: DeadlineExceeded).
+	NotYet
 )
 
 // HostError is a Host's refusal of a request, of a kind.

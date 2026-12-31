@@ -4,6 +4,7 @@
 package iec104
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -111,7 +112,7 @@ func (c Config) addrs() ([]string, error) {
 }
 
 // options are the library's client options this connection's settings make.
-func (c Config) options() ([]client.Option, asdu.Params, error) {
+func (c Config) options(ctx context.Context) ([]client.Option, asdu.Params, error) {
 	ap := asdu.IEC104
 	if c.Originator < 0 || c.Originator > 255 {
 		return nil, ap, errors.New("the originator address is 0 to 255")
@@ -122,7 +123,7 @@ func (c Config) options() ([]client.Option, asdu.Params, error) {
 	}
 	ap.Location = loc
 	opts := []client.Option{
-		client.WithDialer(drv.Dialer{}),
+		client.WithDialer(drv.LineDialer(ctx)),
 		client.WithParams(c.params()), client.WithASDUParams(ap), client.WithRequestTimeout(c.Timeout()),
 		client.WithOriginator(uint8(c.Originator)),
 	}

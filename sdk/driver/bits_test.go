@@ -37,7 +37,7 @@ func (c *regConn) Write(_ context.Context, items []*pb.WriteItem) ([]*pb.WriteSt
 
 func TestTheHostReadsAndWritesABitOfAnIntegerForEveryDriver(t *testing.T) {
 	c := &regConn{regs: map[string]int64{"R1": 0b1001}}
-	l := &link{spec: &pb.ConnectionSpec{ConnectionId: "c"}, conn: c}
+	l := &link{underWay: &underWay{}, spec: &pb.ConnectionSpec{ConnectionId: "c"}, conn: c}
 	bit := func(id uint32, b int32) *pb.Item {
 		return &pb.Item{ItemId: id, Address: "R1", WireType: pb.WireType_INT16, BitIndex: b}
 	}
@@ -62,7 +62,7 @@ func TestTheHostReadsAndWritesABitOfAnIntegerForEveryDriver(t *testing.T) {
 
 func TestABitIsWrittenAloneOrNotAtAll(t *testing.T) {
 	c := &regConn{regs: map[string]int64{"R1": 0b1001}}
-	l := &link{spec: &pb.ConnectionSpec{ConnectionId: "c"}, conn: c}
+	l := &link{underWay: &underWay{}, spec: &pb.ConnectionSpec{ConnectionId: "c"}, conn: c}
 	w := &pb.WriteItem{Item: &pb.Item{ItemId: 7, Address: "R1", WireType: pb.WireType_INT16, BitIndex: 1}, Value: &pb.Value{V: &pb.Value_B{B: true}}, Alone: true}
 	res, err := l.write(context.Background(), []*pb.WriteItem{w})
 	if err != nil || res[0].GetOk() || res[0].GetCause().GetCode() != CauseShared || c.regs["R1"] != 0b1001 {

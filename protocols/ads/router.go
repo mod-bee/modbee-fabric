@@ -12,6 +12,8 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 )
 
 // systemService is the AMS port of the controller itself.
@@ -35,6 +37,7 @@ type router struct {
 
 type line struct {
 	cl    *client.Client
+	tcp   drv.Dialer
 	id    ams.NetID
 	r     *router
 	users int
@@ -65,15 +68,17 @@ func (rs *routers) take(ctx context.Context, t target) (*line, error) {
 	if l := r.line; l != nil && l.cl.Err() == nil {
 		l.users++
 		rs.mu.Unlock()
+		l.tcp.Share(ctx)
 		return l, nil
 	}
 	single := r.single
 	rs.mu.Unlock()
-	c, err := dial(ctx, t, single)
+	tcp := drv.LineDialer(ctx)
+	c, err := dial(ctx, tcp, t, single)
 	if err != nil {
 		return nil, err
 	}
-	l := &line{cl: c.Client, id: c.NetID, r: r, users: 1}
+	l := &line{cl: c.Client, tcp: tcp, id: c.NetID, r: r, users: 1}
 	rs.mu.Lock()
 	r.line = l
 	rs.mu.Unlock()

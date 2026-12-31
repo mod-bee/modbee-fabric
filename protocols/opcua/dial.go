@@ -196,7 +196,12 @@ func (p *Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error
 var eccSignLegacy = map[string]bool{"ECC_nistP256": true, "ECC_nistP384": true, "ECC_brainpoolP256r1": true, "ECC_brainpoolP384r1": true}
 
 func (p *Protocol) dial(ctx context.Context, c *Config, policy, mode, profile string, timeout time.Duration, reach []opcua.Option) (*conn, error) {
+	line := opcua.DefaultDialer()
+	within := line.Dialer.Timeout
+	line.Dialer = drv.LineDialer(ctx).NetDialer()
+	line.Dialer.Timeout = within
 	opts := append([]opcua.Option{
+		opcua.Dialer(line),
 		opcua.ApplicationURI(appURI),
 		opcua.ApplicationName(appName),
 		opcua.RequestTimeout(timeout),

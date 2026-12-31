@@ -94,7 +94,7 @@ func (p Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error)
 	if err != nil {
 		return nil, err
 	}
-	opts, err := c.dialOptions(doc)
+	opts, err := c.dialOptions(ctx, doc)
 	if err != nil {
 		return nil, err
 	}

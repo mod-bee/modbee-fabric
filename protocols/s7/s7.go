@@ -210,7 +210,7 @@ var connectionTypes = map[string]int{"": 3, "S7": 3, "PG": 1, "OP": 2}
 
 // options are the go-s7comm options for a config: rack and slot, or the TSAPs, or the usual racks and slots in turn;
 // the connection type; the PDU the gateway proposes (480 unless set).
-func (c Config) options() ([]client.Option, error) {
+func (c Config) options(ctx context.Context) ([]client.Option, error) {
 	if strings.TrimSpace(c.Host) == "" {
 		return nil, errors.New("the PLC's host is not set")
 	}
@@ -223,7 +223,7 @@ func (c Config) options() ([]client.Option, error) {
 		timeout = time.Duration(c.TimeoutMs) * time.Millisecond
 	}
 	rack, slot := c.rackSlot()
-	opts := []client.Option{client.WithDialer(drv.DialContext), client.WithPort(port), client.WithRackSlot(rack, slot), client.WithTimeout(timeout), client.WithRequestTimeout(timeout)}
+	opts := []client.Option{client.WithDialer(drv.LineDialer(ctx).DialContext), client.WithPort(port), client.WithRackSlot(rack, slot), client.WithTimeout(timeout), client.WithRequestTimeout(timeout)}
 	ct, ok := connectionTypes[strings.ToUpper(strings.TrimSpace(c.ConnectionType))]
 	if !ok {
 		return nil, fmt.Errorf("%q is not a connection type (PG, OP or S7)", c.ConnectionType)
@@ -262,7 +262,7 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 	if err := json.Unmarshal([]byte(configJSON), &c); err != nil {
 		return nil, fmt.Errorf("the connection's settings: %w", err)
 	}
-	opts, err := c.options()
+	opts, err := c.options(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +431,13 @@ var errRefused = errors.New("not written")
 
 func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
 	out := make([]*pb.WriteStatus, len(items))
+	var stopped, sent error // called off before it left, and after
 	set := func(i int, err error) {
+		if waited(err) {
+			stopped = err
+		} else if errors.Is(err, client.ErrOutcomeUnknown) {
+			sent = err
+		}
 		out[i] = &pb.WriteStatus{ItemId: items[i].GetItem().GetItemId(), Ok: err == nil}
 		if err != nil {
 			out[i].Error = err.Error()
@@ -446,7 +452,7 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 			set(i, err)
 		case bit != nil:
 			err := c.cl.WriteBit(ctx, model.BitAddress{Area: addr.Area, DBNumber: addr.DBNumber, ByteOffset: addr.Start, BitOffset: bit.n}, bit.on)
-			if err != nil && !refused(err) && c.linkDown(err) {
+			if err != nil && !refused(err) && !waited(err) && c.linkDown(err) {
 				return nil, err
 			}
 			set(i, err)
@@ -456,6 +462,9 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		}
 	}
 	if len(multi) == 0 {
+		if stopped != nil && sent == nil {
+			return nil, drv.NeverSent(stopped)
+		}
 		return out, nil
 	}
 	errs, err := c.cl.WriteMulti(ctx, multi)
@@ -469,7 +478,15 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 			set(i, errs[k])
 		}
 	}
+	if stopped != nil && sent == nil {
+		return nil, drv.NeverSent(stopped)
+	}
 	return out, nil
+}
+
+// waited: the write was called off while it waited for the controller, and nothing of it left.
+func waited(err error) bool {
+	return errors.Is(err, context.Canceled) && !errors.Is(err, client.ErrOutcomeUnknown)
 }
 
 // WriteBit writes one bit of an integer as the bit of the byte it lies in, which the controller changes alone.
@@ -499,6 +516,9 @@ func (c *conn) WriteBit(ctx context.Context, it *pb.Item, on bool) (*pb.WriteSta
 	err = c.cl.WriteBit(ctx, model.BitAddress{Area: addr.Area, DBNumber: addr.DBNumber, ByteOffset: addr.Start + at, BitOffset: bits.TrailingZeros8(data[at])}, on)
 	if err != nil && !refused(err) && c.linkDown(err) {
 		return nil, true, err
+	}
+	if waited(err) {
+		return nil, true, drv.NeverSent(err)
 	}
 	st := &pb.WriteStatus{ItemId: it.GetItemId(), Ok: err == nil}
 	if err != nil {

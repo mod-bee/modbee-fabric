@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	canbus "github.com/otfabric/go-canbus"
 	"github.com/otfabric/go-canbus/slcan"
 	"github.com/otfabric/go-canbus/socketcan"
@@ -137,8 +138,7 @@ var Transports = struct {
 		return slcan.Open(port, baud, cfg)
 	},
 	TCP: func(ctx context.Context, address string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", address)
+		return drv.LineDialer(ctx).DialContext(ctx, "tcp", address)
 	},
 }
 

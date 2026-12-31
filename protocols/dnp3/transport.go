@@ -29,7 +29,7 @@ import (
 )
 
 // options: the master's settings every transport shares.
-func (c *conn) options() ([]client.Option, error) {
+func (c *conn) options(ctx context.Context) ([]client.Option, error) {
 	cfg := c.cfg
 	outstation, own := intOr(cfg.OutstationAddress, 10), intOr(cfg.MasterAddress, 1)
 	if outstation < 0 || outstation > 65519 || own < 0 || own > 65519 || outstation == own {
@@ -45,7 +45,7 @@ func (c *conn) options() ([]client.Option, error) {
 		lk.KeepAlive = time.Duration(cfg.KeepAliveS) * time.Second
 	}
 	opts := []client.Option{
-		client.WithDialer(drv.Dialer{}),
+		client.WithDialer(drv.LineDialer(ctx)),
 		client.WithAddresses(link.Address(own), link.Address(outstation)), client.WithResponseTimeout(c.timeout()),
 		client.WithStartup(startup), client.WithLink(lk), client.WithAutoEventPoll(cfg.AutoEventPoll),
 		client.WithHandler(c), client.WithStateHandler(c.onState), client.WithMetrics(requests{c: c}),

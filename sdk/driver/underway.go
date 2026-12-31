@@ -8,14 +8,18 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
-// underWay counts what is being written, and tells when all of it that was there at a moment has ended.
+// underWay counts what is being written over one connection, and tells when all of it that was there at a moment has
+// ended. It outlives the link: a connection opened again waits for what the one before it left.
 type underWay struct {
-	mu   sync.Mutex
-	next uint64
-	open map[uint64]struct{}
-	wait []*settling
+	lines lines
+	mu    sync.Mutex
+	next  uint64
+	open  map[uint64]struct{}
+	wait  []*settling
 }
 
 type settling struct {
@@ -67,15 +71,57 @@ func (u *underWay) ended() <-chan struct{} {
 	return s.done
 }
 
-// end ends a write that was given back with err. Called off before its device answered, it may still act there, unless the
-// driver says that nothing of it was sent (NeverSent): it is under way until its own time is up.
-func (u *underWay) end(ctx context.Context, err error, leave func()) {
+// end ends a write as its driver gave it back. One called off may still act in the device, whatever the driver answered,
+// unless it says that nothing of the write was sent (NeverSent): it is under way until its own time is up. And none has
+// ended while bytes of it may still be in the line.
+func (u *underWay) end(ctx context.Context, got answer, err error, leave func()) {
 	var never neverSent
-	if until, ok := ctx.Deadline(); ok && err != nil && errors.Is(ctx.Err(), context.Canceled) && !errors.As(err, &never) {
-		time.AfterFunc(time.Until(until), leave)
+	if errors.As(err, &never) {
+		leave()
 		return
 	}
-	leave()
+	var rest time.Duration
+	if until, ok := ctx.Deadline(); ok && errors.Is(ctx.Err(), context.Canceled) {
+		rest, got = time.Until(until), silent
+	}
+	if rest <= 0 && len(u.lines.loaded(got)) == 0 {
+		leave()
+		return
+	}
+	go func() {
+		time.Sleep(rest)
+		u.lines.clear(got)
+		leave()
+	}()
+}
+
+// answer is what is known of a write's outcome.
+type answer int
+
+const (
+	// plain: the device took it or said why not.
+	plain answer = iota
+	// vague: refused without a cause; it may have been the driver, for want of an answer.
+	vague
+	// silent: nothing answered.
+	silent
+)
+
+func answerOf(res []*pb.WriteStatus, err error) answer {
+	if err != nil {
+		return silent
+	}
+	got := plain
+	for _, st := range res {
+		switch c := st.GetCause(); {
+		case st.GetOk():
+		case c == nil:
+			got = max(got, vague)
+		case c.GetScheme() == CauseDriver && c.GetCode() == CauseNoAnswer:
+			return silent
+		}
+	}
+	return got
 }
 
 type neverSent struct{ error }
