@@ -3,9 +3,10 @@
 
 // Package j1939server is the gateway as a device on a J1939 network (northbound): it has an address of its own, sends
 // the gateway's tags in parameter groups, as an engine or a controller does, by the map an administrator keeps in core,
-// answers when it is asked for a group, reports faults in its diagnostic message (DM1) while their tags are true, and
-// writes what others send to tags. A value that is not good is sent as "not available"; a group without any good value
-// is not sent. A received value goes through core's one write path when it changes.
+// answers when it is asked for a group, reports faults in its diagnostic message (DM1) while their tags are true,
+// tells the faults that were (DM2) and clears either when it is asked (DM11, DM3), and writes what others send to tags. A
+// value that is not good is sent as "not available"; a group none of whose tags core knows is not sent. A received value
+// goes through core's one write path when it changes.
 package j1939server
 
 import (
@@ -13,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,13 +50,17 @@ type Status struct {
 
 // out is a sent group's state: its message now, and which rows have a value in it.
 type out struct {
-	g      *groupOut
-	data   []byte
-	has    map[*row]bool
-	faults map[*row]j1939.Fault // the active ones, with how often each was
-	times  map[*row]uint8
+	g    *groupOut
+	data []byte
+	has  map[*row]bool
 	// said: the faults were sent since there was one, so that the others hear once that there is none.
 	said bool
+}
+
+// happened is a fault's history since the device started.
+type happened struct {
+	active, was bool
+	count       uint8 // how often it came: 126 at most
 }
 
 // Server is the device, made from the config and the live values it is given.
@@ -71,6 +77,7 @@ type Server struct {
 	cfg     *compiled
 	version int
 	values  map[string]northbound.Value
+	faults  map[j1939.Fault]*happened // by what each is (without its count)
 	bus     *canbus.Bus
 	node    *j1939bus.Node
 	busCfg  string
@@ -85,7 +92,7 @@ type Server struct {
 
 // New returns a device that writes through w and logs with logf.
 func New(w Writer, logf func(string, ...any)) *Server {
-	s := &Server{w: w, log: logf, st: northbound.NewStats(), values: map[string]northbound.Value{}, manage: can.ManageInterface,
+	s := &Server{w: w, log: logf, st: northbound.NewStats(), values: map[string]northbound.Value{}, faults: map[j1939.Fault]*happened{}, manage: can.ManageInterface,
 		open: func(ctx context.Context, l canlink.Link) (canbus.Transport, error) {
 			return canlink.Open(ctx, l, "classic", false)
 		},
@@ -256,7 +263,7 @@ func (s *Server) schedule() {
 	ctx, s.stop = context.WithCancel(context.Background())
 	s.outs, s.lastIn = map[target]*out{}, map[*row]any{}
 	for t, g := range s.cfg.outs {
-		o := &out{g: g, has: map[*row]bool{}, faults: map[*row]j1939.Fault{}, times: map[*row]uint8{}}
+		o := &out{g: g, has: map[*row]bool{}}
 		s.outs[t] = o
 		for _, r := range g.rows {
 			s.lay(o, r, s.values[r.pt.TagID])
@@ -272,18 +279,20 @@ func (s *Server) lay(o *out, r *row, v northbound.Value) bool {
 	has := good(v.Q) && v.V != nil
 	if r.fault != nil {
 		on, _ := v.V.(bool)
-		_, was := o.faults[r]
 		o.has[r] = has
-		switch {
-		case has && on && !was:
-			f := r.fault.Fault
-			o.times[r] = min(o.times[r]+1, 126)
-			f.Count = o.times[r]
-			o.faults[r] = f
-		case was && has && !on:
-			delete(o.faults, r)
-		default:
+		h := s.faults[r.fault.Fault]
+		if h == nil {
+			h = &happened{}
+			s.faults[r.fault.Fault] = h
+		}
+		if !has || on == h.active {
 			return false
+		}
+		h.active = on
+		if on {
+			h.count = min(h.count+1, 126)
+		} else {
+			h.was = true
 		}
 		return true
 	}
@@ -298,13 +307,56 @@ func (s *Server) lay(o *out, r *row, v northbound.Value) bool {
 	if !has {
 		next = r.place.None(o.data)
 	}
-	o.has[r] = has
+	_, o.has[r] = s.values[r.pt.TagID]
 	changed := !bytes.Equal(next, o.data)
 	o.data = next
 	return changed
 }
 
-// message is what the group holds now; false: none of its tags has a value, or core is silent. s.mu is held.
+// diagnostic is the lamps that are lit, and the active faults or the ones that were. s.mu is held.
+func (s *Server) diagnostic(o *out, active bool) []byte {
+	lights := byte(0)
+	var list []j1939.Fault
+	for _, r := range o.g.rows { // in the map's order
+		h := s.faults[r.fault.Fault]
+		if h == nil {
+			continue
+		}
+		if h.active {
+			lights |= r.fault.lamp
+		}
+		if f := r.fault.Fault; h.active == active && (active || h.was) {
+			f.Count = h.count
+			list = append(list, f)
+		}
+	}
+	return j1939.AppendFaults([]byte{lights, 0xFF}, list)
+}
+
+// failing: one of the group's faults is active. s.mu is held.
+func (s *Server) failing(o *out) bool {
+	return slices.ContainsFunc(o.g.rows, func(r *row) bool {
+		h := s.faults[r.fault.Fault]
+		return h != nil && h.active
+	})
+}
+
+// forget clears the active faults' counts (one whose tag is still true stays, as one that came once) or the ones that
+// were. s.mu is held.
+func (s *Server) forget(active bool) {
+	for f, h := range s.faults {
+		switch {
+		case h.active && active:
+			h.count = 1
+		case h.active:
+			h.was = false
+		case !active:
+			delete(s.faults, f)
+		}
+	}
+}
+
+// message is what the group holds now; false: core knows none of its tags, or is silent. s.mu is held.
 func (s *Server) message(o *out) ([]byte, bool) {
 	if s.stale {
 		return nil, false
@@ -316,15 +368,7 @@ func (s *Server) message(o *out) ([]byte, bool) {
 	if o.g.pgn != j1939.Faults {
 		return bytes.Clone(o.data), any
 	}
-	lights := byte(0)
-	var active []j1939.Fault
-	for _, r := range o.g.rows { // in the map's order
-		if f, on := o.faults[r]; on {
-			active = append(active, f)
-			lights |= r.fault.lamp
-		}
-	}
-	return j1939.AppendFaults([]byte{lights, 0xFF}, active), any
+	return s.diagnostic(o, true), any
 }
 
 // SetValues takes core's live values. A group that sends changes goes out when its message changed, and the faults when
@@ -361,7 +405,7 @@ func (s *Server) cycle(ctx context.Context, o *out) {
 	defer t.Stop()
 	for {
 		s.mu.Lock()
-		quiet := o.g.pgn == j1939.Faults && len(o.faults) == 0 && o.said
+		quiet := o.g.pgn == j1939.Faults && o.said && !s.failing(o)
 		s.mu.Unlock()
 		if !quiet { // a device without faults has nothing to repeat
 			s.send(ctx, o)
@@ -379,7 +423,7 @@ func (s *Server) send(ctx context.Context, o *out) {
 	n := s.node
 	data, ok := s.message(o)
 	if ok {
-		o.said = len(o.faults) == 0
+		o.said = o.g.pgn == j1939.Faults && !s.failing(o)
 	}
 	s.mu.Unlock()
 	if n == nil || !ok || ctx.Err() != nil {
@@ -397,10 +441,26 @@ func (s *Server) send(ctx context.Context, o *out) {
 	s.sent.Add(1)
 }
 
-// answer is a group somebody asked for.
+// answer is a group somebody asked for. The faults that were, and clearing them, are there when the map has faults.
 func (s *Server) answer(pgn uint32) ([]byte, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if o := s.outs[target{j1939.Faults, j1939bus.Broadcast}]; o != nil && !s.stale {
+		var data []byte
+		switch pgn {
+		case j1939.PreviousFaults:
+			data = s.diagnostic(o, false)
+		case j1939.ClearPrevious, j1939.ClearActive:
+			s.forget(pgn == j1939.ClearActive)
+		default:
+			o = nil
+		}
+		if o != nil {
+			s.st.Request("bus")
+			s.answered.Add(1)
+			return data, true
+		}
+	}
 	for t, o := range s.outs {
 		if t.pgn != pgn {
 			continue

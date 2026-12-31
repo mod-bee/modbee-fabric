@@ -209,7 +209,7 @@ func TestTheDeviceSendsItsTags(t *testing.T) {
 		if got := o.heard(65280); len(got) < 4 || !bytes.Equal(got[len(got)-1].Data, []byte{0xFF, 0xFF, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}) {
 			t.Fatalf("one of two bad: %+v", got)
 		}
-		if got := o.heard(61444); len(got) != 0 {
+		if got := o.heard(61444); len(got) == 0 || !bytes.Equal(got[len(got)-1].Data, bytes.Repeat([]byte{0xFF}, 8)) {
 			t.Fatalf("with no good value: %+v", got)
 		}
 		s.SetStale()
@@ -249,6 +249,44 @@ func TestTheDeviceReportsFaults(t *testing.T) {
 		time.Sleep(3 * time.Second)
 		if got := o.heard(j1939.Faults); len(got) != 1 {
 			t.Fatalf("their end is said once: %+v", got)
+		}
+		// Asked for the faults that were, and to clear them.
+		ask := func(pgn uint32, to uint8) []j1939bus.Message {
+			t.Helper()
+			o.heard(j1939.PreviousFaults)
+			o.heard(j1939bus.PGNAck)
+			if err := o.node.Request(t.Context(), pgn, to); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			return append(o.heard(j1939.PreviousFaults), o.heard(j1939bus.PGNAck)...)
+		}
+		previous := func(want ...j1939.Fault) {
+			t.Helper()
+			if got := ask(j1939.PreviousFaults, 10); len(got) != 1 {
+				t.Fatalf("%+v", got)
+			} else if faults, err := j1939.ReadFaults(got[0].Data); err != nil || !slices.Equal(faults, want) {
+				t.Fatalf("%v, %v", faults, err)
+			}
+		}
+		previous(j1939.Fault{SPN: 110, FMI: 0, Count: 1}, j1939.Fault{SPN: 100, FMI: 1, Count: 1})
+		s.SetValues([]northbound.Value{value("hot", true)})
+		previous(j1939.Fault{SPN: 100, FMI: 1, Count: 1})
+		if got := ask(j1939.ClearPrevious, 10); len(got) != 1 || got[0].PGN != j1939bus.PGNAck || got[0].Data[0] != 0 {
+			t.Fatalf("cleared: %+v", got)
+		}
+		previous()
+		o.heard(j1939.Faults)
+		if got := ask(j1939.ClearActive, 10); len(got) != 1 || got[0].Data[0] != 0 {
+			t.Fatalf("cleared: %+v", got)
+		}
+		time.Sleep(time.Second)
+		got = o.heard(j1939.Faults) // its tag is still true: it stays, as one that came once
+		if faults, err := j1939.ReadFaults(got[len(got)-1].Data); err != nil || !slices.Equal(faults, []j1939.Fault{{SPN: 110, FMI: 0, Count: 1}}) {
+			t.Fatalf("%v, %v", faults, err)
+		}
+		if got := ask(j1939.ClearPrevious, j1939bus.Broadcast); len(got) != 0 {
+			t.Fatalf("asked of everybody, it says nothing: %+v", got)
 		}
 	})
 }

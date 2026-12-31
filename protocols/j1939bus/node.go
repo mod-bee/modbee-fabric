@@ -38,7 +38,8 @@ type Config struct {
 	// OnMessage gets every message on the network, whoever it is for, but not the frames of the transport protocols nor
 	// what the node sends itself. It is called in the order they came, and must not wait.
 	OnMessage func(Message)
-	// Answer gives the bytes of a group the node was asked for; false: it does not have it. Nil: it has none.
+	// Answer gives the bytes of a group the node was asked for; false: it does not have it. No bytes: a request to do
+	// something (to clear its faults), which it did. Nil: it has none.
 	Answer func(pgn uint32) ([]byte, bool)
 }
 
@@ -382,7 +383,19 @@ func (n *Node) asked(pgn uint32, from, to uint8) {
 	if n.cfg.Answer != nil {
 		data, ok = n.cfg.Answer(pgn)
 	}
+	acknowledge := func(control byte) {
+		if to == Broadcast {
+			return
+		}
+		n.reply(func(ctx context.Context) error {
+			b := []byte{control, 0xFF, 0xFF, 0xFF, from, 0, 0, 0}
+			putPGN(b[5:], pgn)
+			return n.frame(ctx, 6, PGNAck, Broadcast, address, b)
+		})
+	}
 	switch {
+	case ok && len(data) == 0:
+		acknowledge(0)
 	case ok:
 		dst := to
 		if to != Broadcast && (ToOne(pgn) || len(data) > 8) {
@@ -393,12 +406,8 @@ func (n *Node) asked(pgn uint32, from, to uint8) {
 		n.reply(func(context.Context) error {
 			return n.Send(n.run, Message{PGN: pgn, Priority: 6, Dst: dst, Data: data})
 		})
-	case to != Broadcast:
-		n.reply(func(ctx context.Context) error {
-			b := []byte{1, 0xFF, 0xFF, 0xFF, from, 0, 0, 0}
-			putPGN(b[5:], pgn)
-			return n.frame(ctx, 6, PGNAck, Broadcast, address, b)
-		})
+	default:
+		acknowledge(1)
 	}
 }
 

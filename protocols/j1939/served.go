@@ -16,8 +16,13 @@ import (
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
-// The group a device sends its active faults in.
-const Faults = pgnDM1
+// The groups of a device's faults: the active ones, those that were, and the requests to clear the ones and the others.
+const (
+	Faults         = pgnDM1
+	PreviousFaults = pgnDM2
+	ClearPrevious  = pgnDM3
+	ClearActive    = pgnDM11
+)
 
 // Place is where a value lies that a device on the network sends or takes, at the driver's own addresses.
 type Place struct{ p *point }
