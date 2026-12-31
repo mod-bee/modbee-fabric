@@ -551,3 +551,53 @@ func TestBrowsesThePlc(t *testing.T) {
 		}
 	}
 }
+
+// A variable that is another type after an online change is read as what it is now, and written as that.
+func TestATypeChangedByAnOnlineChange(t *testing.T) {
+	p := startPLC(t)
+	c := dialPLC(t, p)
+	it := item("MAIN.nCount", pb.WireType_FLOAT64, 1)
+	pl := c.Plan([]*pb.Item{it})
+	if v, err := pl.Read(t.Context()); err != nil || v[0].GetD() != -7 {
+		t.Fatal(v, err)
+	}
+	change := server.Program{Types: plcTypes(0), Writable: true, Set: []server.Value{{Name: changeCount, Data: le32(1)}}}
+	for _, s := range plcSymbols(0) {
+		if s.Name == "MAIN.nCount" {
+			s.Type, s.Data = "REAL", real4(12.3)
+		}
+		change.Symbols = append(change.Symbols, adscodec.Symbol{Name: s.Name, Type: s.Type, Size: uint32(len(s.Data))})
+		change.Values = append(change.Values, server.Value{Name: s.Name, Data: s.Data})
+	}
+	if _, err := p.OnlineChange(change); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := pl.Read(t.Context()); err != nil || float32(v[0].GetD()) != 12.3 {
+		t.Errorf("as a REAL it is %v, %v", v, err)
+	}
+	if why := write(t, c, it, 4.5); why != "" {
+		t.Error(why)
+	}
+	if got := readOne(t, c, it); got != 4.5 {
+		t.Errorf("written as a REAL it is %v", got)
+	}
+}
+
+// Two controllers set up from one image have the same AMS Net ID: each is reached by its own address.
+func TestTwoControllersWithOneNetID(t *testing.T) {
+	first, second := startPLC(t), startPLC(t)
+	if err := second.SetValue("MAIN.nCount", le16(99)); err != nil {
+		t.Fatal(err)
+	}
+	proto := New()
+	for want, p := range map[int64]*plc{-7: first, 99: second} {
+		c, err := proto.Dial(t.Context(), p.config(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if got := readOne(t, c, item("MAIN.nCount", pb.WireType_INT16, 1)); got != want {
+			t.Errorf("read %v, not %v", got, want)
+		}
+	}
+}
