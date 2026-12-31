@@ -6,15 +6,18 @@ package modbus
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
@@ -75,5 +78,50 @@ func TestAWriteToEveryDeviceOnTheLine(t *testing.T) {
 	}
 	if _, err := RTU().Dial(context.Background(), fmt.Sprintf(`{"serialPort":%q,"unitId":0}`, port)); err == nil {
 		t.Fatal("a connection to unit 0")
+	}
+}
+
+// Two writes in one request, the first sent to every device, which nobody answers, and the second called off while it
+// waits for the line: the request is not one that was never sent, for the first may still act.
+func TestAWriteCalledOffAfterOneThatWentIsNotNeverSent(t *testing.T) {
+	port, wire := bus(t)
+	c := dialTo(t, RTU(), map[string]any{"serialPort": port, "baudRate": 115200, "parity": "none", "unitId": 1, "timeoutMs": 1000, "retries": 0})
+	frame := func(want ...byte) { // the next request on the wire, its checksum after it
+		t.Helper()
+		_ = wire.SetReadDeadline(time.Now().Add(3 * time.Second))
+		got := make([]byte, len(want)+2)
+		if _, err := io.ReadFull(wire, got); err != nil || !bytes.HasPrefix(got, want) {
+			t.Fatalf("on the wire: % X (%v), want % X", got, err, want)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := c.Write(ctx, []*pb.WriteItem{
+			set(&pb.Item{ItemId: 1, Address: "0.holding-register:5", WireType: pb.WireType_UINT16, BitIndex: -1}, 7.0, false),
+			set(item(2, "holding-register:6", pb.WireType_UINT16), 8.0, false),
+		})
+		wrote <- err
+	}()
+	frame(0, 6, 0, 4, 0, 7)
+	read := make(chan struct{})
+	go func() { // it takes the line while the line rests, and holds it until its time is up
+		defer close(read)
+		_, _ = c.Read(context.Background(), []*pb.Item{item(3, "holding-register:1", pb.WireType_UINT16)})
+	}()
+	frame(1, 3, 0, 0, 0, 1)
+	cancel()
+	err := <-wrote
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the second write was called off while it waited: %v", err)
+	}
+	if reflect.TypeOf(err) == reflect.TypeOf(drv.NeverSent(err)) {
+		t.Fatal("the request is told as never sent, and its first write went out")
+	}
+	<-read
+	_ = wire.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if more, _ := io.ReadAll(wire); len(more) > 0 {
+		t.Fatalf("on the wire after it was called off: % X", more)
 	}
 }
