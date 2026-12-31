@@ -214,8 +214,12 @@ func TestStationOCPP16(t *testing.T) {
 	if r := h.ask("RemoteStartTransaction", `{"connectorId":1,"idTag":"CARD-9"}`); r["status"] != "Accepted" || h.core.written(t, "start1") != "CARD-9" {
 		t.Fatalf("remote start %v", r)
 	}
-	if r := h.ask("RemoteStopTransaction", `{"transactionId":42}`); r["status"] != "Accepted" || h.core.written(t, "stop1") != true {
-		t.Fatalf("remote stop %v", r)
+	stop := h.ask("RemoteStopTransaction", `{"transactionId":42}`)
+	for end := time.Now().Add(ocpptest.Timeout); stop["status"] != "Accepted" && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		stop = h.ask("RemoteStopTransaction", `{"transactionId":42}`) // the station may not have read the transaction's number yet
+	}
+	if stop["status"] != "Accepted" || h.core.written(t, "stop1") != true {
+		t.Fatalf("remote stop %v", stop)
 	}
 	if r := h.ask("UnlockConnector", `{"connectorId":1}`); r["status"] != "Unlocked" {
 		t.Fatalf("unlock %v", r)

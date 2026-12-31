@@ -395,6 +395,9 @@ func (c *conn) Identity(ctx context.Context) (string, error) {
 	}
 	for _, id := range []uint16{0xF190, 0xF18A, 0xF197, 0xF187, 0xF18C} {
 		b, err := c.main.ask(ctx, SvcRead, byte(id>>8), byte(id))
+		if errors.Is(err, ErrSilent) && len(words) == 1 {
+			break // one that only has the emissions diagnostics says nothing to a question it does not know
+		}
 		switch {
 		case err != nil && !is(err):
 			return "", err
@@ -634,6 +637,12 @@ func (c *conn) write(ctx context.Context, w *pb.WriteItem) error {
 	if err != nil {
 		return err
 	}
+	select {
+	case u.turn.writing <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-u.turn.writing }()
 	on, _ := v.(bool)
 	id := []byte{byte(p.num >> 8), byte(p.num)}
 	switch p.kind {
@@ -715,7 +724,8 @@ func (c *conn) write(ctx context.Context, w *pb.WriteItem) error {
 	return fmt.Errorf("%s is read, not written", p)
 }
 
-// record is what is written: the value over what the control unit has there now, or by itself when it does not say.
+// record is what is written: the value over what the control unit has there now. A record that can only be written is the
+// value by itself; one of several values, or of bits, in it cannot be written then, as the others would be lost.
 func (c *conn) record(ctx context.Context, u *unit, p *point, v any) ([]byte, error) {
 	if p.wire == pb.WireType_BYTES && p.byte == 0 {
 		return p.lay(nil, v)
@@ -724,8 +734,13 @@ func (c *conn) record(ctx context.Context, u *unit, p *point, v any) ([]byte, er
 	switch {
 	case err == nil && len(b) > 2:
 		return p.lay(b[2:], v)
-	case err != nil && !is(err):
+	case err != nil && !is(err, CodeOutOfRange, CodeNoSuchService, CodeNoSuchSub, CodeDenied, CodeNotInSession, CodeServiceNotNow):
 		return nil, err
+	case p.byte > 0 || p.wire == pb.WireType_BOOL:
+		if err == nil {
+			err = errors.New("it is empty")
+		}
+		return nil, fmt.Errorf("the rest of the record would be lost, as it cannot be read before it is written: %w", err)
 	}
 	return p.lay(nil, v)
 }

@@ -25,7 +25,8 @@ var (
 
 // ServerConfig is a vehicle's side: one control unit that answers testers over the network.
 type ServerConfig struct {
-	// Port over TCP and UDP (0: any, for tests).
+	// Port it takes testers on (0: any). On one of the standard's, 13400 or 3496 for encrypted ones, the network finds it
+	// where testers ask, on UDP port 13400; on another, on that one.
 	Port int
 	// Unit is its logical address.
 	Unit uint16
@@ -33,6 +34,8 @@ type ServerConfig struct {
 	VIN string
 	// Testers is how many may be connected at once.
 	Testers int
+	// MaxMessage is the longest message it takes, with the 4 bytes of its addresses (0: this package's).
+	MaxMessage int
 	// TLS, when it is set, encrypts the connections (the network is still told in the open who is there).
 	TLS *tls.Config
 	// Allow says whether an address may ask at all.
@@ -95,10 +98,16 @@ func Listen(cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	at := ln.Addr().(*net.TCPAddr).Port
+	if at == TLSPort {
+		at = Port
+	}
 	pc, err := net.ListenUDP("udp4", &net.UDPAddr{Port: at})
 	if err != nil {
 		_ = ln.Close()
 		return nil, err
+	}
+	if cfg.MaxMessage <= 0 {
+		cfg.MaxMessage = MaxMessage
 	}
 	s := &Server{cfg: cfg, ln: ln, pc: pc, eid: hardware(), sockets: map[*Tester]struct{}{}, done: make(chan struct{})}
 	s.ctx, s.stop = context.WithCancel(context.Background())
@@ -178,7 +187,7 @@ func (s *Server) identity() []byte {
 // announce tells the network that it is there, three times as the standard has it.
 func (s *Server) announce() {
 	defer s.work.Done()
-	if s.cfg.Port != Port {
+	if s.pc.LocalAddr().(*net.UDPAddr).Port != Port {
 		return // nobody listens for it elsewhere
 	}
 	for range 3 {
@@ -259,7 +268,7 @@ func (s *Server) told(b []byte) (uint16, []byte) {
 			}
 		}
 		s.mu.Unlock()
-		return msgStatusIs, binary.BigEndian.AppendUint32([]byte{1, byte(min(s.cfg.Testers, 255)), byte(min(open, 255))}, MaxMessage)
+		return msgStatusIs, binary.BigEndian.AppendUint32([]byte{1, byte(min(s.cfg.Testers, 255)), byte(min(open, 255))}, uint32(s.cfg.MaxMessage))
 	case msgPower:
 		return msgPowerIs, []byte{1}
 	case msgVehicle, msgStatusIs, msgPowerIs, msgRefused:
@@ -334,13 +343,12 @@ func (t *Tester) run(ctx context.Context) {
 		}
 	}
 	active := false
+	_ = t.nc.SetReadDeadline(time.Now().Add(quietAtFirst)) // whatever it says before it is let in
 	for {
-		quiet := quietAfter
-		if !active {
-			quiet = quietAtFirst
+		if active {
+			_ = t.nc.SetReadDeadline(time.Now().Add(quietAfter))
 		}
-		_ = t.nc.SetReadDeadline(time.Now().Add(quiet))
-		version, kind, b, err := receive(t.nc)
+		version, kind, b, err := receive(t.nc, t.s.cfg.MaxMessage)
 		switch {
 		case errors.Is(err, errPattern):
 			_ = t.write(msgRefused, []byte{badPattern})

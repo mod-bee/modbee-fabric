@@ -269,7 +269,11 @@ func (b *browser) about(u *unit, parent, at string, depth int) error {
 	taken := map[string]bool{}
 	for _, k := range identifiers {
 		before := b.sent
-		if err := b.data(u, k.id, k.name, parent, at, depth); err != nil {
+		err := b.data(u, k.id, k.name, parent, at, depth)
+		if errors.Is(err, ErrSilent) {
+			break // it does not know the question: one that only has the emissions diagnostics
+		}
+		if err != nil {
 			return err
 		}
 		taken[k.name] = b.sent > before

@@ -153,6 +153,9 @@ func TestTheGatewayManagesTheLibrarysNode(t *testing.T) {
 	// Boot "start": the gateway starts the node at its boot-up.
 	eventually(t, c, item(1, "HEARTBEAT:5", pb.WireType_STRING), "OPERATIONAL")
 	got := asJSON(t, read(t, c, item(1, "NODE:5", pb.WireType_JSON))[0])
+	for end := time.Now().Add(5 * time.Second); got["state"] != "OPERATIONAL" && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		got = asJSON(t, read(t, c, item(1, "NODE:5", pb.WireType_JSON))[0]) // the master hears the heartbeat on its own
+	}
 	if got["vendorId"] != float64(0x4D2) || got["serialNumber"] != float64(0x12345678) || got["deviceType"] != float64(0x30191) || got["state"] != "OPERATIONAL" || got["boot"] != "done" {
 		t.Fatalf("NODE:5 %v", got)
 	}

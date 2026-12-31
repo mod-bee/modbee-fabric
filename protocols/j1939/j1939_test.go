@@ -496,3 +496,78 @@ func TestSettings(t *testing.T) {
 		}
 	}
 }
+
+// A network takes one device of a name and an address: a test or a browse beside a connection is on it as the same one.
+func TestAConnectionBesideAnotherIsTheSameDevice(t *testing.T) {
+	onNetwork(t, map[string]any{"fixedAddress": true}, func(t *testing.T, c *conn, e *engine) {
+		dial := func(settings string) *conn {
+			t.Helper()
+			other, err := New().Dial(t.Context(), settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return other.(*conn)
+		}
+		const same1 = `{"interface": "can0", "address": 200, "requestMs": 5000, "fixedAddress": true}`
+		beside := dial(same1)
+		if beside.node != c.node || len(places.of) != 1 {
+			t.Fatalf("%d places", len(places.of))
+		}
+		e.send(65262, 100, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF)
+		for _, c := range []*conn{c, beside} {
+			same(t, read(t, c, item(1, "spn:110@0", pb.WireType_FLOAT64)), 60.0)
+		}
+		_ = beside.Close()
+		_ = beside.Close()
+		if a, err := c.node.Address(); err != nil || a != 200 || c.gone() != nil {
+			t.Errorf("after the other is closed: %d, %v", a, err)
+		}
+		// Another connection with an address of its own is another device, of another name.
+		third := dial(`{"interface": "can0", "address": 201}`)
+		time.Sleep(time.Second)
+		for want, c := range map[uint8]*conn{200: c, 201: third} {
+			if a, err := c.node.Address(); err != nil || a != want {
+				t.Errorf("%d: %d, %v", want, a, err)
+			}
+		}
+		if n := len(e.node.Peers()); n != 2 {
+			t.Errorf("the engine sees %d devices", n)
+		}
+		_ = third.Close()
+		_ = c.Close()
+		if len(places.of) != 0 {
+			t.Errorf("%d places are kept", len(places.of))
+		}
+		again := dial(same1)
+		defer again.Close()
+		if a, err := again.node.Address(); err != nil || a != 200 {
+			t.Errorf("opened again: %d, %v", a, err)
+		}
+	})
+}
+
+func TestValuesOfOneMessageWrittenAtOnce(t *testing.T) {
+	onNetwork(t, nil, func(t *testing.T, c *conn, e *engine) {
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				st, err := c.Write(t.Context(), []*pb.WriteItem{{Item: item(1, "pgn:65280:"+string(rune('1'+i)), pb.WireType_UINT8), Value: drv.ToValue(1, uint64(i), 0)}})
+				if err != nil || !st[0].Ok {
+					t.Errorf("%v, %v", st, err)
+				}
+			})
+		}
+		wg.Wait()
+		if m := e.last(65280); m == nil || !slices.Equal(m.Data, []byte{0, 1, 2, 3, 4, 5, 6, 7}) {
+			t.Errorf("%+v", m)
+		}
+	})
+}
+
+func TestTheGatewayHasANameForEachThingItIs(t *testing.T) {
+	reader, _ := Station{Address: 10}.Name(AsReader)
+	device, _ := Station{Address: 10}.Name(AsDevice)
+	if reader == device {
+		t.Errorf("both are %v", reader)
+	}
+}

@@ -85,6 +85,7 @@ type ecu struct {
 	off      bool
 	slow     time.Duration // says "not finished yet" first
 	busy     int           // so often busy
+	mute     bool          // says nothing to a data identifier's question, as one with only the emissions diagnostics
 	routine  []byte
 	memory   map[uint32][]byte
 	adjusted []byte
@@ -98,6 +99,9 @@ func (e *ecu) answer(q []byte) []byte {
 		e.session, e.open = 1, false
 	}
 	e.heard = time.Now()
+	if e.mute && q[0] == SvcRead {
+		return nil
+	}
 	switch q[0] {
 	case SvcTesterPresent:
 		if q[1]&Quiet != 0 {
@@ -527,6 +531,95 @@ func TestIdentity(t *testing.T) {
 	onBus(t, nil, func(t *testing.T, c *conn, e, _ *ecu) {
 		if id, err := c.Identity(t.Context()); err != nil || id != "control unit Engine 7E0, WVWZZZ1JZ3W386752 on the CAN interface can0" {
 			t.Errorf("%q, %v", id, err)
+		}
+		e.set(func() { e.mute = true })
+		if id, err := c.Identity(t.Context()); err != nil || id != "control unit Engine 7E0, WVWZZZ1JZ3W386752 on the CAN interface can0" {
+			t.Errorf("one with only the emissions diagnostics: %q, %v", id, err)
+		}
+		if n := browsed(t, c, "about@7E0"); !slices.ContainsFunc(n, func(s string) bool { return strings.HasPrefix(s, "info:02") }) {
+			t.Errorf("about one with only the emissions diagnostics: %v", n)
+		}
+	})
+}
+
+func browsed(t *testing.T, c *conn, from string) (out []string) {
+	t.Helper()
+	if err := c.Browse(t.Context(), &pb.BrowseRequest{From: from, Depth: 1}, func(n *pb.BrowseNode) error {
+		out = append(out, n.Address)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Each wrong key counts, and enough of them lock the control unit: one that was wrong is not tried again at once.
+func TestAWrongKeyIsNotTriedAgain(t *testing.T) {
+	settings := map[string]any{"session": 3, "securityLevel": 3, "securityMethod": "xor", "securityKey": "01 02 03 04"}
+	onBus(t, settings, func(t *testing.T, c *conn, e, _ *ecu) {
+		e.set(func() { e.session = 1 })
+		dial := func(key string) error {
+			settings := maps.Clone(settings)
+			settings["interface"], settings["timeoutMs"], settings["securityKey"] = "can0", 200, key
+			b, _ := json.Marshal(settings)
+			c, err := New().Dial(t.Context(), string(b))
+			if err == nil {
+				_ = c.Close()
+			}
+			return err
+		}
+		before := e.questions(SvcSecurity)
+		for i, say := range []string{"the key is wrong", "is not tried again before", "is not tried again before"} {
+			if err := dial("09 09 09 09"); err == nil || !strings.Contains(err.Error(), say) {
+				t.Errorf("try %d: %v", i+1, err)
+			}
+		}
+		if n := e.questions(SvcSecurity) - before; n != 2 { // for the seed, and with the key
+			t.Errorf("asked %d times", n)
+		}
+		if err := dial("01 02 03 04"); err != nil {
+			t.Errorf("another key is tried at once: %v", err)
+		}
+		time.Sleep(wrongKey)
+		if err := dial("09 09 09 09"); err == nil || strings.Contains(err.Error(), "not tried again") {
+			t.Errorf("after a while: %v", err)
+		}
+	})
+}
+
+func TestARecordThatCannotBeReadIsNotWrittenInPart(t *testing.T) {
+	onBus(t, nil, func(t *testing.T, c *conn, e, _ *ecu) {
+		e.locked[0x0202] = true
+		for _, address := range []string{"did:0202", "did:0202:1", "did:0202:1.3/2"} {
+			w, v := yes, any(true)
+			if address != "did:0202" {
+				w, v = u8, uint64(1)
+			}
+			if why := write(t, c, address, w, v); !strings.Contains(why, "the rest of the record would be lost") {
+				t.Errorf("%s: %q", address, why)
+			}
+		}
+		if n := e.questions(SvcWrite); n != 0 {
+			t.Errorf("%d were written", n)
+		}
+	})
+}
+
+func TestTwoBitsOfOneByteAreWrittenAtOnce(t *testing.T) {
+	onBus(t, nil, func(t *testing.T, c *conn, e, _ *ecu) {
+		e.dids[0x0202] = []byte{0}
+		var wg sync.WaitGroup
+		for bit := range 8 {
+			wg.Go(func() {
+				st, err := c.Write(t.Context(), []*pb.WriteItem{{Item: &pb.Item{Address: "did:0202:1", WireType: yes, BitIndex: int32(bit)}, Value: drv.ToValue(0, true, 0)}})
+				if err != nil || !st[0].Ok {
+					t.Errorf("bit %d: %v, %v", bit, st, err)
+				}
+			})
+		}
+		wg.Wait()
+		if e.dids[0x0202][0] != 0xFF {
+			t.Errorf("% X", e.dids[0x0202])
 		}
 	})
 }

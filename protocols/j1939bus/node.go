@@ -25,6 +25,9 @@ const sendBudget = 200 * time.Millisecond
 // claimAgain is how long after a claim that could not be sent it is sent again.
 const claimAgain = time.Second
 
+// awayAfter is how long the device that has the node's address is not heard before the node asks for the address again.
+const awayAfter = 10 * time.Second
+
 // The addresses a node may choose from by itself.
 const firstFree, lastFree = 128, 247
 
@@ -195,7 +198,32 @@ func (n *Node) take(a uint8) {
 				return
 			}
 		}
+		if a == Null {
+			n.again(this)
+		}
 	})
+}
+
+// again has a node that lost its address claim one when it can: its own, when who has it was not heard for a while (one
+// that is there and quiet claims it again, and keeps it), or one that became free.
+func (n *Node) again(this int) {
+	for wait(n.run, claimAgain) == nil {
+		n.mu.Lock()
+		if this != n.claim {
+			n.mu.Unlock()
+			return
+		}
+		want := n.cfg.Address
+		if p := n.peers[want]; p != nil && time.Since(p.Heard) < awayAfter {
+			want = n.free()
+		}
+		if want != Null {
+			n.take(want)
+			n.mu.Unlock()
+			return
+		}
+		n.mu.Unlock()
+	}
 }
 
 // claims sends the claim and lets it stand; true: it was not sent (the bus is busy or has a fault), and is to be sent
@@ -384,7 +412,11 @@ func (n *Node) claimed(src uint8, name Name) {
 		return
 	}
 	if n.cfg.Name < name {
-		n.take(src) // claimed again: the other one gives way
+		if !n.settled {
+			n.take(src)
+			return
+		}
+		n.replying(answer{PGNAddressClaim, Broadcast, false}, n.saysIt(src)) // the other one gives way
 		return
 	}
 	n.take(n.free())
@@ -399,9 +431,7 @@ func (n *Node) asked(pgn uint32, from, to uint8) {
 		if address != Null && !settled {
 			return // the claim is on its way
 		}
-		n.reply(answer{PGNAddressClaim, Broadcast, false}, func(ctx context.Context) error {
-			return n.frame(ctx, 6, PGNAddressClaim, Broadcast, address, n.cfg.Name.bytes())
-		})
+		n.reply(answer{PGNAddressClaim, Broadcast, false}, n.saysIt(address))
 		return
 	}
 	if !settled {
@@ -445,6 +475,18 @@ func (n *Node) asked(pgn uint32, from, to uint8) {
 func (n *Node) reply(a answer, send func(context.Context) error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.replying(a, send)
+}
+
+// saysIt sends the claim of an address the node has.
+func (n *Node) saysIt(address uint8) func(context.Context) error {
+	return func(ctx context.Context) error {
+		return n.frame(ctx, 6, PGNAddressClaim, Broadcast, address, n.cfg.Name.bytes())
+	}
+}
+
+// replying is reply with n.mu held.
+func (n *Node) replying(a answer, send func(context.Context) error) {
 	if n.run.Err() != nil || n.answers[a] {
 		return
 	}

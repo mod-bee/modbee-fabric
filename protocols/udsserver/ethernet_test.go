@@ -201,7 +201,7 @@ func TestWhoMayAsk(t *testing.T) {
 func TestEthernetSettingsAreChecked(t *testing.T) {
 	for say, change := range map[string]func(*Config){
 		"17 characters":            func(c *Config) { c.Ethernet.VIN = "ABC" },
-		"1 to 65535":               func(c *Config) { c.Ethernet.Port = 0 },
+		"1 to 65535":               func(c *Config) { c.Ethernet.Port = -1 },
 		"1 to 255 testers":         func(c *Config) { c.Ethernet.Testers = 0 },
 		"not an address":           func(c *Config) { c.Ethernet.Allow = []string{"x"} },
 		"is not a logical address": func(c *Config) { c.Unit = "7E3" },
@@ -214,5 +214,72 @@ func TestEthernetSettingsAreChecked(t *testing.T) {
 		if err := New(nil, "", t.Logf).SetConfig(cfg); err == nil || !strings.Contains(err.Error(), say) {
 			t.Errorf("%s: %v", say, err)
 		}
+	}
+}
+
+func TestTheUsualPorts(t *testing.T) {
+	for encrypted, want := range map[bool]int{false: 13400, true: 3496} {
+		cfg := config()
+		cfg.Link, cfg.Unit, cfg.Ethernet = canlink.Link{Transport: "ethernet"}, "1001", Ethernet{Testers: 1, Encrypted: encrypted}
+		if c, err := cfg.compile(); err != nil || c.cfg.Ethernet.Port != want {
+			t.Errorf("encrypted %v: %+v, %v", encrypted, c, err)
+		}
+	}
+}
+
+func TestAnAnswerThatWouldBeTooLongIsNotMade(t *testing.T) {
+	s, _, port := onNetwork(t, nil)
+	s.SetValues([]northbound.Value{q("name", "WVWZZZ1JZ3W386752")})
+	c, err := joined(t, doip.Endpoint{Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := c.Link(0x1001)
+	if got := asks(t, l, "22"+strings.Repeat("F190", 2000)); got != "7F2214" {
+		t.Errorf("%.40s", got)
+	}
+	if err := l.Send(t.Context(), make([]byte, 5000)); err == nil || !strings.Contains(err.Error(), "longer than the vehicle takes") {
+		t.Errorf("a question that is too long: %v", err)
+	}
+	if got := asks(t, l, "22F190"); got != "62F19057565A5A5A314A5A335733383637"+"3532" && len(got) != 6+34 {
+		t.Errorf("after it: %s", got)
+	}
+}
+
+func TestANewKeyShutsOutWhoHadTheOldOne(t *testing.T) {
+	s, _, port := onNetwork(t, func(c *Config) { c.SecurityKey = "01020304" })
+	s.SetValues([]northbound.Value{q("set", 5.0)})
+	c, err := joined(t, doip.Endpoint{Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := c.Link(0x1001)
+	asks(t, l, "1003")
+	seed, _ := hex.DecodeString(strings.TrimPrefix(asks(t, l, "2701"), "6701"))
+	if got := asks(t, l, fmt.Sprintf("2702%02X%02X%02X%02X", seed[0]^1, seed[1]^2, seed[2]^3, seed[3]^4)); got != "6702" {
+		t.Fatal(got)
+	}
+	cfg := s.cfg.cfg
+	cfg.SecurityKey, cfg.Version = "0A0B", 2
+	asks(t, l, "1003") // locked again
+	asks(t, l, "2701") // a seed for the old key
+	if err := s.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for ask, want := range map[string]string{"270201020304": "7F2724", "2E030007": "7F2E33"} {
+		if got := asks(t, l, ask); got != want {
+			t.Errorf("%s: %s, not %s", ask, got, want)
+		}
+	}
+	seed, _ = hex.DecodeString(strings.TrimPrefix(asks(t, l, "2701"), "6701"))
+	if got := asks(t, l, fmt.Sprintf("2702%02X%02X", seed[0]^0xA, seed[1]^0xB)); got != "6702" {
+		t.Fatal(got)
+	}
+	cfg.SecurityKey, cfg.Version = "0C0D", 3
+	if err := s.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := asks(t, l, "2E030007"); got != "7F2E33" {
+		t.Errorf("let in with the old key: %s", got)
 	}
 }

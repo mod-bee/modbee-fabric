@@ -89,7 +89,8 @@ func (b *Inbox[K]) write() {
 	}
 }
 
-// BusRole is a server role on a bus, which is opened and closed under it.
+// BusRole is a server role on a bus, which is opened and closed under it. RunBus calls SetConfig, Start, Up and Stop one
+// at a time.
 type BusRole[C any] interface {
 	SetConfig(C) error
 	Version() int // the config's
@@ -112,6 +113,8 @@ func RunBus[C any](ctx context.Context, c *Core, s BusRole[C], status func() any
 		err := c.Call(ctx, http.MethodGet, "/config", nil, &cfg)
 		return cfg, err
 	}
+	// bus is held by who opens or closes it: a new config joins it again, and so does the loop below when it went away.
+	var bus sync.Mutex
 	for {
 		cfg, err := config()
 		if err == nil {
@@ -153,7 +156,14 @@ func RunBus[C any](ctx context.Context, c *Core, s BusRole[C], status func() any
 			}
 			cfg, err := config()
 			if err == nil {
-				err = s.SetConfig(cfg)
+				bus.Lock()
+				if ctx.Err() == nil {
+					err = s.SetConfig(cfg)
+				}
+				bus.Unlock()
+			}
+			if ctx.Err() != nil {
+				return
 			}
 			if err != nil {
 				s.Fail("the new config was not taken: %v", err)
@@ -162,11 +172,12 @@ func RunBus[C any](ctx context.Context, c *Core, s BusRole[C], status func() any
 			logf("config %d taken", s.Version())
 		}
 	}()
-	bus, report := time.NewTicker(busEvery), time.NewTicker(statusEvery)
-	defer bus.Stop()
+	look, report := time.NewTicker(busEvery), time.NewTicker(statusEvery)
+	defer look.Stop()
 	defer report.Stop()
 	up := false
 	for {
+		bus.Lock()
 		if !up {
 			if err := s.Start(); err != nil {
 				s.Fail("the bus: %v", err)
@@ -178,15 +189,18 @@ func RunBus[C any](ctx context.Context, c *Core, s BusRole[C], status func() any
 			up = false
 			s.Fail("the bus went away; opening it again")
 		}
+		bus.Unlock()
 		select {
 		case <-ctx.Done():
+			bus.Lock()
+			defer bus.Unlock()
 			s.Stop()
 			return
 		case <-report.C:
 			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = c.Call(rctx, http.MethodPost, "/status", status(), nil)
 			cancel()
-		case <-bus.C:
+		case <-look.C:
 		}
 	}
 }

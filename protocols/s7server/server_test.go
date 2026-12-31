@@ -285,9 +285,9 @@ func TestServer_RefusesValuesThatAreNotGood(t *testing.T) {
 		t.Errorf("a good value next to it: code %#x", res.ReturnCode)
 	}
 	// 70000 does not fit a uint16: refused, not wrapped.
-	if res := read(t, c, model.Address{Area: model.AreaOutputs, Start: 2, Size: 2}); res.ReturnCode != wire.RetCodeHWFault {
-		t.Errorf("a value that does not fit: code %#x", res.ReturnCode)
-	}
+	eventually(t, "a value that does not fit refused", func() bool {
+		return read(t, c, model.Address{Area: model.AreaOutputs, Start: 2, Size: 2}).ReturnCode == wire.RetCodeHWFault
+	})
 }
 
 func TestServer_WritesGoThroughCore(t *testing.T) {

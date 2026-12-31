@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -53,6 +54,9 @@ func (c *core) took() []string {
 	return c.writes
 }
 
+// way is the device's to the bus.
+var way *blocked
+
 // network runs f with the device, whose map is points, and a bus to put others on.
 func network(t *testing.T, points []Point, f func(t *testing.T, s *Server, c *core, join func(address uint8) *other)) {
 	synctest.Test(t, func(t *testing.T) {
@@ -60,7 +64,11 @@ func network(t *testing.T, points []Point, f func(t *testing.T, s *Server, c *co
 		defer vb.Close()
 		c := &core{}
 		s := New(c, t.Logf)
-		s.open = func(context.Context, canlink.Link) (canbus.Transport, error) { return vb.Open() }
+		s.open = func(context.Context, canlink.Link) (canbus.Transport, error) {
+			p, err := vb.Open()
+			way = &blocked{Transport: p}
+			return way, err
+		}
 		s.up = func(canlink.Link) error { return nil }
 		s.manage = func(canlink.Link, string, can.Managed) error { return nil }
 		if err := s.SetConfig(config(points...)); err != nil {
@@ -389,6 +397,61 @@ func TestTheDriverReadsTheDevice(t *testing.T) {
 			if got, _ := drv.FromValue(vals[i]); got != want || vals[i].Quality != drv.QualityGood {
 				t.Errorf("%v, quality %d; want %v", got, vals[i].Quality, want)
 			}
+		}
+	})
+}
+
+// blocked is a way to the bus on which nothing goes out while it is on.
+type blocked struct {
+	canbus.Transport
+	on atomic.Bool
+}
+
+func (b *blocked) Send(ctx context.Context, f *canbus.Frame) error {
+	if b.on.Load() {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return b.Transport.Send(ctx, f)
+}
+
+func TestTheValuesDoNotWaitForTheBus(t *testing.T) {
+	network(t, []Point{
+		{TagID: "make", Address: "spn:586", Direction: dirTransmit, Send: sendChange},
+		{TagID: "raw", Address: "pgn:65281:3", WireType: "uint16", Direction: dirTransmit, Send: sendChange},
+		{TagID: "hot", Address: "fault:110/0", Direction: dirTransmit},
+	}, func(t *testing.T, s *Server, _ *core, join func(uint8) *other) {
+		o := join(0)
+		began := time.Now()
+		s.SetValues([]northbound.Value{value("make", "A MAKER WITH A LONG NAME"), value("raw", 1.0)})
+		s.SetValues([]northbound.Value{value("raw", 2.0)})
+		if d := time.Since(began); d != 0 {
+			t.Errorf("the values waited %v", d)
+		}
+		time.Sleep(time.Second)
+		if got := o.heard(65259); len(got) != 1 || !strings.HasPrefix(string(got[0].Data), "A MAKER WITH A LONG NAME*") {
+			t.Errorf("%+v", got)
+		}
+		if got := o.heard(65281); len(got) == 0 || got[len(got)-1].Data[2] != 2 {
+			t.Errorf("%+v", got)
+		}
+		// What cannot be sent now is sent when it can; and that there are no faults any more is said until it was heard.
+		s.SetValues([]northbound.Value{value("hot", 1.0)})
+		time.Sleep(1500 * time.Millisecond)
+		o.heard(j1939.Faults)
+		way.on.Store(true)
+		s.SetValues([]northbound.Value{value("raw", 3.0), value("hot", 0.0)})
+		time.Sleep(25 * time.Second)
+		if got := append(o.heard(65281), o.heard(j1939.Faults)...); len(got) != 0 {
+			t.Fatalf("%+v", got)
+		}
+		way.on.Store(false)
+		time.Sleep(25 * time.Second)
+		if got := o.heard(65281); len(got) != 1 || got[0].Data[2] != 3 {
+			t.Errorf("%+v", got)
+		}
+		if got := o.heard(j1939.Faults); len(got) != 1 || got[0].Data[0] != 0 {
+			t.Errorf("%+v", got)
 		}
 	})
 }

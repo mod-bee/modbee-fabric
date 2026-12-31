@@ -163,7 +163,7 @@ func TestTheVehicleTakesSoManyTesters(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	_, err = raw.Write(message(version2019, msgActivate, two(0x0E90), []byte{0, 0, 0, 0, 0}))
 	must(t, err)
-	if v, kind, b, err := receive(raw); err != nil || v != version2019 || kind != msgActivated || b[4] != 0x10 {
+	if v, kind, b, err := receive(raw, MaxMessage); err != nil || v != version2019 || kind != msgActivated || b[4] != 0x10 {
 		t.Fatalf("%d %04X % X %v", v, kind, b, err)
 	}
 	c := dialled(t, endpoint(t, s.Port(), "0E91"))
@@ -175,7 +175,7 @@ func TestTheVehicleTakesSoManyTesters(t *testing.T) {
 	must(t, err)
 	defer other.Close()
 	_, _ = other.Write(message(version2012, msgActivate, two(0x0E91), []byte{0, 0, 0, 0, 0}))
-	if _, _, b, err := receive(other); err != nil || b[4] != 0x03 {
+	if _, _, b, err := receive(other, MaxMessage); err != nil || b[4] != 0x03 {
 		t.Fatalf("% X %v", b, err)
 	}
 }
@@ -236,7 +236,7 @@ func TestAVehicleOfItsOwnKind(t *testing.T) {
 			ended <- err
 			return
 		}
-		_, _, _, _ = receive(first)
+		_, _, _, _ = receive(first, MaxMessage)
 		_, _ = first.Write(message(version2019, msgRefused, []byte{badPattern}))
 		_ = first.Close()
 		nc, err := ln.Accept()
@@ -245,14 +245,14 @@ func TestAVehicleOfItsOwnKind(t *testing.T) {
 			return
 		}
 		defer nc.Close()
-		v, _, _, _ := receive(nc)
+		v, _, _, _ := receive(nc, MaxMessage)
 		_, _ = nc.Write(message(v, msgAlive))
-		if _, kind, b, _ := receive(nc); kind != msgAliveYes || binary.BigEndian.Uint16(b) != 0x0E80 {
+		if _, kind, b, _ := receive(nc, MaxMessage); kind != msgAliveYes || binary.BigEndian.Uint16(b) != 0x0E80 {
 			ended <- errors.New("it does not say that it is there")
 			return
 		}
 		_, _ = nc.Write(message(v, msgActivated, two(0x0E80), two(0x0010), []byte{0x10, 0, 0, 0, 0}))
-		_, _, _, _ = receive(nc)
+		_, _, _, _ = receive(nc, MaxMessage)
 		_, _ = nc.Write(message(v, msgNotTaken, two(0x1001), two(0x0E80), []byte{8}))
 		ended <- nil
 	}()
@@ -296,6 +296,36 @@ func FuzzWhatTheNetworkSays(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		_, _ = vehicleOf(b)
 		_, _ = s.told(b)
-		_, _, _, _ = receive(bytes.NewReader(b))
+		_, _, _, _ = receive(bytes.NewReader(b), MaxMessage)
 	})
+}
+
+// Who does not say who it is has two seconds, however much else it says.
+func TestAConnectionThatIsNotATestersEnds(t *testing.T) {
+	s := vehicle(t, nil)
+	nc, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", itoa(s.Port())))
+	must(t, err)
+	defer nc.Close()
+	began := time.Now()
+	for time.Since(began) < 2*quietAtFirst {
+		if _, err := nc.Write(message(version2012, msgAliveYes, two(0x0E80))); err != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("it is still connected")
+}
+
+func TestTheUsualPortsAreFound(t *testing.T) {
+	for _, port := range []int{Port, TLSPort} {
+		s, err := Listen(ServerConfig{Port: port, Unit: 0x1001, Testers: 1, Serve: echo})
+		if err != nil {
+			t.Skipf("something is on a port of the standard's: %v", err)
+		}
+		got, err := find(t.Context(), 300*time.Millisecond, []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1), Port: Port}})
+		if err != nil || len(got) != 1 || got[0].Entity != 0x1001 {
+			t.Errorf("on %d: %+v, %v", port, got, err)
+		}
+		must(t, s.Close())
+	}
 }

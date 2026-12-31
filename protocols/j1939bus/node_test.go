@@ -76,7 +76,7 @@ func (w *network) bus() *canbus.Bus {
 
 func (w *network) busThatStops() (*canbus.Bus, *deaf) {
 	w.t.Helper()
-	p, err := w.vb.Open()
+	p, err := w.vb.Open(virtual.WithBlocking()) // a bus has a speed: nobody misses a frame for want of time
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -411,6 +411,25 @@ func TestStartEndsWithItsContext(t *testing.T) {
 		defer cancel()
 		if _, err := Start(ctx, w.bus(), Config{Name: 1, Address: 1}); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("%v", err)
+		}
+	})
+}
+
+// A node that lost its address gets it back when who took it is gone, and not while it is there, however quiet.
+func TestALostAddressIsTakenAgain(t *testing.T) {
+	inTime(t, func(t *testing.T, w *network) {
+		n, _ := w.node(Config{Name: name(t, 20, false), Address: 40})
+		other, _ := w.node(Config{Name: name(t, 10, false), Address: 40})
+		time.Sleep(time.Minute)
+		if a, err := n.Address(); err == nil {
+			t.Fatalf("it has %d while the other is there", a)
+		}
+		at(t, other, 40)
+		other.Close()
+		time.Sleep(15 * time.Second)
+		at(t, n, 40)
+		if err := n.Send(t.Context(), Message{PGN: 61444, Priority: 3, Dst: Broadcast, Data: long(8)}); err != nil {
+			t.Error(err)
 		}
 	})
 }

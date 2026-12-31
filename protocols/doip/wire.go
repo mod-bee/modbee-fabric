@@ -103,8 +103,8 @@ func header(b []byte) (kind uint16, length uint32, err error) {
 	return binary.BigEndian.Uint16(b[2:]), binary.BigEndian.Uint32(b[4:]), nil
 }
 
-// receive reads one message off a stream. One that is too long is read over, and errSize says so.
-func receive(r io.Reader) (version byte, kind uint16, payload []byte, err error) {
+// receive reads one message off a stream. One that is longer than most is read over, and errSize says so.
+func receive(r io.Reader, most int) (version byte, kind uint16, payload []byte, err error) {
 	var h [8]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return 0, 0, nil, err
@@ -113,7 +113,7 @@ func receive(r io.Reader) (version byte, kind uint16, payload []byte, err error)
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	if n > MaxMessage {
+	if int64(n) > int64(most) {
 		if _, err := io.CopyN(io.Discard, r, int64(n)); err != nil {
 			return 0, 0, nil, err
 		}

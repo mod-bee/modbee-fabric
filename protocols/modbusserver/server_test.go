@@ -403,10 +403,12 @@ func TestFunctionsBeyondTheTablesAndEndingAConnection(t *testing.T) {
 		t.Fatal("the ended connection still answers")
 	}
 	// The connection ends as its goroutine returns: until then it is still being closed.
-	for end := time.Now().Add(3 * time.Second); len(s.Status().Clients) > 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	_, err = s.Command(ctx, northbound.Command{Kind: "disconnect", Args: args})
+	for end := time.Now().Add(3 * time.Second); err == nil && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		_, err = s.Command(ctx, northbound.Command{Kind: "disconnect", Args: args})
 	}
-	if _, err := s.Command(ctx, northbound.Command{Kind: "disconnect", Args: args}); !errors.Is(err, northbound.ErrNotFound) {
-		t.Fatalf("ended twice: %v", err)
+	if !errors.Is(err, northbound.ErrNotFound) || len(s.Status().Clients) > 0 {
+		t.Fatalf("ended twice: %v, %v", err, s.Status().Clients)
 	}
 }
 

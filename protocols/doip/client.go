@@ -25,6 +25,8 @@ const (
 	takeTimeout = 2 * time.Second
 	// idleAfter is when a connection nobody asks anything on says that it is still there: the vehicle ends one after 5 minutes.
 	idleAfter = time.Minute
+	// goneAfter is how long a vehicle that is unplugged is still taken to be there.
+	goneAfter = 10 * time.Second
 	// queued is how many answers wait to be taken; the oldest goes first when more come.
 	queued = 16
 )
@@ -214,7 +216,8 @@ var activations = map[byte]string{
 func dial(ctx context.Context, e *Endpoint, version byte) (*wire, error) {
 	ctx, stop := context.WithTimeout(ctx, dialTimeout)
 	defer stop()
-	nc, err := (&net.Dialer{KeepAlive: 15 * time.Second}).DialContext(ctx, "tcp", e.Address())
+	nc, err := (&net.Dialer{Control: endWhenUnheard, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: goneAfter, Interval: goneAfter / 3, Count: 3}}).
+		DialContext(ctx, "tcp", e.Address())
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the vehicle at %s: %w", e.Address(), err)
 	}
@@ -250,7 +253,7 @@ func (w *wire) activate(kind byte) error {
 		return err
 	}
 	for {
-		_, what, b, err := receive(w.nc)
+		_, what, b, err := receive(w.nc, MaxMessage)
 		var slow net.Error
 		switch {
 		case errors.As(err, &slow) && slow.Timeout():
@@ -330,7 +333,7 @@ func (w *wire) keep() {
 
 func (w *wire) read() {
 	for {
-		_, kind, b, err := receive(w.nc)
+		_, kind, b, err := receive(w.nc, MaxMessage)
 		if errors.Is(err, errSize) {
 			continue
 		}

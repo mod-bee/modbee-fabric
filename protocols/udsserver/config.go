@@ -39,6 +39,7 @@ type Config struct {
 
 // Ethernet is how testers reach the control unit over the network.
 type Ethernet struct {
+	// Port: 0 is the standard's, 13400, or 3496 when it is encrypted.
 	Port int `json:"port"`
 	// VIN is the vehicle's number it says it has ("": none).
 	VIN string `json:"vin"`
@@ -52,7 +53,7 @@ type Ethernet struct {
 
 func (e Ethernet) check() error {
 	switch {
-	case e.Port < 1 || e.Port > 65535:
+	case e.Port < 0 || e.Port > 65535:
 		return fmt.Errorf("the port is 1 to 65535, not %d", e.Port)
 	case e.VIN != "" && len(e.VIN) != 17:
 		return fmt.Errorf("a vehicle's number has 17 characters, not %d", len(e.VIN))
@@ -123,6 +124,12 @@ func (c Config) compile() (*compiled, error) {
 	}
 	check := func() error { return c.Link.Check(c.Frames) }
 	if c.ethernet() {
+		if c.Ethernet.Port == 0 {
+			c.Ethernet.Port = doip.Port
+			if c.Ethernet.Encrypted {
+				c.Ethernet.Port = doip.TLSPort
+			}
+		}
 		check = c.Ethernet.check
 	}
 	if err := check(); err != nil {

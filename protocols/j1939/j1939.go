@@ -73,7 +73,7 @@ type Station struct {
 	// Address is the one it wants; FixedAddress: it takes no other when a device that goes before it has this one.
 	Address      uint8 `json:"address"`
 	FixedAddress bool  `json:"fixedAddress"`
-	// What its NAME says. IdentityNumber 0: a number made from the machine's name.
+	// What its NAME says. IdentityNumber 0: a number made from the machine's name, what it is there as, and its address.
 	IdentityNumber uint32 `json:"identityNumber"`
 	Manufacturer   uint16 `json:"manufacturer"`
 	Function       uint8  `json:"function"`
@@ -84,13 +84,19 @@ type Station struct {
 	IndustryGroup  uint8  `json:"industryGroup"`
 }
 
-// Name is the station's NAME.
-func (s Station) Name() (j1939bus.Name, error) {
+// What the gateway is on a network as: no two devices may have one NAME, and it can be there as both.
+const (
+	AsReader = "reader"
+	AsDevice = "device"
+)
+
+// Name is the station's NAME, as one of these.
+func (s Station) Name(as string) (j1939bus.Name, error) {
 	n := s.IdentityNumber
 	if n == 0 {
 		host, _ := os.Hostname()
 		h := fnv.New32a()
-		_, _ = h.Write([]byte(host))
+		_, _ = fmt.Fprintf(h, "%s %s %d", host, as, s.Address)
 		n = h.Sum32()%(1<<21-1) + 1
 	}
 	return j1939bus.Identity{Arbitrary: !s.FixedAddress, IdentityNumber: n, Manufacturer: s.Manufacturer, Function: s.Function, FuncInstance: s.FuncInstance,
@@ -105,7 +111,7 @@ func (s Station) Check() error {
 	if s.Address >= j1939bus.Null {
 		return fmt.Errorf("the gateway's address on the network is 0 to 253, not %d", s.Address)
 	}
-	_, err := s.Name()
+	_, err := s.Name(AsReader)
 	return err
 }
 
@@ -183,27 +189,11 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 	}
 	cn := &conn{cfg: c, db: db, timeout: defaultTimeout, up: canlink.Transports.Up, last: map[from]message{}, muxed: map[from]map[uint64]message{}, sent: map[from][]byte{},
 		watched: map[from]bool{}, asked: map[from]time.Time{}, written: map[from]time.Time{}, refused: map[from]refusal{}, arrived: make(chan struct{}), listeners: map[int]func(j1939bus.Message){},
-		failed: make(chan error, 1)}
+		writing: make(chan struct{}, 1), failed: make(chan error, 1)}
 	if c.TimeoutMs > 0 {
 		cn.timeout = time.Duration(c.TimeoutMs) * time.Millisecond
 	}
-	if err := can.ManageInterface(c.Link, "classic", c.Managed); err != nil {
-		return nil, err
-	}
-	t, err := canlink.Open(ctx, c.Link, "classic", c.ListenOnly)
-	if err != nil {
-		return nil, err
-	}
-	if cn.bus, err = canbus.NewBus(t, canbus.WithInterfaceName(c.Where())); err != nil {
-		_ = t.Close()
-		return nil, err
-	}
-	name, err := c.Name()
-	if err == nil {
-		cn.node, err = j1939bus.Start(ctx, cn.bus, j1939bus.Config{Listen: c.ListenOnly, Name: name, Address: c.Station.Address, OnMessage: cn.take})
-	}
-	if err != nil {
-		_ = cn.bus.Close()
+	if err := cn.join(ctx); err != nil {
 		return nil, err
 	}
 	cn.run, cn.stop = context.WithCancel(context.Background())
@@ -218,6 +208,7 @@ type refusal struct {
 }
 
 type conn struct {
+	place   *place
 	bus     *canbus.Bus
 	node    *j1939bus.Node
 	up      func(name string) error
@@ -241,14 +232,17 @@ type conn struct {
 	listeners map[int]func(j1939bus.Message)
 	next      int
 
-	failed chan error
-	once   sync.Once
+	writing chan struct{} // taken while a message is made of what was sent last and a new value, and sent
+	failed  chan error
+	once    sync.Once
 }
 
 func (c *conn) Close() error {
-	c.once.Do(c.stop)
-	c.node.Close()
-	return c.bus.Close()
+	c.once.Do(func() {
+		c.stop()
+		c.place.leave(c)
+	})
+	return nil
 }
 
 // Failed: the bus went away or the interface down (drv.Watcher).
@@ -710,6 +704,12 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 	if err := c.gone(); err != nil {
 		return nil, err
 	}
+	select {
+	case c.writing <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-c.writing }()
 	out := make([]*pb.WriteStatus, len(items))
 	type group struct {
 		data     []byte

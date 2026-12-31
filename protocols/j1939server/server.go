@@ -53,9 +53,14 @@ type out struct {
 	g    *groupOut
 	data []byte
 	has  map[*row]bool
-	// said: the faults were sent since there was one, so that the others hear once that there is none.
+	// said: the others heard that there are no faults, and so nothing is repeated.
 	said bool
+	// due: it changed, and is to be sent at once.
+	due chan struct{}
 }
+
+// sendAgain is how long after a message that could not be sent it is sent again, when nothing sends it before.
+const sendAgain = time.Second
 
 // happened is a fault's history since the device started.
 type happened struct {
@@ -194,7 +199,7 @@ func (s *Server) Start() error {
 		_ = t.Close()
 		return err
 	}
-	name, err := c.cfg.Station.Name()
+	name, err := c.cfg.Station.Name(j1939.AsDevice)
 	var n *j1939bus.Node
 	if err == nil {
 		n, err = j1939bus.Start(ctx, b, j1939bus.Config{Name: name, Address: c.cfg.Station.Address, OnMessage: s.take, Answer: s.answer})
@@ -263,14 +268,12 @@ func (s *Server) schedule() {
 	ctx, s.stop = context.WithCancel(context.Background())
 	s.outs, s.lastIn = map[target]*out{}, map[*row]any{}
 	for t, g := range s.cfg.outs {
-		o := &out{g: g, has: map[*row]bool{}}
+		o := &out{g: g, has: map[*row]bool{}, due: make(chan struct{}, 1)}
 		s.outs[t] = o
 		for _, r := range g.rows {
 			s.lay(o, r, s.values[r.pt.TagID])
 		}
-		if g.period > 0 {
-			go s.cycle(ctx, o)
-		}
+		go s.tend(ctx, o)
 	}
 }
 
@@ -372,24 +375,23 @@ func (s *Server) message(o *out) ([]byte, bool) {
 }
 
 // SetValues takes core's live values. A group that sends changes goes out when its message changed, and the faults when
-// one comes or goes.
+// one comes or goes: it is sent beside, as a long message takes seconds and the values that follow do not wait.
 func (s *Server) SetValues(vs []northbound.Value) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.stale = false
-	send := map[*out]bool{}
 	for _, v := range vs {
 		s.values[v.ID] = v
 		for _, o := range s.outs {
 			for _, r := range o.g.rows {
 				if r.pt.TagID == v.ID && s.lay(o, r, v) && (r.pt.Send == sendChange || r.fault != nil) {
-					send[o] = true
+					select {
+					case o.due <- struct{}{}:
+					default: // it is sent with the values of then
+					}
 				}
 			}
 		}
-	}
-	s.mu.Unlock()
-	for o := range send {
-		s.send(context.Background(), o)
 	}
 }
 
@@ -400,34 +402,54 @@ func (s *Server) SetStale() {
 	s.stale = true
 }
 
-func (s *Server) cycle(ctx context.Context, o *out) {
-	t := time.NewTicker(o.g.period)
-	defer t.Stop()
+// tend sends a group: when it is due, and each period.
+func (s *Server) tend(ctx context.Context, o *out) {
+	var period <-chan time.Time
+	if o.g.period > 0 {
+		t := time.NewTicker(o.g.period)
+		defer t.Stop()
+		period = t.C
+		s.send(ctx, o)
+	}
+	var again <-chan time.Time
 	for {
-		s.mu.Lock()
-		quiet := o.g.pgn == j1939.Faults && o.said && !s.failing(o)
-		s.mu.Unlock()
-		if !quiet { // a device without faults has nothing to repeat
-			s.send(ctx, o)
-		}
+		sent := true
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-o.due:
+			sent = s.send(ctx, o)
+		case <-again:
+			sent = s.send(ctx, o)
+		case <-period:
+			s.mu.Lock()
+			quiet := o.g.pgn == j1939.Faults && o.said && !s.failing(o)
+			s.mu.Unlock()
+			if quiet { // a device without faults has nothing to repeat
+				continue
+			}
+			sent = s.send(ctx, o)
+		}
+		again = nil
+		if !sent && period == nil {
+			again = time.After(sendAgain)
 		}
 	}
 }
 
-func (s *Server) send(ctx context.Context, o *out) {
+// send sends a group as it is now; false: it could not be sent.
+func (s *Server) send(ctx context.Context, o *out) bool {
 	s.mu.Lock()
 	n := s.node
-	data, ok := s.message(o)
-	if ok {
-		o.said = o.g.pgn == j1939.Faults && !s.failing(o)
+	select {
+	case <-o.due: // what it was due for is in this one
+	default:
 	}
+	data, ok := s.message(o)
+	none := o.g.pgn == j1939.Faults && !s.failing(o)
 	s.mu.Unlock()
 	if n == nil || !ok || ctx.Err() != nil {
-		return
+		return true
 	}
 	// A long message to everybody takes 50 ms for each 7 bytes.
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -436,9 +458,13 @@ func (s *Server) send(ctx context.Context, o *out) {
 		if ctx.Err() == nil {
 			s.Fail("%s was not sent: %v", o.g, err)
 		}
-		return
+		return false
 	}
 	s.sent.Add(1)
+	s.mu.Lock()
+	o.said = none
+	s.mu.Unlock()
+	return true
 }
 
 // answer is a group somebody asked for. The faults that were, and clearing them, are there when the map has faults.

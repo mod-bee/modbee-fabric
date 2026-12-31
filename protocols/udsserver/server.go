@@ -34,6 +34,8 @@ import (
 )
 
 const (
+	// longest is the longest question it takes and answer it gives: what a CAN bus carries.
+	longest = 4095
 	// answerWithin is how long a tester waits without a word; after it, it is told that the answer comes later.
 	answerWithin = 40 * time.Millisecond
 	againWithin  = 2 * time.Second
@@ -210,7 +212,7 @@ func (s *Server) Start() error {
 		return err
 	}
 	tp, err := isotp.Dial(b, isotp.Config{TxID: canbus.ID(c.unit.From), RxID: canbus.ID(c.unit.To), ExtendedIDs: c.unit.Extended,
-		Padding: true, FD: frames == "fd", BRS: c.cfg.BRS, MaxMessageSize: 4095})
+		Padding: true, FD: frames == "fd", BRS: c.cfg.BRS, MaxMessageSize: longest})
 	if err != nil {
 		_ = b.Close()
 		return err
@@ -231,7 +233,7 @@ func (s *Server) Start() error {
 // listen answers testers over the network, each by itself.
 func (s *Server) listen(c *compiled) error {
 	e := c.cfg.Ethernet
-	cfg := doip.ServerConfig{Port: e.Port, Unit: uint16(c.unit.To), VIN: e.VIN, Testers: e.Testers,
+	cfg := doip.ServerConfig{Port: e.Port, Unit: uint16(c.unit.To), VIN: e.VIN, Testers: e.Testers, MaxMessage: longest + 4,
 		Allow:  func(a netip.Addr) bool { return northbound.Allowed(e.Allow, a) },
 		Joined: func(t *doip.Tester) { s.st.Join(t.String(), t.String()) },
 		Left:   func(t *doip.Tester) { s.st.Leave(t.String()) },
@@ -361,9 +363,12 @@ type tester struct {
 	name    string // what its writes are recorded as
 	session byte
 	seed    []byte
-	in      bool
+	in      []byte // the secret it was let in with: a changed one shuts it out
 	heard   time.Time
 }
+
+// may says whether the tester may write and clear.
+func (t *tester) may(c *compiled) bool { return len(c.secret) == 0 || bytes.Equal(t.in, c.secret) }
 
 // sender takes an answer to who asked.
 type sender interface {
@@ -425,7 +430,7 @@ func (s *Server) serve(ctx context.Context, done chan struct{}, tp *isotp.Conn, 
 
 func (s *Server) reply(ctx context.Context, tp sender, t *tester, q question) {
 	if time.Since(t.heard) > sessionEnds {
-		t.session, t.in, t.seed = 1, false, nil
+		t.session, t.in, t.seed = 1, nil, nil
 	}
 	out := make(chan []byte, 1)
 	go func() { out <- s.answer(ctx, t, q.ask) }()
@@ -435,6 +440,9 @@ func (s *Server) reply(ctx context.Context, tp sender, t *tester, q question) {
 		select {
 		case a := <-out:
 			t.heard = time.Now()
+			if len(a) > longest {
+				a = []byte{uds.Refused, q.ask[0], 0x14} // the answer is too long
+			}
 			if a == nil || q.common && len(a) == 3 && a[0] == uds.Refused && slices.Contains([]byte{uds.CodeNoSuchService, uds.CodeNoSuchSub, uds.CodeOutOfRange, uds.CodeNotInSession, uds.CodeServiceNotNow}, a[2]) {
 				return
 			}
@@ -474,7 +482,7 @@ func (s *Server) answer(ctx context.Context, t *tester, q []byte) []byte {
 		if n != 1 && n != 3 {
 			return no(uds.CodeNoSuchSub)
 		}
-		t.session, t.in, t.seed = n, false, nil
+		t.session, t.in, t.seed = n, nil, nil
 		if q[1]&uds.Quiet != 0 {
 			return nil
 		}
@@ -507,13 +515,12 @@ func (s *Server) answer(ctx context.Context, t *tester, q []byte) []byte {
 					return no(code)
 				}
 			}
-			out = append(append(out, b[:2]...), data...)
+			if out = append(append(out, b[:2]...), data...); len(out) > longest {
+				return no(0x14)
+			}
 		}
 		if len(out) == 1 {
 			return no(uds.CodeOutOfRange)
-		}
-		if len(out) > 4095 {
-			return no(0x14)
 		}
 		return out
 	case uds.SvcWrite:
@@ -530,7 +537,7 @@ func (s *Server) answer(ctx context.Context, t *tester, q []byte) []byte {
 		if len(q) != 4 {
 			return no(wrongLength)
 		}
-		if len(c.secret) > 0 && !t.in {
+		if !t.may(c) {
 			return no(uds.CodeDenied)
 		}
 		if !bytes.Equal(q[1:], []byte{0xFF, 0xFF, 0xFF}) && c.faults[[3]byte(q[1:])] == nil {
@@ -552,7 +559,7 @@ func (s *Server) answer(ctx context.Context, t *tester, q []byte) []byte {
 		}
 		return out
 	case uds.SvcClearStored:
-		if len(c.secret) > 0 && !t.in {
+		if !t.may(c) {
 			return no(uds.CodeDenied)
 		}
 		s.clear([]byte{0xFF, 0xFF, 0xFF})
@@ -579,7 +586,7 @@ func (s *Server) letIn(c *compiled, t *tester, q []byte, yes func(...byte) []byt
 		return no(uds.CodeServiceNotNow)
 	case s.locked():
 		return no(uds.CodeWaitFirst)
-	case q[1] == 1 && t.in:
+	case q[1] == 1 && t.may(c):
 		return yes(append([]byte{1}, make([]byte, len(c.secret))...)...)
 	case q[1] == 1:
 		t.seed = make([]byte, len(c.secret))
@@ -589,7 +596,7 @@ func (s *Server) letIn(c *compiled, t *tester, q []byte, yes func(...byte) []byt
 		return yes(append([]byte{1}, t.seed...)...)
 	case q[1] != 2:
 		return no(uds.CodeNoSuchSub)
-	case t.seed == nil:
+	case len(t.seed) != len(c.secret): // none was asked for, or the secret changed since
 		return no(0x24)
 	}
 	key := bytes.Clone(t.seed)
@@ -600,7 +607,7 @@ func (s *Server) letIn(c *compiled, t *tester, q []byte, yes func(...byte) []byt
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if subtle.ConstantTimeCompare(key, q[2:]) == 1 {
-		t.in, s.wrong = true, 0
+		t.in, s.wrong = c.secret, 0
 		return yes(2)
 	}
 	if s.wrong++; s.wrong >= 3 {
@@ -645,7 +652,7 @@ func (s *Server) write(ctx context.Context, c *compiled, t *tester, id uint16, d
 	if r == nil || !slices.ContainsFunc(r.rows, func(x *row) bool { return x.pt.Writable }) {
 		return uds.CodeOutOfRange
 	}
-	if len(c.secret) > 0 && !t.in {
+	if !t.may(c) {
 		return uds.CodeDenied
 	}
 	text := r.rows[len(r.rows)-1].place.Text()

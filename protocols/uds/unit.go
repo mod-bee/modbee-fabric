@@ -32,6 +32,13 @@ const (
 	keepAlive = 2 * time.Second
 	// silentFor is how long a control unit that did not answer is not asked again, when the connection has others.
 	silentFor = 5 * time.Second
+	// tooLate is how long is waited for answers that came too late, before the next question.
+	tooLate = time.Millisecond
+	// waitFirst and wrongKey are how long a control unit that did not take the key is not asked to take it again: when it
+	// said that it takes none for a while, and when it said that the key is wrong. Each wrong one counts, and enough of
+	// them lock it.
+	waitFirst = 15 * time.Second
+	wrongKey  = 10 * time.Minute
 	// maxMessage is the longest message ISO-TP carries on classical CAN.
 	maxMessage = 4095
 )
@@ -157,9 +164,57 @@ type unit struct {
 // turn is whose question it is: the connection that is open and a browse or a test beside it do not ask one control unit
 // at once, which it does not take.
 type turn struct {
-	key  string
-	mine chan struct{}
-	refs int
+	key     string
+	mine    chan struct{}
+	writing chan struct{} // taken from reading a record to having written it with one of its values changed
+	refs    int
+}
+
+// shut are the keys that control units did not take, by the control unit and the key: the program's, so that neither a
+// connection that is opened again nor a test beside it tries them again at once.
+var shut = struct {
+	sync.Mutex
+	of map[string]refused
+}{of: map[string]refused{}}
+
+type refused struct {
+	why   error
+	until time.Time
+}
+
+func (u *unit) keyName() string {
+	c := &u.c.cfg
+	return fmt.Sprintf("%s %d %s %x", u.turn.key, c.SecurityLevel, c.SecurityMethod, c.secret)
+}
+
+// shutOut is why the connection's key is not tried now.
+func (u *unit) shutOut() error {
+	shut.Lock()
+	defer shut.Unlock()
+	r, ok := shut.of[u.keyName()]
+	if !ok || !time.Now().Before(r.until) {
+		return nil
+	}
+	return fmt.Errorf("%w; this key is not tried again before %s, so that the control unit does not lock itself", r.why, r.until.Format("15:04:05"))
+}
+
+// keepOut remembers that the control unit did not take the key.
+func (u *unit) keepOut(why error) {
+	wait := wrongKey
+	switch {
+	case is(why, CodeWaitFirst):
+		wait = waitFirst
+	case !is(why, CodeWrongKey, CodeTooManyAttempts):
+		return
+	}
+	shut.Lock()
+	defer shut.Unlock()
+	for k, r := range shut.of {
+		if time.Now().After(r.until) {
+			delete(shut.of, k)
+		}
+	}
+	shut.of[u.keyName()] = refused{why, time.Now().Add(wait)}
 }
 
 // turns are the program's, by the bus and the control unit.
@@ -174,7 +229,7 @@ func turnOf(where string, id ID) *turn {
 	key := where + " " + id.String()
 	t := turns.of[key]
 	if t == nil {
-		t = &turn{key: key, mine: make(chan struct{}, 1)}
+		t = &turn{key: key, mine: make(chan struct{}, 1), writing: make(chan struct{}, 1)}
 		turns.of[key] = t
 	}
 	t.refs++
@@ -239,6 +294,8 @@ func echoed(service byte) int {
 		return 2
 	case SvcRoutine:
 		return 3
+	case SvcWriteMemory:
+		return 7 // its form, the address and how many bytes
 	case SvcLive, SvcVehicle, SvcSession, SvcReset, SvcFaults, SvcSecurity, SvcTesterPresent:
 		return 1
 	}
@@ -320,10 +377,13 @@ func (u *unit) unheard() error {
 
 // drain takes answers that came too late off the link.
 func (u *unit) drain() {
-	now, stop := context.WithCancel(context.Background())
-	stop()
 	for {
-		if _, err := u.link.Receive(now); errors.Is(err, context.Canceled) || errors.Is(err, canbus.ErrClosed) || u.c.gone() != nil {
+		// A context that has ended already is no choice: the link may see that before the answer that is there.
+		wait, stop := context.WithTimeout(context.Background(), tooLate)
+		_, err := u.link.Receive(wait)
+		over := wait.Err() != nil
+		stop()
+		if err != nil && (over || errors.Is(err, canbus.ErrClosed) || u.c.gone() != nil) {
 			return
 		}
 	}
@@ -383,6 +443,11 @@ func unlocked(seed []byte) bool {
 
 // open brings the control unit into the connection's session, and unlocks it.
 func (u *unit) open(ctx context.Context) error {
+	if u.c.cfg.SecurityLevel > 0 {
+		if err := u.shutOut(); err != nil {
+			return err
+		}
+	}
 	if s := u.c.cfg.Session; s > 1 {
 		if _, err := u.exchange(ctx, []byte{SvcSession, s}); err != nil {
 			return fmt.Errorf("diagnostic session %d: %w", s, err)
@@ -394,7 +459,9 @@ func (u *unit) open(ctx context.Context) error {
 			_, err = u.exchange(ctx, append([]byte{SvcSecurity, l + 1}, u.c.cfg.key(seed[1:])...))
 		}
 		if err != nil {
-			return fmt.Errorf("security access, level %d: %w", l, err)
+			err = fmt.Errorf("security access, level %d: %w", l, err)
+			u.keepOut(err)
+			return err
 		}
 	}
 	u.mu.Lock()
