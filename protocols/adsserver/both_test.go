@@ -165,7 +165,7 @@ func TestAControllerIsReadAndReadsAtOnce(t *testing.T) {
 	if v, err := client.Read[any](t.Context(), gateway, "MAIN.nStarts"); err == nil {
 		t.Fatalf("it was not let in, and read %v", v)
 	}
-	if st := s.Status(); st.TurnedAway == nil || st.TurnedAway.Address != "127.0.0.1" || st.TurnedAway.NetID != controllerID && st.TurnedAway.NetID != "" {
+	if st := s.Status(); st.TurnedAway == nil || st.TurnedAway.Address != "127.0.0.1" || st.TurnedAway.NetID != controllerID {
 		t.Fatalf("turned away: %+v", st.TurnedAway)
 	}
 	read()
