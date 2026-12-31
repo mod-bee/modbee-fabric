@@ -425,13 +425,21 @@ func TestBrowsing(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		for address, name := range map[string]string{"@0": "Engine (0)", "pgn:61444@0": "EEC1 (61444)", "spn:190@0": "Engine speed", "EEC1.EngSpeed@0": "EngSpeed", "dm1@0": "Active faults",
-			"dm1:stop@0": "Stop lamp", "clear:active@0": "Clear these faults", "spn:237@0": "Vehicle identification number", "bus:state": "state", "devices": "devices"} {
+		for address, name := range map[string]string{"@0": "Engine (0)", "pgn:61444@0": "EEC1 (61444)", "pgn:65260@0": "Vehicle identification (VI)", "spn:190@0": "Engine speed", "EEC1.EngSpeed@0": "EngSpeed", "dm1@0": "Active faults",
+			"dm1:stop@0": "Stop lamp", "clear:active@0": "Clear the active faults", "spn:237@0": "Vehicle identification number", "bus:state": "state", "devices": "devices"} {
 			if got[address] == nil || got[address].Name != name {
 				t.Errorf("%s: %v", address, got[address])
 			}
 		}
+		for _, p := range Parameters() {
+			if titles[p.Group] == "" {
+				t.Errorf("group %s has no name in words", p.Group)
+			}
+		}
 		for address, n := range got {
+			if n.HasChildren && n.Readable {
+				t.Errorf("%s opens, and is a value too: a click on it does one of them", address)
+			}
 			if n.Readable {
 				if a, err := New().Validate(item(1, address, n.WireType)); err != nil || a != address {
 					t.Errorf("%s as it is offered: %q, %v", address, a, err)

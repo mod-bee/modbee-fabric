@@ -166,15 +166,15 @@ func (b *browser) device(parent string, at, depth int) error {
 		n := &pb.BrowseNode{Parent: parent, Readable: true}
 		switch pgn {
 		case pgnDM1, pgnDM2:
-			n.Address, n.Name, n.WireType, n.HasChildren = "dm1"+parent, "Active faults", pb.WireType_STRING, true
+			n.Address, n.Name, n.Readable, n.HasChildren = "dm1"+parent, "Faults now", false, true
 			if pgn == pgnDM2 {
-				n.Address, n.Name = "dm2"+parent, "Previous faults"
+				n.Address, n.Name = "dm2"+parent, "Faults before"
 			}
 		default:
 			n.Address, n.Name, n.WireType = fmt.Sprintf("pgn:%d%s", pgn, parent), fmt.Sprintf("Group %d", pgn), pb.WireType_BYTES
 			m := messageOf(c.db, pgn)
 			if ps := parameters[pgn]; len(ps) > 0 {
-				n.Name, n.HasChildren = fmt.Sprintf("%s (%d)", ps[0].group, pgn), true
+				n.Name, n.HasChildren = fmt.Sprintf("%s (%s)", titles[ps[0].group], ps[0].group), true
 			}
 			if m != nil {
 				n.Name, n.HasChildren = fmt.Sprintf("%s (%d)", m.Name, pgn), len(m.Signals) > 0
@@ -184,7 +184,9 @@ func (b *browser) device(parent string, at, depth int) error {
 			} else {
 				drv.Described(n, drv.Say("a group of {bytes} bytes", "bytes", len(data[pgn])))
 			}
-			n.Writable = !c.cfg.ListenOnly && j1939bus.ToOne(pgn)
+			// One whose values are listed opens; its bytes as they are can still be named.
+			n.Readable = !n.HasChildren
+			n.Writable = n.Readable && !c.cfg.ListenOnly && j1939bus.ToOne(pgn)
 		}
 		if err := b.node(n, depth); err != nil {
 			return err
@@ -199,11 +201,21 @@ func (b *browser) group(parent string, p *point, depth int) error {
 	at := fmt.Sprintf("@%d", p.at)
 	if p.kind == kindFaults {
 		base := strings.TrimSuffix(p.String(), at)
+		words, count, clear := "Active faults", "Number of faults", "Clear the active faults"
+		if p.pgn == pgnDM2 {
+			words, count, clear = "Previous faults", "Number of previous faults", "Clear the previous faults"
+		}
+		if err := b.node(drv.Described(&pb.BrowseNode{Address: base + at, Name: words, Parent: parent, Readable: true, WireType: pb.WireType_STRING}, drv.Say("all of them, in words")), depth); err != nil {
+			return err
+		}
 		for _, v := range []struct {
 			what, name string
 			wire       pb.WireType
-		}{{"count", "Number of faults", pb.WireType_UINT64}, {"stop", "Stop lamp", pb.WireType_BOOL}, {"warning", "Warning lamp", pb.WireType_BOOL},
+		}{{"count", count, pb.WireType_UINT64}, {"stop", "Stop lamp", pb.WireType_BOOL}, {"warning", "Warning lamp", pb.WireType_BOOL},
 			{"malfunction", "Malfunction lamp", pb.WireType_BOOL}, {"protect", "Protect lamp", pb.WireType_BOOL}} {
+			if p.pgn == pgnDM2 && v.what != "count" {
+				break // the lamps are lit by the active ones
+			}
 			if err := b.node(&pb.BrowseNode{Address: base + ":" + v.what + at, Name: v.name, Parent: parent, Readable: true, WireType: v.wire}, depth); err != nil {
 				return err
 			}
@@ -212,7 +224,7 @@ func (b *browser) group(parent string, p *point, depth int) error {
 		if p.pgn == pgnDM2 {
 			what = "previous"
 		}
-		return b.node(drv.Described(&pb.BrowseNode{Address: "clear:" + what + at, Name: "Clear these faults", Parent: parent, Readable: true, Writable: !c.cfg.ListenOnly, WireType: pb.WireType_BOOL},
+		return b.node(drv.Described(&pb.BrowseNode{Address: "clear:" + what + at, Name: clear, Parent: parent, Readable: true, Writable: !c.cfg.ListenOnly, WireType: pb.WireType_BOOL},
 			drv.Say("written true: the device is asked to clear them")), depth)
 	}
 	writable := !c.cfg.ListenOnly && j1939bus.ToOne(p.pgn)
@@ -270,4 +282,52 @@ func (Protocol) Discover(ctx context.Context, req *pb.DiscoverRequest, send func
 		d.ConfigJson = string(b)
 		return send(d)
 	})
+}
+
+// titles are what the groups are about: their own abbreviations say little to who did not learn them.
+var titles = map[string]string{
+	"EEC1":   "Engine speed and torque",
+	"EEC2":   "Accelerator and engine load",
+	"EEC3":   "Engine friction and wanted speed",
+	"ET1":    "Engine temperatures",
+	"EFLP1":  "Oil, coolant and fuel pressures and levels",
+	"EFLP2":  "Injection pressures",
+	"IC1":    "Intake air and exhaust",
+	"AMB":    "Surrounding air",
+	"VEP1":   "Battery and alternator",
+	"HOURS":  "Engine hours",
+	"LFC":    "Fuel used",
+	"LFE":    "Fuel rate and throttle",
+	"DD":     "Fuel level and filters",
+	"AT1T1":  "Exhaust fluid tank",
+	"TC":     "Turbocharger",
+	"ET":     "Exhaust temperatures",
+	"FD":     "Fan",
+	"PTO":    "Power takeoff",
+	"ETC1":   "Transmission shafts and clutch",
+	"ETC2":   "Gears",
+	"TRF1":   "Transmission fluids",
+	"EBC1":   "Brakes",
+	"CCVS":   "Vehicle speed and cruise control",
+	"VD":     "Distance",
+	"VDHR":   "Distance, high resolution",
+	"TCO1":   "Tachograph",
+	"VDS":    "Direction and speed by navigation",
+	"VP":     "Position",
+	"TD":     "Time and date",
+	"GAAC":   "Generator voltage, frequency and current",
+	"GTACP":  "Generator power",
+	"GTACR":  "Generator reactive power",
+	"GTACE":  "Generator energy",
+	"GPAAC":  "Generator phase A",
+	"GPBAC":  "Generator phase B",
+	"GPCAC":  "Generator phase C",
+	"GPAACP": "Generator phase A power",
+	"GPBACP": "Generator phase B power",
+	"GPCACP": "Generator phase C power",
+	"EOI":    "Engine state",
+	"TSC1":   "Speed and torque asked for",
+	"VI":     "Vehicle identification",
+	"CI":     "Manufacturer, model and serial number",
+	"SOFT":   "Software",
 }
