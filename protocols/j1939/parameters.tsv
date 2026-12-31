@@ -95,7 +95,7 @@ VDHR	65217	918	Trip distance, high resolution	5	1	32	0.005	0	km
 TCO1	65132	1624	Tachograph vehicle speed	7	1	16	0.00390625	0	km/h
 VDS	65256	165	Compass bearing	1	1	16	0.0078125	0	°
 VDS	65256	517	Speed by navigation	3	1	16	0.00390625	0	km/h
-VDS	65256	583	Pitch	5	1	16	0.0078125	-200	°
+VDS	65256	583	Pitch angle	5	1	16	0.0078125	-200	°
 VDS	65256	580	Altitude	7	1	16	0.125	-2500	m
 VP	65267	584	Latitude	1	1	32	0.0000001	-210	°
 VP	65267	585	Longitude	5	1	32	0.0000001	-210	°

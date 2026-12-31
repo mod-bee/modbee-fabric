@@ -77,7 +77,7 @@ func readParameters(text string) []*parameter {
 	}
 	return append(out,
 		&parameter{group: "VI", pgn: 65260, spn: 237, name: "Vehicle identification number", field: 1},
-		&parameter{group: "CI", pgn: 65259, spn: 586, name: "Make", field: 1},
+		&parameter{group: "CI", pgn: 65259, spn: 586, name: "Manufacturer", field: 1},
 		&parameter{group: "CI", pgn: 65259, spn: 587, name: "Model", field: 2},
 		&parameter{group: "CI", pgn: 65259, spn: 588, name: "Serial number", field: 3},
 		&parameter{group: "CI", pgn: 65259, spn: 233, name: "Unit number", field: 4},
