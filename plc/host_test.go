@@ -6,11 +6,13 @@ package plc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -327,5 +329,76 @@ func TestWriteAllIsOneFrame(t *testing.T) {
 	defer h.mu.Unlock()
 	if len(h.pending) != 3 || h.pending[0].V != 1 || h.pending[1].V != 2 || h.pending[2].V != 3 {
 		t.Fatalf("pending %v", h.pending)
+	}
+}
+
+// late starts at the third try (an interface that came up later); then it runs, and is not applied again.
+type late struct{ tries int32 }
+
+func (l *late) Apply(context.Context, *Node) error {
+	if n := atomic.AddInt32(&l.tries, 1); n < 3 {
+		return errors.New("no such interface")
+	}
+	return nil
+}
+func (l *late) Changed([]Value) {}
+func (l *late) Status() any     { return nil }
+func (l *late) Close()          {}
+
+func TestStartsAgain(t *testing.T) {
+	first, most := retryFirst, retryMost
+	retryFirst, retryMost = 10*time.Millisecond, 20*time.Millisecond
+	defer func() { retryFirst, retryMost = first, most }()
+	l := &late{}
+	Register("test-late", func(Env) Role { return l })
+	a, b := net.Pipe()
+	defer b.Close()
+	h := NewHost(a, "test", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = h.Run(ctx) }()
+	rt := &runtimeSide{t: t, c: b, frames: make(chan frame, 256)}
+	go func() {
+		defer close(rt.frames)
+		for {
+			k, p, err := ReadFrame(b)
+			if err != nil {
+				return
+			}
+			rt.frames <- frame{k, p}
+		}
+	}()
+	rt.send(KindConfig, []byte(`{"nodes":[{"id":"n1","name":"Late","type":"test-late","kind":"protocol","iface":"eth0","task":0,"settings":{},"lists":{}}]}`))
+	var logs []string
+	var errs []string
+	for end := time.After(4500 * time.Millisecond); ; {
+		select {
+		case f := <-rt.frames:
+			switch f.kind {
+			case KindLog:
+				logs = append(logs, string(f.p))
+			case KindStatus:
+				var s struct {
+					Nodes []struct {
+						Error string `json:"error"`
+					} `json:"nodes"`
+				}
+				if json.Unmarshal(f.p, &s) == nil && len(s.Nodes) == 1 {
+					errs = append(errs, s.Nodes[0].Error)
+				}
+			}
+			continue
+		case <-end:
+		}
+		break
+	}
+	if n := atomic.LoadInt32(&l.tries); n != 3 {
+		t.Fatalf("applied %d times", n)
+	}
+	if len(errs) < 4 || errs[0] != "no such interface" || errs[len(errs)-1] != "" {
+		t.Fatalf("status %q", errs)
+	}
+	if len(logs) != 2 || !strings.Contains(logs[0], "no such interface") || !strings.Contains(logs[1], "runs now") {
+		t.Fatalf("log %q (an error that stays is logged once)", logs)
 	}
 }
