@@ -167,8 +167,10 @@ const (
 )
 
 // clear ends once all that the lines hold now has arrived or can no longer do so. What a write without a plain
-// answer left is taken back, by ending its line, when it does not arrive in time.
-func (s *lines) clear(got answer) {
+// answer left is taken back, by ending its line, when it does not arrive in time. Where the system does not tell, the
+// line may well be empty (a silent unit behind a converter whose others answer), so it is ended only for one who waits
+// for the end (`asked`).
+func (s *lines) clear(got answer, asked func() bool) {
 	began := time.Now()
 	left := s.loaded(got)
 	for wait := 5 * time.Millisecond; len(left) > 0; wait = min(2*wait, 100*time.Millisecond) {
@@ -178,7 +180,7 @@ func (s *lines) clear(got answer) {
 			switch {
 			case !s.has(l), l.over(), known && at >= to, !known && time.Since(began) > untoldFor:
 				delete(left, l)
-			case got != plain && time.Since(began) > takenWithin:
+			case got != plain && time.Since(began) > takenWithin && (known || asked()):
 				l.takeBack()
 			}
 		}

@@ -71,6 +71,13 @@ func (u *underWay) ended() <-chan struct{} {
 	return s.done
 }
 
+// asked: somebody waits for the end of what is under way.
+func (u *underWay) asked() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.wait) > 0
+}
+
 // end ends a write as its driver gave it back. One called off may still act in the device, whatever the driver answered,
 // unless it says that nothing of the write was sent (NeverSent): it is under way until its own time is up. And none has
 // ended while bytes of it may still be in the line.
@@ -84,13 +91,16 @@ func (u *underWay) end(ctx context.Context, got answer, err error, leave func())
 	if until, ok := ctx.Deadline(); ok && errors.Is(ctx.Err(), context.Canceled) {
 		rest, got = time.Until(until), silent
 	}
+	if ctx.Err() != nil && got == vague {
+		got = silent // refused for want of time
+	}
 	if rest <= 0 && len(u.lines.loaded(got)) == 0 {
 		leave()
 		return
 	}
 	go func() {
 		time.Sleep(rest)
-		u.lines.clear(got)
+		u.lines.clear(got, u.asked)
 		leave()
 	}()
 }

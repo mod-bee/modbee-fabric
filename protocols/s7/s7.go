@@ -431,13 +431,9 @@ var errRefused = errors.New("not written")
 
 func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
 	out := make([]*pb.WriteStatus, len(items))
-	var stopped, sent error // called off before it left, and after
+	var stopped error // called off before it left
+	went := false     // an item was sent
 	set := func(i int, err error) {
-		if waited(err) {
-			stopped = err
-		} else if errors.Is(err, client.ErrOutcomeUnknown) {
-			sent = err
-		}
 		out[i] = &pb.WriteStatus{ItemId: items[i].GetItem().GetItemId(), Ok: err == nil}
 		if err != nil {
 			out[i].Error = err.Error()
@@ -455,6 +451,11 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 			if err != nil && !refused(err) && !waited(err) && c.linkDown(err) {
 				return nil, err
 			}
+			if waited(err) {
+				stopped = err
+			} else {
+				went = true
+			}
 			set(i, err)
 		default:
 			multi = append(multi, client.WriteItem{Addr: addr, Data: data})
@@ -462,7 +463,7 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		}
 	}
 	if len(multi) == 0 {
-		if stopped != nil && sent == nil {
+		if stopped != nil && !went {
 			return nil, drv.NeverSent(stopped)
 		}
 		return out, nil
@@ -472,13 +473,18 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		return nil, err
 	}
 	for k, i := range at {
-		if err != nil {
-			set(i, err)
-		} else {
-			set(i, errs[k])
+		one := err
+		if k < len(errs) {
+			one = errs[k]
 		}
+		if waited(one) {
+			stopped = one
+		} else {
+			went = true
+		}
+		set(i, one)
 	}
-	if stopped != nil && sent == nil {
+	if stopped != nil && !went {
 		return nil, drv.NeverSent(stopped)
 	}
 	return out, nil

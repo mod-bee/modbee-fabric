@@ -834,6 +834,7 @@ func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) (res []*pb.W
 	out := make([]*pb.WriteStatus, len(items))
 	var plain []*pb.WriteItem
 	var at []int
+	handed := false // an item went to the driver: whatever a later one says, the request may act
 	for i, w := range items {
 		if !IsBit(w.GetItem()) {
 			if _, heeds := c.(AloneWriter); w.GetAlone() && !heeds && w.GetItem().GetWireType() == pb.WireType_BOOL && w.GetItem().GetBitIndex() >= 0 {
@@ -843,18 +844,28 @@ func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) (res []*pb.W
 			plain, at = append(plain, w), append(at, i)
 			continue
 		}
+		if handed && ctx.Err() != nil {
+			out[i] = notReached(ctx, w.GetItem())
+			continue
+		}
 		st, err := l.writeBit(ctx, c, w)
 		if err != nil {
 			l.failWrite(ctx, err)
-			return nil, err
+			return nil, partOf(handed, err)
 		}
-		out[i] = st
+		out[i], handed = st, true
+	}
+	if handed && ctx.Err() != nil {
+		for _, i := range at {
+			out[i] = notReached(ctx, items[i].GetItem())
+		}
+		return out, nil
 	}
 	if len(plain) > 0 {
 		res, err := c.Write(ctx, plain)
 		if err != nil {
 			l.failWrite(ctx, err)
-			return nil, err
+			return nil, partOf(handed, err)
 		}
 		for j, i := range at {
 			if j < len(res) {
@@ -863,6 +874,24 @@ func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) (res []*pb.W
 		}
 	}
 	return out, nil
+}
+
+// partOf is an item's error as the whole request's: NeverSent only where nothing went before it.
+func partOf(handed bool, err error) error {
+	var never neverSent
+	if handed && errors.As(err, &never) {
+		return never.error
+	}
+	return err
+}
+
+// notReached is an item of a request that ended before its turn.
+func notReached(ctx context.Context, it *pb.Item) *pb.WriteStatus {
+	err := Refusal(CauseRefused, "nothing was sent to %s: the time for the write was up before its turn", it.GetAddress())
+	if errors.Is(ctx.Err(), context.Canceled) {
+		err = Refusal(CauseRefused, "nothing was sent to %s: the write was called off before its turn", it.GetAddress())
+	}
+	return &pb.WriteStatus{ItemId: it.GetItemId(), Error: err.Error(), Cause: CauseOf(err)}
 }
 
 func sharedStatus(it *pb.Item) *pb.WriteStatus {
