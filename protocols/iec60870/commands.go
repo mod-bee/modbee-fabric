@@ -312,56 +312,62 @@ func parameter(command string, ioa asdu.IOA, t asdu.TypeID, w pb.WireType, v any
 	return asdu.ParameterFloat{IOA: ioa, Value: float32(n), Qualifier: kind}, nil
 }
 
-// refused says what a station's refusal means.
+// refused says what a station's refusal means, with its cause of transmission.
 func refused(err error) error {
 	var neg *iec104.NegativeError // IEC 104's client
 	if errors.As(err, &neg) && neg.ASDU != nil {
-		return fmt.Errorf("the station refused it (%s, %s)", neg.ASDU.Type, neg.ASDU.Cause)
+		return negative(neg.ASDU)
 	}
 	var tneg *telecontrol.NegativeError // IEC 101's
 	if errors.As(err, &tneg) && tneg.ASDU != nil {
-		return fmt.Errorf("the station refused it (%s, %s)", tneg.ASDU.Type, tneg.ASDU.Cause)
+		return negative(tneg.ASDU)
 	}
 	return err
 }
 
-// returnInfo: how long a write waits for the station to report the point it commanded (its return information).
-const returnInfo = 2 * time.Second
+// negative is a station's negative answer as a refusal with its cause.
+func negative(a *asdu.ASDU) error {
+	err := fmt.Errorf("the station refused it (%s, %s)", a.Type, a.Cause)
+	return &drv.CommandError{Cause: &pb.CommandCause{Scheme: scheme, Code: strconv.Itoa(int(a.Cause)), Text: err.Error()}, Err: err}
+}
 
 func (c *Conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
 	out := make([]*pb.WriteStatus, len(items))
 	for i, w := range items {
 		st := &pb.WriteStatus{ItemId: w.GetItem().GetItemId(), Ok: true}
-		if err := c.write(ctx, w.GetItem(), w.GetValue()); err != nil {
-			st.Ok, st.Error = false, refused(err).Error()
+		pending, err := c.write(ctx, w.GetItem(), w.GetValue())
+		if err != nil {
+			err = refused(err)
+			st.Ok, st.Error, st.Cause = false, err.Error(), drv.CauseOf(err)
 		}
+		st.Pending = pending
 		out[i] = st
 	}
 	return out, nil
 }
 
-func (c *Conn) write(ctx context.Context, it *pb.Item, pv *pb.Value) error {
+func (c *Conn) write(ctx context.Context, it *pb.Item, pv *pb.Value) (pending bool, err error) {
 	a, err := parse(it.GetAddress())
 	if err != nil {
-		return err
+		return false, err
 	}
 	v, err := drv.FromValue(pv)
 	if err != nil {
-		return err
+		return false, err
 	}
 	o, err := tagOptions(it.GetOptionsJson())
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := c.fits(a); err != nil {
-		return err
+		return false, err
 	}
 	if err := c.silent(); err != nil {
-		return err
+		return false, err
 	}
 	switch a.kind {
 	case kindFunction:
-		return c.function(ctx, it, a, o, v)
+		return false, c.function(ctx, it, a, o, v)
 	case kindFile:
 		var data []byte
 		switch x := v.(type) {
@@ -370,94 +376,24 @@ func (c *Conn) write(ctx context.Context, it *pb.Item, pv *pb.Value) error {
 		case string:
 			data = []byte(x)
 		default:
-			return errors.New("a file is written as bytes or text")
+			return false, errors.New("a file is written as bytes or text")
 		}
 		files, ok := c.st.(Files)
 		if !ok {
-			return errors.New("this station has no file transfer")
+			return false, errors.New("this station has no file transfer")
 		}
 		fctx, cancel := context.WithTimeout(ctx, longRequest)
 		defer cancel()
-		return files.PutFile(fctx, a.ca, a.ioa, a.name, data)
+		return false, files.PutFile(fctx, a.ca, a.ioa, a.name, data)
 	}
-	return c.command(ctx, it, a, o, v)
-}
-
-// command sends a point's write as a command: selected first when asked, cancelled when its execution fails after a
-// select; then it waits a moment for the station to report the point (its return information).
-func (c *Conn) command(ctx context.Context, it *pb.Item, a addr, o opts, v any) error {
-	kind := o.command
-	var reported asdu.TypeID
-	if kind == "" || parameterKind[kind] != 0 {
-		reported = c.reportedType(a.key(), time.Now().Add(c.cfg.timeout()))
-	}
-	if kind == "" {
-		var err error
-		if kind, err = commandOf(reported, it.GetWireType()); err != nil {
-			return err
-		}
-	}
-	ioa := a.ioa
-	if o.commandAddress != 0 {
-		ioa = o.commandAddress
-	}
-	if parameterKind[kind] != 0 || kind == cmdActivation { // confirmed, with no return information to wait for
-		p, err := parameter(kind, ioa, reported, it.GetWireType(), v)
-		if err != nil {
-			return err
-		}
-		return c.st.Parameter(ctx, a.ca, p)
-	}
-	mk, err := build(kind, ioa, v, o.qualifier)
+	s, err := c.sequenceOf(it, a, o, v)
 	if err != nil {
-		return err
+		return false, err
 	}
-	sel := c.cfg.Control == "select-execute"
-	if o.sel != nil {
-		sel = *o.sel
+	if err := c.sel(ctx, s); err != nil {
+		return false, err
 	}
-	if kind == cmdBitstring {
-		sel = false // a bitstring command has no select
-	}
-	timed := c.cfg.CommandTime
-	if o.timeTag != nil {
-		timed = *o.timeTag
-	}
-	at := func() time.Time {
-		if timed {
-			return time.Now()
-		}
-		return time.Time{}
-	}
-	answered := make(chan struct{}, 1)
-	stop := c.Listen(func(k string, _ Report) {
-		if k == a.key() {
-			select {
-			case answered <- struct{}{}:
-			default:
-			}
-		}
-	})
-	defer stop()
-	if sel {
-		if err := c.st.Command(ctx, a.ca, mk(true, at())); err != nil {
-			return fmt.Errorf("select: %w", err)
-		}
-		if err := c.st.Command(ctx, a.ca, mk(false, at())); err != nil {
-			dctx, cancel := context.WithTimeout(context.Background(), c.cfg.timeout())
-			_ = c.st.Deactivate(dctx, a.ca, mk(true, at()))
-			cancel()
-			return fmt.Errorf("execute: %w", err)
-		}
-	} else if err := c.st.Command(ctx, a.ca, mk(false, at())); err != nil {
-		return err
-	}
-	select {
-	case <-answered:
-	case <-time.After(returnInfo):
-	case <-ctx.Done():
-	}
-	return nil
+	return c.execute(ctx, s, true, func() error { return nil })
 }
 
 // function runs a station function.

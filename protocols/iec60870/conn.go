@@ -161,6 +161,10 @@ type Conn struct {
 
 	mu  sync.Mutex
 	cas map[asdu.CommonAddr]bool // the stations heard from
+	// the commands selected on the connection by handle, and who waits for a command's termination
+	selected map[string]*sequence
+	terms    map[int]func(*asdu.ASDU)
+	termID   int
 
 	interrogating atomic.Int32 // interrogations under way (begin, end)
 	imu           sync.Mutex
@@ -270,6 +274,9 @@ func (c *Conn) OnASDU(a *asdu.ASDU) {
 		return
 	}
 	defer c.stored(a)
+	if a.Cause == asdu.CauseActivationTerm {
+		c.ended(a)
+	}
 	if a.Negative {
 		return
 	}

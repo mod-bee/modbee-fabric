@@ -36,6 +36,8 @@ type testStation struct {
 	files    map[[2]uint32][]byte
 	gis      int           // interrogations asked
 	slowGI   time.Duration // an interrogation's points are sent this long after it is confirmed
+	// moves, when set, is what the station does with a command it confirmed, in place of reporting the point at once.
+	moves func(s *server.Session, req *asdu.ASDU)
 }
 
 var stationTime = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
@@ -210,6 +212,12 @@ func (ts *testStation) read(s *server.Session, req *asdu.ASDU) {
 	_ = s.Reject(req, asdu.CauseUnknownIOA)
 }
 
+func (ts *testStation) movesAs(f func(s *server.Session, req *asdu.ASDU)) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.moves = f
+}
+
 // command confirms every command; an execution sets the point at its address and reports it back.
 func (ts *testStation) command(s *server.Session, req *asdu.ASDU) {
 	ts.mu.Lock()
@@ -220,6 +228,13 @@ func (ts *testStation) command(s *server.Session, req *asdu.ASDU) {
 		return
 	}
 	_ = s.Confirm(req)
+	ts.mu.Lock()
+	moves := ts.moves
+	ts.mu.Unlock()
+	if moves != nil {
+		moves(s, req)
+		return
+	}
 	var fb asdu.InformationObject
 	switch o := req.Objects[0].(type) {
 	case asdu.SingleCommand:

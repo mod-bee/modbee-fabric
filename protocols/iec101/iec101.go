@@ -33,7 +33,7 @@ type Protocol struct{}
 func New() *Protocol { return &Protocol{} }
 
 func (Protocol) Info() *pb.ProtocolInfo {
-	return &pb.ProtocolInfo{Type: "iec-101", Label: "IEC 60870-5-101", Operations: []string{"read", "write", "subscribe", "browse", "test"}}
+	return &pb.ProtocolInfo{Type: "iec-101", Label: "IEC 60870-5-101", Operations: []string{"read", "write", "subscribe", "browse", "test", "select"}}
 }
 
 func (Protocol) Validate(it *pb.Item) (string, error) { return iec60870.Validate(it, features) }
