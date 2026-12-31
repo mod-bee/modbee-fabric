@@ -72,8 +72,6 @@ replace github.com/otfabric/go-profinet => github.com/MatthewReed303/go-profinet
 
 replace github.com/otfabric/go-ethernetip => github.com/MatthewReed303/go-ethernetip v0.17.1-0.20261209131556-92e5e0261602
 
-replace github.com/otfabric/go-serial => github.com/MatthewReed303/go-serial v0.5.1-0.20261209212538-43bbaf0909fb
-
 replace github.com/otfabric/go-bacnet => github.com/MatthewReed303/go-bacnet v0.10.1-0.20261218055527-f73599dafa51
 
 replace github.com/otfabric/go-ads => github.com/MatthewReed303/go-ads v1.0.1-0.20261231031916-640d6c455f8b

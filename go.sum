@@ -22,8 +22,6 @@ github.com/MatthewReed303/go-openadr v0.14.1-0.20261209010132-7d1ad489dfa5 h1:mS
 github.com/MatthewReed303/go-openadr v0.14.1-0.20261209010132-7d1ad489dfa5/go.mod h1:h2Vqnzd3AolfYVzdhIwT+yKdUROxAshgfnlv0cd9S8U=
 github.com/MatthewReed303/go-profinet v0.33.2-0.20261218021106-5b63dcc2af58 h1:rBOr2o69CUNKB05ImqfJJRn96gpkn88kVgQyyGD/WsE=
 github.com/MatthewReed303/go-profinet v0.33.2-0.20261218021106-5b63dcc2af58/go.mod h1:eLxHQxabRs/OloPKSXKo/0OOgMjwjJUwnkQstdfE2wI=
-github.com/MatthewReed303/go-serial v0.5.1-0.20261209212538-43bbaf0909fb h1:ORGkygiOv+KZKctP+nrEo0uJxR8G16LaqJnUEgCPcqQ=
-github.com/MatthewReed303/go-serial v0.5.1-0.20261209212538-43bbaf0909fb/go.mod h1:CGEz7RtffVDY/EBU8oN/ydSCjMOdtRpB0LNTc8BmSUQ=
 github.com/MatthewReed303/go-sunspec v0.18.1-0.20261208202124-656678259e8a h1:MVjiLtuHd54ujJbCqmBs2QpFQpFbb8CQ5Ig/yKX+LwU=
 github.com/MatthewReed303/go-sunspec v0.18.1-0.20261208202124-656678259e8a/go.mod h1:au/xEOY8xAqC7pGSsqHzKV4Ew+9UuXQGnVdQ0KaTHvI=
 github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyUc+g=
@@ -62,6 +60,8 @@ github.com/otfabric/go-ocpp v0.9.0 h1:lBi9dm1E7KFR3BH18RbObgpD8WbFW1UjWwI2ImXw6k
 github.com/otfabric/go-ocpp v0.9.0/go.mod h1:ZtCbEeGYIqClASH7HEQdjUgRpljs9tF02WG7uTiBFws=
 github.com/otfabric/go-s7comm v0.26.1 h1:LaThtf2UWj0tIWvWiAPj4if1J8yQZPfb2iIT8ZzMbTM=
 github.com/otfabric/go-s7comm v0.26.1/go.mod h1:N+KaOUNcDQVtjynIRAhTecIr4oOJ6n7nlJwuGgmIaRk=
+github.com/otfabric/go-serial v0.7.0 h1:ZPexAGdvZUNniyTituy3v/YOQQHAAxq7or7lSqWrqtE=
+github.com/otfabric/go-serial v0.7.0/go.mod h1:CGEz7RtffVDY/EBU8oN/ydSCjMOdtRpB0LNTc8BmSUQ=
 github.com/otfabric/go-tpkt v1.2.2 h1:E4n2M4t8wI92sspi7ZjgnwC43eb8paTRLOW8HlkKMRw=
 github.com/otfabric/go-tpkt v1.2.2/go.mod h1:qGkrTZ03mIwhCQZCL9S3OaOAVyw9TVdZXJf1lSYRLog=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=
