@@ -6,6 +6,7 @@ package uds
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
@@ -121,6 +122,37 @@ var lives = func() []live {
 	}
 	return list
 }()
+
+// Value is a value every road vehicle has under the same number.
+type Value struct {
+	// Number is its address without the kind before it: 0C, or 14/2 for the second value of one number.
+	Number, Name, Unit string
+	Wire               pb.WireType
+}
+
+// asked are the numbers people ask for most.
+var asked = []byte{0x0C, 0x0D, 0x05, 0x04, 0x2F, 0x42, 0x5C, 0x11, 0x0F, 0x46, 0x5E, 0x1F, 0xA6, 0x01}
+
+// Values are the live data the driver knows by its number: what is asked for most, then the others by their number.
+func Values() []Value {
+	all := slices.Clone(lives)
+	rank := func(v live) int {
+		if i := slices.Index(asked, v.pid); i >= 0 {
+			return i
+		}
+		return len(asked) + int(v.pid)
+	}
+	slices.SortStableFunc(all, func(a, b live) int { return rank(a) - rank(b) })
+	out := make([]Value, len(all))
+	for i, v := range all {
+		n := fmt.Sprintf("%02X", v.pid)
+		if v.index > 1 {
+			n += fmt.Sprintf("/%d", v.index)
+		}
+		out[i] = Value{Number: n, Name: v.name, Unit: v.unit, Wire: v.wire()}
+	}
+	return out
+}
 
 func livesOf(pid byte) []*live {
 	var out []*live

@@ -618,3 +618,17 @@ func TestLiveDataBothWays(t *testing.T) {
 		}
 	}
 }
+
+func TestValuesAreTheAddressesTheyName(t *testing.T) {
+	seen := map[string]bool{}
+	for _, v := range Values() {
+		p, err := parse("pid:" + v.Number)
+		if err != nil || p.live == nil || p.live.name != v.Name || seen[v.Number] || p.live.wire() != v.Wire {
+			t.Errorf("%+v: %v", v, err)
+		}
+		seen[v.Number] = true
+	}
+	if v := Values()[0]; v.Name != "Engine speed" || v.Unit != "rpm" {
+		t.Errorf("the first one is %+v", v)
+	}
+}
