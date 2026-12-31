@@ -260,10 +260,13 @@ func (b *browser) live(u *unit, parent, at string, depth int) error {
 }
 
 func (b *browser) about(u *unit, parent, at string, depth int) error {
+	taken := map[string]bool{}
 	for _, k := range identifiers {
+		before := b.sent
 		if err := b.data(u, k.id, k.name, parent, at, depth); err != nil {
 			return err
 		}
+		taken[k.name] = b.sent > before
 	}
 	infos, err := u.numbers(b.ctx, SvcVehicle)
 	if err != nil && !errors.Is(err, ErrSilent) {
@@ -273,7 +276,11 @@ func (b *browser) about(u *unit, parent, at string, depth int) error {
 		if !slices.Contains(infos, k.info) {
 			continue
 		}
-		n := &pb.BrowseNode{Address: fmt.Sprintf("info:%02X", k.info) + at, Name: k.name, Parent: parent, Readable: true, WireType: pb.WireType_STRING}
+		name := k.name
+		if taken[name] {
+			name += " (OBD-II)" // a data identifier has it too: two points of one name cannot be told apart
+		}
+		n := &pb.BrowseNode{Address: fmt.Sprintf("info:%02X", k.info) + at, Name: name, Parent: parent, Readable: true, WireType: pb.WireType_STRING}
 		if k.info == 6 || k.info == 8 || k.info == 0x0B {
 			n.WireType = pb.WireType_BYTES
 		}

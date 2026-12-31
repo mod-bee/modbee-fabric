@@ -47,7 +47,7 @@ func (h *handler) HandleDiagnostics(_ context.Context, req *gomodbus.Diagnostics
 	if _, err := h.begin(req.ClientAddr, req.UnitID); err != nil {
 		return nil, err
 	}
-	c := &(*Server)(h).count
+	c := &h.s.count
 	switch req.SubFunction {
 	case gomodbus.DiagReturnQueryData:
 		return req.Data, nil
@@ -83,7 +83,7 @@ func (h *handler) HandleCommEventCounter(_ context.Context, req *gomodbus.CommEv
 	if _, err := h.begin(req.ClientAddr, req.UnitID); err != nil {
 		return nil, err
 	}
-	c := &(*Server)(h).count
+	c := &h.s.count
 	return &gomodbus.CommEventCounterResponse{EventCount: uint16(min(c.events.Load(), 0xFFFF))}, nil
 }
 
@@ -92,7 +92,7 @@ func (h *handler) HandleCommEventLog(_ context.Context, req *gomodbus.CommEventL
 	if _, err := h.begin(req.ClientAddr, req.UnitID); err != nil {
 		return nil, err
 	}
-	c := &(*Server)(h).count
+	c := &h.s.count
 	return &gomodbus.CommEventLogResponse{EventCount: uint16(min(c.events.Load(), 0xFFFF)), MessageCount: uint16(min(c.messages.Load(), 0xFFFF)), Events: []byte{}}, nil
 }
 
@@ -137,7 +137,7 @@ func (h *handler) HandleMaskWrite(ctx context.Context, req *gomodbus.MaskWriteRe
 	if err != nil {
 		return err
 	}
-	s := (*Server)(h)
+	s := h.s
 	sl, ok := cfg.tables[HoldingReg][int(req.Addr)]
 	if !ok || !sl.p.Writable || sl.p.span() != 1 {
 		return exErr(ExIllegalAddress)

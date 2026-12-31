@@ -4,11 +4,14 @@
 package modbusserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,9 +44,22 @@ type Limits struct {
 	Idle time.Duration
 	// Security is TLS with client certificates and their roles (zero: plain Modbus TCP).
 	Security Security
-	// Line is a serial port the server is also a Modbus RTU slave on (nil: none).
+	// Line is a serial port the server is also a slave on (nil: none).
 	Line *SerialLine
+	// UDP answers Modbus TCP's frames in UDP datagrams too, on the same port number.
+	UDP bool
+	// Tunnel answers a serial line's frames that come over the network (nil: none).
+	Tunnel *Tunnel
 }
+
+// Tunnel is a port answering the frames of a serial line carried over the network, as a serial-to-Ethernet converter
+// or a master's "RTU over TCP" sends them: rtu-tcp, rtu-udp or ascii-tcp.
+type Tunnel struct {
+	Kind string
+	Port int
+}
+
+var tunnelScheme = map[string]string{"rtu-tcp": "rtuovertcp", "rtu-udp": "rtuoverudp", "ascii-tcp": "asciiovertcp"}
 
 // DefaultLimits are a fresh gateway's.
 var DefaultLimits = Limits{MaxClients: 32, Idle: time.Hour}
@@ -82,9 +98,10 @@ type Server struct {
 
 	cmu sync.Mutex
 	ms  *gomodbus.Server
-	// rtu is the slave on a serial line (nil: none), and line its port.
-	rtu    *gomodbus.Server
-	line   string
+	// more are the servers beside Modbus TCP: over UDP, and of a serial line's frames over the network.
+	more []*gomodbus.Server
+	// units is sent to when the unit ids may have changed: a serial line opens again for the new ones.
+	units  chan struct{}
 	limits Limits
 	open   map[gomodbus.ConnectionID]string // each served connection's client address (cmu)
 }
@@ -94,7 +111,7 @@ func New(w Writer, log func(format string, a ...any)) *Server {
 	if log == nil {
 		log = func(string, ...any) {}
 	}
-	return &Server{w: w, log: log, values: map[string]Value{}, st: northbound.NewStats(), ssWriting: map[int]int{}, ssHeld: map[string]bool{}}
+	return &Server{w: w, log: log, values: map[string]Value{}, st: northbound.NewStats(), ssWriting: map[int]int{}, ssHeld: map[string]bool{}, units: make(chan struct{}, 1)}
 }
 
 // SetConfig replaces the map, the unit ids and the allowlist; a config that does not hold is refused and the old one kept.
@@ -103,6 +120,12 @@ func (s *Server) SetConfig(c Config) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		select {
+		case s.units <- struct{}{}:
+		default:
+		}
+	}()
 	defer s.endNotAllowed(cc)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -125,7 +148,7 @@ func (s *Server) SetConfig(c Config) error {
 // endNotAllowed ends the connections of clients outside an allowlist: they are refused when they connect again.
 func (s *Server) endNotAllowed(cc *compiled) {
 	s.cmu.Lock()
-	ms := s.ms
+	servers := s.servers()
 	var gone []gomodbus.ConnectionID
 	for id, addr := range s.open {
 		if a, err := net.ResolveTCPAddr("tcp", addr); err != nil || !cc.allowed(a) {
@@ -133,14 +156,25 @@ func (s *Server) endNotAllowed(cc *compiled) {
 		}
 	}
 	s.cmu.Unlock()
-	if ms == nil {
-		return
-	}
 	for _, id := range gone {
-		if ms.CloseConnection(id) {
+		if closeConnection(servers, id) {
 			s.log("ended a connection: its client is no longer on the allowlist")
 		}
 	}
+}
+
+// servers are those with connections of their own (cmu held).
+func (s *Server) servers() []*gomodbus.Server {
+	out := slices.Clone(s.more)
+	if s.ms != nil {
+		out = append(out, s.ms)
+	}
+	return out
+}
+
+// closeConnection ends the connection id on the server that has it.
+func closeConnection(servers []*gomodbus.Server, id gomodbus.ConnectionID) bool {
+	return slices.ContainsFunc(servers, func(ms *gomodbus.Server) bool { return ms.CloseConnection(id) })
 }
 
 func sameSunSpec(a, b SunSpec) bool {
@@ -237,7 +271,7 @@ func (s *Server) Start(addr string, lim Limits) (net.Addr, error) {
 		conf.TLSServerCert, conf.TLSClientCAs = &cert, cas
 		conf.Authorizer = s.authorizer(sec)
 	}
-	ms, err := gomodbus.NewServer(conf, (*handler)(s))
+	ms, err := gomodbus.NewServer(conf, &handler{s: s})
 	if err != nil {
 		return nil, err
 	}
@@ -250,24 +284,61 @@ func (s *Server) Start(addr string, lim Limits) (net.Addr, error) {
 	return ms.Addr(), nil
 }
 
-// Stop closes the listener, every client and the serial line, and returns once they are closed.
+// StartUDP answers Modbus TCP's frames, one a datagram, at addr until Stop, and gives the address it listens on.
+// Datagrams from a client not on the allowlist are not answered.
+func (s *Server) StartUDP(addr string) (net.Addr, error) {
+	return s.startMore(&gomodbus.ServerConfig{URL: "udp://" + addr}, &handler{s: s, datagrams: true})
+}
+
+// StartTunnel answers a serial line's frames that come over the network to host and t's port until Stop, and gives the
+// address it listens on. As a slave on a line does, it stays silent for a unit id that is not its own and for a
+// broadcast.
+func (s *Server) StartTunnel(host string, t Tunnel) (net.Addr, error) {
+	scheme := tunnelScheme[t.Kind]
+	if scheme == "" {
+		return nil, fmt.Errorf("serial frames over the network %q: rtu-tcp, rtu-udp or ascii-tcp", t.Kind)
+	}
+	conf := &gomodbus.ServerConfig{URL: scheme + "://" + net.JoinHostPort(host, strconv.Itoa(t.Port))}
+	udp := t.Kind == "rtu-udp"
+	if !udp {
+		conf.Timeout, conf.MaxClients, conf.MaxClientsPerHost = s.limits.Idle, uint(s.limits.MaxClients), uint(max(s.limits.MaxClientsPerHost, 0))
+		conf.AllowClient = gomodbus.ClientFilterFunc(s.allow)
+	}
+	return s.startMore(conf, &handler{s: s, serial: true, datagrams: udp})
+}
+
+func (s *Server) startMore(conf *gomodbus.ServerConfig, h *handler) (net.Addr, error) {
+	conf.Metrics, conf.Logger = (*events)(s), gomodbus.NopLogger()
+	ms, err := gomodbus.NewServer(conf, h)
+	if err != nil {
+		return nil, err
+	}
+	if err := ms.Start(); err != nil {
+		return nil, err
+	}
+	s.cmu.Lock()
+	s.more = append(s.more, ms)
+	s.cmu.Unlock()
+	return ms.Addr(), nil
+}
+
+// Stop closes the listeners and every client, and returns once they are closed.
 func (s *Server) Stop() {
 	s.cmu.Lock()
-	ms, rtu := s.ms, s.rtu
-	s.ms, s.rtu, s.line = nil, nil, ""
+	all := s.servers()
+	s.ms, s.more = nil, nil
 	s.cmu.Unlock()
-	if ms != nil {
+	for _, ms := range all {
 		_ = ms.Stop()
-	}
-	if rtu != nil {
-		_ = rtu.Stop()
 	}
 }
 
-// SerialLine is a serial port the server is also a Modbus RTU slave on, answering the same map: the port and its
+// SerialLine is a serial port the server is also a slave on, answering the same map: the port, its framing and its
 // character, and its flow control and RS-485 mode.
 type SerialLine struct {
-	Port     string `json:"port"`
+	Port string `json:"port"`
+	// Framing is how a message is sent on the line: rtu (the default) or ascii.
+	Framing  string `json:"framing"`
 	BaudRate int    `json:"baudRate"`
 	DataBits int    `json:"dataBits"`
 	Parity   string `json:"parity"` // none | even | odd
@@ -275,45 +346,124 @@ type SerialLine struct {
 	serialtext.Lines
 }
 
-// StartLine serves the map as a Modbus RTU slave on line until Stop.
-func (s *Server) StartLine(line SerialLine) error {
+// lineRetry is how long a serial port that failed, or is not there, is left before it is opened again.
+const lineRetry = 2 * time.Second
+
+// ServeLine serves the map as a Modbus slave on line until ctx ends, for the config's unit ids: it opens the port again
+// when it failed (a USB adapter unplugged) or was not there, and when the unit ids change. It returns an error only for
+// a line that can never be served.
+func (s *Server) ServeLine(ctx context.Context, line SerialLine) error {
+	if _, err := lineConfig(line, gomodbus.MustUnitIDSet(1)); err != nil {
+		return err
+	}
+	for ctx.Err() == nil {
+		s.mu.RLock()
+		units := lineUnits(s.cfg)
+		s.mu.RUnlock()
+		err := s.serveLine(ctx, line, units)
+		if ctx.Err() != nil || err == nil {
+			continue
+		}
+		s.Fail("the serial line: %v", err)
+		select {
+		case <-ctx.Done():
+		case <-s.units:
+		case <-time.After(lineRetry):
+		}
+	}
+	return nil
+}
+
+// serveLine serves the line for units until ctx ends or they change (nil), or it fails.
+func (s *Server) serveLine(ctx context.Context, line SerialLine, units gomodbus.UnitIDSet) error {
+	if units.IsEmpty() {
+		return errors.New("a slave on a serial line needs a unit id from 1 to 247")
+	}
+	conf, err := lineConfig(line, units)
+	if err != nil {
+		return err
+	}
+	conf.Metrics, conf.Logger = (*events)(s), gomodbus.NopLogger()
+	ms, err := gomodbus.NewServer(conf, &handler{s: s, serial: true})
+	if err != nil {
+		return err
+	}
+	if err := ms.Start(); err != nil {
+		return fmt.Errorf("cannot open the serial port %s (does it exist, and is another program using it?): %w", line.Port, err)
+	}
+	defer func() { _ = ms.Stop() }()
+	s.log("a Modbus %s slave on %s, unit ids %v", strings.ToUpper(cmp.Or(line.Framing, "rtu")), line.Port, units.IDs())
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	failed := make(chan error, 1)
+	go func() { failed <- ms.Wait(wctx) }()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-failed:
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("the serial port %s: %w", line.Port, err)
+		case <-s.units:
+			s.mu.RLock()
+			now := lineUnits(s.cfg)
+			s.mu.RUnlock()
+			if now != units {
+				return nil
+			}
+		}
+	}
+}
+
+func lineConfig(line SerialLine, units gomodbus.UnitIDSet) (*gomodbus.ServerConfig, error) {
 	if strings.TrimSpace(line.Port) == "" {
-		return errors.New("the serial line has no port")
+		return nil, errors.New("the serial line has no port")
+	}
+	framing := cmp.Or(line.Framing, "rtu")
+	if framing != "rtu" && framing != "ascii" {
+		return nil, fmt.Errorf("framing %q: rtu or ascii", line.Framing)
 	}
 	parity, ok := map[string]gomodbus.Parity{"": gomodbus.ParityEven, "even": gomodbus.ParityEven, "odd": gomodbus.ParityOdd, "none": gomodbus.ParityNone}[line.Parity]
 	if !ok {
-		return fmt.Errorf("parity %q: none, even or odd", line.Parity)
+		return nil, fmt.Errorf("parity %q: none, even or odd", line.Parity)
 	}
 	flow, err := line.Lines.Check()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if line.RS485 && flow == serial.FlowRTSCTS {
-		return errors.New("RS-485 mode drives RTS: flow control RTS/CTS cannot be used with it")
+		return nil, errors.New("RS-485 mode drives RTS: flow control RTS/CTS cannot be used with it")
 	}
 	var port serial.Config
 	line.Lines.Apply(&port)
-	ms, err := gomodbus.NewServer(&gomodbus.ServerConfig{
-		URL: "rtu://" + line.Port, Speed: uint(max(line.BaudRate, 0)), DataBits: uint(max(line.DataBits, 0)), Parity: parity,
+	return &gomodbus.ServerConfig{
+		URL: framing + "://" + line.Port, UnitIDs: units, Speed: uint(max(line.BaudRate, 0)), DataBits: uint(max(line.DataBits, 0)), Parity: parity,
 		StopBits: uint(max(line.StopBits, 0)), SerialFlowControl: port.FlowControl, SerialRS485: port.RS485,
-		Metrics: (*events)(s), Logger: gomodbus.NopLogger(),
-	}, (*handler)(s))
+	}, nil
+}
+
+// lineUnits are the unit ids a config answers on a serial line: the map's and the SunSpec device's that are slave
+// addresses (1 to 247).
+func lineUnits(cfg *compiled) gomodbus.UnitIDSet {
+	if cfg == nil {
+		return gomodbus.UnitIDSet{}
+	}
+	var ids []uint8
+	for u := range cfg.units {
+		if u >= 1 && u <= 247 {
+			ids = append(ids, uint8(u))
+		}
+	}
+	if cfg.ss != nil && cfg.ss.cfg.UnitID >= 1 && cfg.ss.cfg.UnitID <= 247 && !slices.Contains(ids, uint8(cfg.ss.cfg.UnitID)) {
+		ids = append(ids, uint8(cfg.ss.cfg.UnitID))
+	}
+	set, err := gomodbus.NewUnitIDSet(ids...)
 	if err != nil {
-		return err
+		return gomodbus.UnitIDSet{}
 	}
-	s.cmu.Lock()
-	s.line = line.Port
-	s.cmu.Unlock()
-	if err := ms.Start(); err != nil {
-		s.cmu.Lock()
-		s.line = ""
-		s.cmu.Unlock()
-		return fmt.Errorf("cannot open the serial port %s (does it exist, and is another program using it?): %w", line.Port, err)
-	}
-	s.cmu.Lock()
-	s.rtu = ms
-	s.cmu.Unlock()
-	return nil
+	return set
 }
 
 // allow: a client may connect when the allowlist has its address.
@@ -409,11 +559,31 @@ func (e *events) OnConnectionClosed(addr string) {
 }
 
 // handler answers go-modbus's requests from the map: a unit id the gateway does not answer is ExPathUnavailable.
-type handler Server
+type handler struct {
+	s *Server
+	// serial frames: a unit id that is not its own is another slave's, left unanswered.
+	serial bool
+	// datagrams have no connection to refuse: each one's sender is checked against the allowlist.
+	datagrams bool
+}
+
+// barred: the request came in a datagram of a client not on the allowlist.
+func (h *handler) barred(addr string) bool {
+	if !h.datagrams {
+		return false
+	}
+	a, err := netip.ParseAddrPort(addr)
+	return err != nil || !h.s.allow(net.TCPAddrFromAddrPort(a))
+}
 
 // begin counts a client's request and gives the map, or the error for a unit the gateway does not answer.
 func (h *handler) begin(addr string, unit uint8) (*compiled, error) {
-	s := (*Server)(h)
+	s := h.s
+	if h.barred(addr) {
+		s.st.Refuse()
+		s.Fail("refused a client at %s: not on the allowlist", hostOf(addr))
+		return nil, gomodbus.ErrNoResponse
+	}
 	s.st.Request(addr)
 	s.mu.RLock()
 	cfg := s.cfg
@@ -421,7 +591,7 @@ func (h *handler) begin(addr string, unit uint8) (*compiled, error) {
 	if cfg == nil || !cfg.units[int(unit)] {
 		// On a serial line a slave stays silent for another slave's unit id; a broadcast (unit 0) is served from the
 		// map and answered by no one.
-		if s.onLine(addr) {
+		if h.serial {
 			if cfg == nil || unit != 0 {
 				return nil, gomodbus.ErrNoResponse
 			}
@@ -431,13 +601,6 @@ func (h *handler) begin(addr string, unit uint8) (*compiled, error) {
 	}
 	s.count.served.Add(1)
 	return cfg, nil
-}
-
-// onLine: the request came on the serial line, not from a TCP client.
-func (s *Server) onLine(addr string) bool {
-	s.cmu.Lock()
-	defer s.cmu.Unlock()
-	return s.line != "" && addr == s.line
 }
 
 // Command carries out an action a person took on the card: "disconnect" ends a client's connection, named by the id
@@ -457,9 +620,9 @@ func (s *Server) Command(_ context.Context, cmd northbound.Command) (any, error)
 		return nil, fmt.Errorf("the command's id: %w", err)
 	}
 	s.cmu.Lock()
-	ms := s.ms
+	servers := s.servers()
 	s.cmu.Unlock()
-	if ms == nil || !ms.CloseConnection(gomodbus.ConnectionID(id)) {
+	if !closeConnection(servers, gomodbus.ConnectionID(id)) {
 		return nil, northbound.ErrNotFound
 	}
 	return map[string]any{"ended": true}, nil
@@ -467,11 +630,11 @@ func (s *Server) Command(_ context.Context, cmd northbound.Command) (any, error)
 
 // device is the SunSpec device when a request is for its unit id (the request counted), else nil.
 func (h *handler) device(addr string, unit uint8) *sunspec.Server {
-	s := (*Server)(h)
+	s := h.s
 	s.mu.RLock()
 	dev, ss := s.ss, s.ssCfg
 	s.mu.RUnlock()
-	if dev == nil || int(unit) != ss.cfg.UnitID {
+	if dev == nil || int(unit) != ss.cfg.UnitID || h.barred(addr) {
 		return nil
 	}
 	s.st.Request(addr)
@@ -487,7 +650,7 @@ func (h *handler) HandleCoils(ctx context.Context, req *gomodbus.CoilsRequest) (
 	if err != nil {
 		return nil, err
 	}
-	s := (*Server)(h)
+	s := h.s
 	if req.IsWrite {
 		return nil, exErr(s.writeBits(ctx, cfg, int(req.Addr), req.Args, hostOf(req.ClientAddr)))
 	}
@@ -503,7 +666,7 @@ func (h *handler) HandleDiscreteInputs(ctx context.Context, req *gomodbus.Discre
 	if err != nil {
 		return nil, err
 	}
-	bits, ex := (*Server)(h).readBits(cfg, DiscreteInput, int(req.Addr), int(req.Quantity))
+	bits, ex := h.s.readBits(cfg, DiscreteInput, int(req.Addr), int(req.Quantity))
 	return bits, exErr(ex)
 }
 
@@ -515,7 +678,7 @@ func (h *handler) HandleHoldingRegisters(ctx context.Context, req *gomodbus.Hold
 	if err != nil {
 		return nil, err
 	}
-	s := (*Server)(h)
+	s := h.s
 	if req.IsWrite {
 		return nil, exErr(s.writeRegs(ctx, cfg, int(req.Addr), req.Args, hostOf(req.ClientAddr)))
 	}
@@ -531,7 +694,7 @@ func (h *handler) HandleInputRegisters(ctx context.Context, req *gomodbus.InputR
 	if err != nil {
 		return nil, err
 	}
-	regs, ex := (*Server)(h).readRegs(cfg, InputRegister, int(req.Addr), int(req.Quantity))
+	regs, ex := h.s.readRegs(cfg, InputRegister, int(req.Addr), int(req.Quantity))
 	return regs, exErr(ex)
 }
 
@@ -541,7 +704,7 @@ func (h *handler) HandleReadWriteRegisters(ctx context.Context, req *gomodbus.Re
 	if err != nil {
 		return nil, err
 	}
-	s := (*Server)(h)
+	s := h.s
 	if ex := s.writeRegs(ctx, cfg, int(req.WriteAddr), req.WriteValues, hostOf(req.ClientAddr)); ex != 0 {
 		return nil, exErr(ex)
 	}

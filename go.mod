@@ -22,13 +22,13 @@ require (
 	github.com/otfabric/go-ieee20305/tlsccm v0.7.0
 	github.com/otfabric/go-knx v0.20.0
 	github.com/otfabric/go-mms v1.25.0
-	github.com/otfabric/go-modbus v1.33.0
+	github.com/otfabric/go-modbus v1.35.1
 	github.com/otfabric/go-ocpp v0.9.0
 	github.com/otfabric/go-opcua v1.55.0
 	github.com/otfabric/go-openadr v0.14.0
 	github.com/otfabric/go-profinet v0.33.0
 	github.com/otfabric/go-s7comm v0.26.1
-	github.com/otfabric/go-serial v0.6.0
+	github.com/otfabric/go-serial v0.7.0
 	github.com/otfabric/go-sunspec v0.18.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
@@ -64,8 +64,6 @@ replace github.com/otfabric/go-iec61850 => github.com/MatthewReed303/go-iec61850
 
 replace github.com/otfabric/go-knx => github.com/MatthewReed303/go-knx v0.14.1-0.20261209013951-4e16da3999c0
 
-replace github.com/otfabric/go-modbus => github.com/MatthewReed303/go-modbus v1.17.1-0.20261209200405-46d14f469858
-
 replace github.com/otfabric/go-openadr => github.com/MatthewReed303/go-openadr v0.14.1-0.20261209010132-7d1ad489dfa5
 
 replace github.com/otfabric/go-ieee20305 => github.com/MatthewReed303/go-ieee20305 v0.18.1-0.20261209031312-1e406b976993
@@ -79,3 +77,5 @@ replace github.com/otfabric/go-serial => github.com/MatthewReed303/go-serial v0.
 replace github.com/otfabric/go-bacnet => github.com/MatthewReed303/go-bacnet v0.10.1-0.20261218055527-f73599dafa51
 
 replace github.com/otfabric/go-ads => github.com/MatthewReed303/go-ads v1.0.1-0.20261231031916-640d6c455f8b
+
+replace github.com/otfabric/go-modbus => github.com/MatthewReed303/go-modbus v1.17.1-0.20261231080146-7a1fba09837e

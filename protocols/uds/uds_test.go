@@ -567,7 +567,7 @@ func TestBrowsing(t *testing.T) {
 		names("unit@7E0", map[string]string{"live@7E0": "Live data", "about@7E0": "About it", "faults@7E0": "Faults", "data@7E0": "Data identifiers"})
 		names("live@7E0", map[string]string{"pid:01": "Malfunction lamp", "pid:01/2": "Number of stored faults", "pid:04": "Engine load", "pid:05": "Coolant temperature", "pid:0C": "Engine speed", "pid:0D": "Vehicle speed"})
 		names("live@7E1", map[string]string{"pid:0C@7E1": "Engine speed"})
-		names("about@7E0", map[string]string{"did:F190": "Vehicle identification number", "info:02": "Vehicle identification number"})
+		names("about@7E0", map[string]string{"did:F190": "Vehicle identification number", "info:02": "Vehicle identification number (OBD-II)"})
 		names("faults@7E0", map[string]string{"faults:active": "Active faults", "faults:clear": "Clear the faults", "obd:stored:count": "Number of stored emissions faults"})
 		if n := browse("data@7E0"); len(n) != 256 || n["data:02@7E0"].Name != "0200 to 02FF" {
 			t.Errorf("%d blocks", len(n))
