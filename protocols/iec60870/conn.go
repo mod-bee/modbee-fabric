@@ -113,8 +113,8 @@ type Station interface {
 	CounterInterrogate(ctx context.Context, ca asdu.CommonAddr, request, freeze uint8) ([]*asdu.ASDU, error)
 	Read(ctx context.Context, ca asdu.CommonAddr, ioa asdu.IOA) (*asdu.ASDU, error)
 	ClockSync(ctx context.Context, ca asdu.CommonAddr, t time.Time) error
-	Command(ctx context.Context, ca asdu.CommonAddr, obj asdu.InformationObject) error
-	Deactivate(ctx context.Context, ca asdu.CommonAddr, obj asdu.InformationObject) error
+	// Send sends one ASDU; what the station answers comes to OnASDU.
+	Send(ctx context.Context, a *asdu.ASDU) error
 	Parameter(ctx context.Context, ca asdu.CommonAddr, obj asdu.InformationObject) error
 	TestCommand(ctx context.Context, ca asdu.CommonAddr) error
 	ResetProcess(ctx context.Context, ca asdu.CommonAddr, qualifier uint8) error
@@ -141,6 +141,8 @@ type Options struct {
 	Features Features
 	// Params are the ASDU's field sizes: the global common address and the largest common and object address follow.
 	Params asdu.Params
+	// Originator is the originator address of what the Conn sends itself.
+	Originator uint8
 	// Live is why the station counts as gone, or nil.
 	Live func() error
 	// Identity says how the station answers (drv.Conn's Identity).
@@ -165,6 +167,9 @@ type Conn struct {
 	selected map[string]*sequence
 	terms    map[int]func(*asdu.ASDU)
 	termID   int
+	// the commands the station owes an answer to, by station and object address
+	asked map[string]*asked
+	said  sync.Once // that this station confirms a cancel its own way
 
 	interrogating atomic.Int32 // interrogations under way (begin, end)
 	imu           sync.Mutex
@@ -274,6 +279,7 @@ func (c *Conn) OnASDU(a *asdu.ASDU) {
 		return
 	}
 	defer c.stored(a)
+	c.answers(a)
 	if a.Cause == asdu.CauseActivationTerm {
 		c.ended(a)
 	}

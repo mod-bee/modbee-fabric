@@ -12,6 +12,7 @@ package iec104
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -135,5 +136,38 @@ func TestRigCancel(t *testing.T) {
 		if got, _ := step(t, c, pb.CommandStep_OPERATE, it, v, sel.GetHandle(), 3*time.Second); got != "ACCEPTED FINISHED" {
 			t.Errorf("operate %v: %s", v, got)
 		}
+	}
+}
+
+// A cancelled select at both stations: one confirms it as the standard says (9), the other as an activation (7).
+func TestRigCancelAtBothStations(t *testing.T) {
+	for _, x := range []struct {
+		name, env, host, address string
+		command                  int
+		v                        any
+		w                        pb.WireType
+	}{
+		{"with 7", "IEC104_RIG_HOST", "172.30.77.17", "47/70", 71, uint64(2), pb.WireType_UINT8},
+		{"with 9", "IEC104_RIG_LIB60870", "172.30.77.27", "1/100", 510, true, pb.WireType_BOOL},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			c := rigStation(t, x.env, x.host)
+			it := item(1, x.address, x.w, fmt.Sprintf(`{"commandAddress":%d,"select":"yes","command":"%s"}`, x.command, map[bool]string{true: "single", false: "double"}[x.w == pb.WireType_BOOL]))
+			for range 2 { // the second select finds the point free
+				got, sel := step(t, c, pb.CommandStep_SELECT, it, x.v, "", 0)
+				if got != "SELECTED" {
+					t.Fatalf("select: %s", got)
+				}
+				if got, _ := step(t, c, pb.CommandStep_CANCEL, it, x.v, sel.GetHandle(), 0); got != "CANCELLED" {
+					t.Fatalf("cancel: %s", got)
+				}
+			}
+			time.Sleep(9 * time.Second) // past the time after which the line was ended
+			select {
+			case err := <-c.(interface{ Failed() <-chan error }).Failed():
+				t.Fatalf("the line ended: %v", err)
+			default:
+			}
+		})
 	}
 }

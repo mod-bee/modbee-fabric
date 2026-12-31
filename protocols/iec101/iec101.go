@@ -72,7 +72,7 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 		return nil, err
 	}
 	l := &station{cfg: c, rw: rw}
-	cn := iec60870.NewConn(c.App, iec60870.Options{Features: features, Params: p.ASDU, Live: l.silent, Identity: l.identity})
+	cn := iec60870.NewConn(c.App, iec60870.Options{Originator: uint8(c.Originator), Features: features, Params: p.ASDU, Live: l.silent, Identity: l.identity})
 	l.conn = cn
 	cfg := c.client(p)
 	cfg.Handler = cn.OnASDU

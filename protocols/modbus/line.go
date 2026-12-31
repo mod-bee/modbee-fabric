@@ -99,7 +99,7 @@ func openLine(ctx context.Context, e endpoint, o lineOptions, shared bool) (*lin
 	unanswered := &lost{}
 	conf := gomodbus.Config{
 		Metrics: unanswered, Dialer: drv.DialContext,
-		URL:     e.url, Speed: e.speed, DataBits: e.dataBits, Parity: e.parity, StopBits: e.stopBits, SerialVerifySettings: e.verify,
+		URL: e.url, Speed: e.speed, DataBits: e.dataBits, Parity: e.parity, StopBits: e.stopBits, SerialVerifySettings: e.verify,
 		SerialFlowControl: e.flow, SerialRS485: e.rs485,
 		Timeout: o.timeout, DialTimeout: o.timeout, TLSClientCert: e.cert, TLSRootCAs: e.roots, MaxConns: o.conns,
 		AllowedFunctionCodes: o.allowed, PDUTap: gomodbus.PDUTapFunc(trace),

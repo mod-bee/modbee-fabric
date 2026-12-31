@@ -63,7 +63,7 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 	}
 	l := &link{cfg: c}
 	var group *client.Group
-	o := iec60870.Options{Features: features, Params: ap, Live: l.silent, Identity: l.identity}
+	o := iec60870.Options{Originator: uint8(c.Originator), Features: features, Params: ap, Live: l.silent, Identity: l.identity}
 	if len(addrs) > 1 {
 		o.Switchover = func(ctx context.Context) error { return group.Switchover(ctx) }
 	}

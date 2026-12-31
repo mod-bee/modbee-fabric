@@ -50,10 +50,13 @@ func (s *lateStation) CounterInterrogate(context.Context, asdu.CommonAddr, uint8
 	return s.report(asdu.New(asdu.CauseCounterGeneral, 47, asdu.IntegratedTotal{IOA: 40, Value: 1000})), nil
 }
 
-func (s *lateStation) Command(_ context.Context, _ asdu.CommonAddr, o asdu.InformationObject) error {
+func (s *lateStation) Send(_ context.Context, a *asdu.ASDU) error {
 	s.mu.Lock()
-	s.sent = append(s.sent, o)
+	s.sent = append(s.sent, a.Objects[0])
 	s.mu.Unlock()
+	con := *a
+	con.Cause = asdu.CauseActivationCon
+	s.c.OnASDU(&con)
 	return nil
 }
 
@@ -61,9 +64,6 @@ func (s *lateStation) Read(context.Context, asdu.CommonAddr, asdu.IOA) (*asdu.AS
 	return nil, errors.New("no read")
 }
 func (s *lateStation) ClockSync(context.Context, asdu.CommonAddr, time.Time) error { return nil }
-func (s *lateStation) Deactivate(context.Context, asdu.CommonAddr, asdu.InformationObject) error {
-	return nil
-}
 func (s *lateStation) Parameter(context.Context, asdu.CommonAddr, asdu.InformationObject) error {
 	return nil
 }

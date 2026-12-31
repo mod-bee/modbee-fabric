@@ -139,3 +139,60 @@ func TestSelectOperateCancel(t *testing.T) {
 		t.Errorf("direct: %s %v", got, sel)
 	}
 }
+
+// unanswered: the station says nothing.
+const unanswered = asdu.Cause(63)
+
+// A cancel is confirmed with the cause 9, or by some stations with 7. An answer that says neither, and none at all, leave
+// that one command unknown: the line and its other points stand, and the station is asked nothing more at that address
+// until the answer came.
+func TestACancelAnsweredItsOwnWayCostsNoLine(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		asked asdu.Cause
+		as    asdu.Cause
+		sel   string
+		can   string
+	}{
+		{"9", asdu.CauseDeactivation, asdu.CauseDeactivationCon, "SELECTED", "CANCELLED"},
+		{"7", asdu.CauseDeactivation, asdu.CauseActivationCon, "SELECTED", "CANCELLED"},
+		{"5", asdu.CauseDeactivation, asdu.CauseRequest, "SELECTED", "FAILED driver/no-answer"},
+		{"no answer", asdu.CauseDeactivation, unanswered, "SELECTED", "FAILED driver/no-answer"},
+		{"a select with 9", asdu.CauseActivation, asdu.CauseDeactivationCon, "FAILED driver/no-answer", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := startStation(t)
+			c := dialStation(t, ts.port(), map[string]any{"timeoutMs": 500})
+			it := item(1, "47/13", pb.WireType_BOOL, `{"select":"yes"}`)
+			ts.answering(tc.asked, tc.as)
+			got, sel := step(t, c, pb.CommandStep_SELECT, it, true, "", 0)
+			if got != tc.sel {
+				t.Fatalf("select: %s", got)
+			}
+			if tc.can != "" {
+				if got, _ := step(t, c, pb.CommandStep_CANCEL, it, true, sel.GetHandle(), 0); got != tc.can {
+					t.Fatalf("cancel: %s", got)
+				}
+			}
+			time.Sleep(1200 * time.Millisecond) // past the time after which the line was ended
+			ts.answering(0, 0)
+			if st := writeOne(c, item(2, "47/12", pb.WireType_BOOL), drv.ToValue(2, true, 0)); !st.GetOk() {
+				t.Errorf("another point: %s", st.GetError())
+			}
+			if err := c.(interface{ Failed() <-chan error }); err != nil {
+				select {
+				case e := <-err.Failed():
+					t.Errorf("the line ended: %v", e)
+				default:
+				}
+			}
+			want := "FAILED driver/refused"
+			if tc.can == "CANCELLED" {
+				want = "SELECTED"
+			}
+			if got, _ := step(t, c, pb.CommandStep_SELECT, it, true, "", 0); got != want {
+				t.Errorf("selected again: %s, want %s", got, want)
+			}
+		})
+	}
+}

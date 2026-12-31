@@ -91,10 +91,7 @@ func (c *Conn) sel(ctx context.Context, s *sequence) error {
 	if !s.sel {
 		return nil
 	}
-	if err := c.st.Command(ctx, s.a.ca, s.object(true)); err != nil {
-		return answered("select", s, err)
-	}
-	return nil
+	return c.confirm(ctx, "select", s, asdu.CauseActivation, s.object(true))
 }
 
 // execute sends the command and, once the station confirmed it (`accepted`), waits for its end: the point reported in
@@ -130,8 +127,7 @@ func (c *Conn) execute(ctx context.Context, s *sequence, accepted func() error) 
 		}
 	})
 	defer unwatch()
-	if err := c.st.Command(ctx, s.a.ca, object); err != nil {
-		err = answered("execute", s, err)
+	if err := c.confirm(ctx, "execute", s, asdu.CauseActivation, object); err != nil {
 		if s.sel && drv.CauseOf(err).GetScheme() == scheme {
 			_ = c.deselect(context.WithoutCancel(ctx), s)
 		}
@@ -162,9 +158,7 @@ func (c *Conn) execute(ctx context.Context, s *sequence, accepted func() error) 
 
 // deselect deactivates the command: the station lets its selection go.
 func (c *Conn) deselect(ctx context.Context, s *sequence) error {
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.timeout())
-	defer cancel()
-	return answered("cancel", s, c.st.Deactivate(ctx, s.a.ca, s.object(true)))
+	return c.confirm(ctx, "cancel", s, asdu.CauseDeactivation, s.object(true))
 }
 
 // shownBy: a report shows what was commanded. A single or double command has arrived when the point is in its state (a
@@ -212,7 +206,7 @@ func answered(step string, s *sequence, err error) error {
 		}
 		return drv.Refusal(drv.CauseNoAnswer, "the station did not answer the %s", what)
 	}
-	if errors.Is(err, iec104.ErrPending) || errors.Is(err, telecontrol.ErrPending) {
+	if errors.Is(err, iec104.ErrBusy) || errors.Is(err, telecontrol.ErrBusy) {
 		return drv.Refusal(drv.CauseRefused, "nothing was sent to %s: the station has not answered an earlier command to it", s.a.key())
 	}
 	return refused(err)

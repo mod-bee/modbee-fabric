@@ -37,7 +37,8 @@ type testStation struct {
 	gis      int           // interrogations asked
 	slowGI   time.Duration // an interrogation's points are sent this long after it is confirmed
 	// moves, when set, is what the station does with a command it confirmed, in place of reporting the point at once.
-	moves func(s *server.Session, req *asdu.ASDU)
+	answersAs map[asdu.Cause]asdu.Cause // by the cause asked with; none: as the standard says
+	moves     func(s *server.Session, req *asdu.ASDU)
 }
 
 var stationTime = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
@@ -212,6 +213,13 @@ func (ts *testStation) read(s *server.Session, req *asdu.ASDU) {
 	_ = s.Reject(req, asdu.CauseUnknownIOA)
 }
 
+// answering has the station answer commands of a cause with another one, or not at all (unanswered).
+func (ts *testStation) answering(asked, as asdu.Cause) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.answersAs = map[asdu.Cause]asdu.Cause{asked: as}
+}
+
 func (ts *testStation) movesAs(f func(s *server.Session, req *asdu.ASDU)) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -227,7 +235,18 @@ func (ts *testStation) command(s *server.Session, req *asdu.ASDU) {
 		_ = s.Negative(req)
 		return
 	}
-	_ = s.Confirm(req)
+	ts.mu.Lock()
+	as := ts.answersAs[req.Cause]
+	ts.mu.Unlock()
+	switch as {
+	case 0:
+		_ = s.Confirm(req)
+	case unanswered:
+		return
+	default:
+		_ = s.Send(s.Context(), &asdu.ASDU{Type: req.Type, Cause: as, CommonAddr: req.CommonAddr, Objects: req.Objects})
+		return
+	}
 	ts.mu.Lock()
 	moves := ts.moves
 	ts.mu.Unlock()
