@@ -41,6 +41,9 @@ service DriverHost {
   // took, how it ended, for as long as the device tells it. A driver whose protocol has no selection answers a SELECT
   // with `device_held` false: whoever selects keeps the selection itself.
   rpc Command(CommandRequest) returns (stream CommandEvent);
+  // Answers once every write and command step of a connection that was under way when it was asked has ended in the
+  // driver, those their caller gave up included: nothing of them reaches the device afterwards.
+  rpc Settle(ConnectionRef) returns (Empty);
 }
 
 // `config_json`: the settings discovery starts from (a port, a BBMD); the protocol's own keys.
@@ -78,7 +81,8 @@ enum ByteOrder { ORDER_DEFAULT = 0; BIG = 1; LITTLE = 2; }
 message ProtocolInfo {
   string type = 1;                 // the connection type id, e.g. "modbus-tcp" or "plugin:acme.dnp3/dnp3"
   string label = 2;
-  repeated string operations = 3;  // "read", "write", "subscribe", "browse", "test", "select" (Command's steps are its protocol's own)
+  repeated string operations = 3;  // "read", "write", "subscribe", "browse", "test", "select" (Command's steps are its protocol's own),
+                                   // "alone" (WriteItem.alone is heeded, and Settle answers)
   string config_schema_json = 4;   // ConnectionConfigField[] (edge-contract), as JSON
   string tag_address_json = 5;     // TagAddressSpec (edge-contract), as JSON
 }
@@ -199,7 +203,11 @@ message Value {
 message ReadBatch { string connection_id = 1; repeated Item items = 2; uint32 timeout_ms = 3; }
 message ReadResult { repeated Value values = 1; }
 
-message WriteItem { Item item = 1; Value value = 2; }
+message WriteItem {
+  Item item = 1; Value value = 2;
+  bool alone = 3;                  // nothing beside this point may be written: refused (cause driver "shared") where the
+                                   // device takes it only with what lies beside it, as a bit of a word written whole
+}
 message WriteBatch {
   string connection_id = 1; repeated WriteItem items = 2; uint32 timeout_ms = 3; bool read_back = 4;
   CommandOptions options = 5;      // of the items that are commands (absent: the point's and the connection's own)

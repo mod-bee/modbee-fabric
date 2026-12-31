@@ -81,6 +81,10 @@ func (s *server) Write(ctx context.Context, in *pb.WriteBatch) (*pb.WriteResult,
 	return unary(s.h.Write(ctx, in))
 }
 
+func (s *server) Settle(ctx context.Context, in *pb.ConnectionRef) (*pb.Empty, error) {
+	return unary(s.h.Settle(ctx, in))
+}
+
 func (s *server) Health(ctx context.Context, in *pb.Empty) (*pb.HostHealth, error) {
 	return unary(s.h.Health(ctx, in))
 }

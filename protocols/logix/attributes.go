@@ -74,11 +74,20 @@ func (c *conn) readAttr(ctx context.Context, it *pb.Item, p point) (*pb.Value, e
 	return drv.ToValue(it.GetItemId(), v, now), nil
 }
 
-// writeAttr writes an attribute point; text keeps the string form the attribute holds.
-func (c *conn) writeAttr(ctx context.Context, p point, v any) error {
+// writeAttr writes an attribute point; text keeps the string form the attribute holds. A bit goes with the attribute read
+// before it, which `alone` does not allow.
+func (c *conn) writeAttr(ctx context.Context, p point, v any, alone bool) error {
 	var data []byte
 	var err error
 	if p.bit >= 0 {
+		if alone {
+			return problem{drv.Shared(p.String())}
+		}
+		done, err := c.bits.Take(ctx)
+		if err != nil {
+			return err
+		}
+		defer done()
 		on, err := drv.Truthy(v)
 		if err != nil {
 			return problem{err}
@@ -187,7 +196,7 @@ func (c *conn) writeParam(ctx context.Context, p point, v any) error {
 			return refuse("%v is above Param%d's most, %s", v, p.param, ep.Max)
 		}
 	}
-	return c.writeAttr(ctx, q, v)
+	return c.writeAttr(ctx, q, v, false)
 }
 
 // numeric is a written value as a float, and whether it was a bool.

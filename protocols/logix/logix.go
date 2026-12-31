@@ -255,7 +255,8 @@ type conn struct {
 	// a bit belongs to, and the tag lists by scope ("" for the controller's, "Program:Main" for a program's).
 	boolArrays map[string]bool
 	intSizes   map[string]int
-	noRMW      bool // the controller has no Read_Modify_Write_Tag: a bit is written with its whole integer
+	noRMW      bool     // the controller has no Read_Modify_Write_Tag: a bit is written with its whole integer
+	bits       drv.Turn // one integer read, changed and written back at a time
 	lists      map[string][]ablogix.Tag
 	lastReset  int64
 }
@@ -426,9 +427,9 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		}
 		switch p.kind {
 		case kindTag:
-			err = c.writeTag(ctx, it, p, v)
+			err = c.writeTag(ctx, it, p, v, w.GetAlone())
 		case kindAttr:
-			err = c.writeAttr(ctx, p, v)
+			err = c.writeAttr(ctx, p, v, w.GetAlone())
 		case kindParam:
 			err = c.writeParam(ctx, p, v)
 		case kindReset:
@@ -438,20 +439,31 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		default:
 			err = c.writeIO(ctx, p, v)
 		}
-		var why problem
-		switch {
-		case err == nil:
-			st.Ok = true
-		case refused(err), errors.As(err, &why):
-			st.Error = err.Error()
-		default:
+		if out[i], err = statusOf(it, err); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
 }
 
+// statusOf is what became of a write: its status, or the error that ended the connection.
+func statusOf(it *pb.Item, err error) (*pb.WriteStatus, error) {
+	st := &pb.WriteStatus{ItemId: it.GetItemId()}
+	var why problem
+	switch {
+	case err == nil:
+		st.Ok = true
+	case refused(err), errors.As(err, &why):
+		st.Error, st.Cause = err.Error(), drv.CauseOf(err)
+	default:
+		return nil, err
+	}
+	return st, nil
+}
+
 // problem is a written value that does not fit its point: the write is refused, the link is up.
 type problem struct{ error }
+
+func (p problem) Unwrap() error { return p.error }
 
 func refuse(format string, a ...any) error { return problem{fmt.Errorf(format, a...)} }

@@ -51,6 +51,13 @@ type Conn interface {
 	Close() error
 }
 
+// BitWriter is a Conn whose device can change one bit of an integer itself, nothing else touched. `done` false: this device
+// cannot, or not this point, and nothing was written; the host then writes the integer whole. A Conn that writes bits by
+// addresses of their own answers for them in Write: an item with `alone` it could only write whole is refused (Shared).
+type BitWriter interface {
+	WriteBit(ctx context.Context, it *pb.Item, on bool) (st *pb.WriteStatus, done bool, err error)
+}
+
 // Planner is a Conn that prepares the read of a fixed set of items once (their addresses parsed, their requests
 // packed) and reads by that plan at every scan. The host plans a scan class's items when the class starts and again
 // whenever the connection is dialled anew; a Conn that is not a Planner is asked to Read the items each scan.

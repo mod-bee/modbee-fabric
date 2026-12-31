@@ -53,8 +53,8 @@ type Config struct {
 	MaxRegisters int    `json:"maxRegisters"`
 	MaxBits      int    `json:"maxBits"`
 	Boundaries   string `json:"boundaries"`
-	// The write functions: CoilWrite single | multiple; RegisterWrite single | multiple | read-write; BitWrite
-	// read-modify-write | mask.
+	// The write functions: CoilWrite single | multiple; RegisterWrite single | multiple | read-write; BitWrite auto |
+	// mask | read-modify-write.
 	CoilWrite     string `json:"coilWrite"`
 	RegisterWrite string `json:"registerWrite"`
 	BitWrite      string `json:"bitWrite"`
@@ -257,7 +257,7 @@ func (p *Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error
 	if err != nil {
 		return nil, err
 	}
-	cn := &conn{p: p, line: ln, unit: unit, cfg: c, opts: opts, order: order{byteLittle: c.ByteOrder == "little", wordLittle: c.WordOrder == "little"}}
+	cn := &conn{p: p, line: ln, unit: unit, masks: masksOn(e.url), cfg: c, opts: opts, order: order{byteLittle: c.ByteOrder == "little", wordLittle: c.WordOrder == "little"}}
 	// UDP has no connection to fail: the device is there when it answers the health check (a refusal is an answer).
 	if c.Transport == "udp" {
 		if _, err := cn.ping(ctx); err != nil {
@@ -312,6 +312,9 @@ type conn struct {
 	order order
 	// sunspec: each unit's SunSpec model chain, as found.
 	sunspec sunspecDevices
+	// masks: the units that have Mask Write Register (22). bits: one register read, changed and written back at a time.
+	masks *maskWrites
+	bits  drv.Turn
 }
 
 func (c *conn) Close() error { return c.line.leave() }
@@ -425,12 +428,12 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 	for i, w := range items {
 		id := w.GetItem().GetItemId()
 		err := c.writeOne(ctx, w)
-		if err != nil && !refused(err) && !errors.Is(err, errRefused) {
+		if err != nil && !refused(err) && !errors.Is(err, errRefused) && drv.CauseOf(err) == nil {
 			return nil, err // the connection failed
 		}
 		out[i] = &pb.WriteStatus{ItemId: id, Ok: err == nil}
 		if err != nil {
-			out[i].Error = err.Error()
+			out[i].Error, out[i].Cause = err.Error(), drv.CauseOf(err)
 		}
 	}
 	return out, nil
@@ -490,7 +493,7 @@ func (c *conn) writeOne(ctx context.Context, w *pb.WriteItem) error {
 		if it.GetBitIndex() < 0 { // a register read as a bool (not 0): written 1 or 0
 			return c.writeRegs(ctx, u, a.Number, []uint16{map[bool]uint16{true: 1, false: 0}[on]})
 		}
-		return c.writeBit(ctx, u, a.Number, int(it.GetBitIndex()), on)
+		return c.writeBit(ctx, u, a.Number, int(it.GetBitIndex()), on, w.GetAlone())
 	}
 	regs, err := c.encode(it, v)
 	if err != nil {

@@ -309,6 +309,11 @@ func TestReadsSubscriptionsAndWritesOnABus(t *testing.T) {
 		t.Fatal("no stale report")
 	}
 
+	// A frame carries all its values: a value that may not take the others with it is not sent.
+	if st, err := c.Write(context.Background(), []*pb.WriteItem{{Item: speed, Value: drv.ToValue(1, uint64(1), 0), Alone: true}}); err != nil || st[0].GetCause().GetCode() != drv.CauseShared {
+		t.Fatalf("written alone: %v, %v", st, err)
+	}
+
 	// A write lays its value over the last frame and sends it, extended.
 	if st := write(t, c, speed, uint64(4242)); !st.GetOk() {
 		t.Fatalf("write: %v", st)

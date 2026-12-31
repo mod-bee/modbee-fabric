@@ -882,6 +882,11 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 			st.Error = err.Error()
 			continue
 		}
+		if w.GetAlone() && (p.kind == kindPDO || p.kind == kindPDOObject || p.kind == kindDrive) { // a PDO carries all its values
+			err := drv.Shared(it.GetAddress())
+			st.Error, st.Cause = err.Error(), drv.CauseOf(err)
+			continue
+		}
 		if err := c.write(ctx, p, x); err != nil {
 			if gone := c.gone(); gone != nil {
 				return nil, gone

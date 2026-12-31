@@ -30,6 +30,22 @@ func whole(it *pb.Item) *pb.Item {
 	return w
 }
 
+var unsigned = map[pb.WireType]pb.WireType{pb.WireType_INT8: pb.WireType_UINT8, pb.WireType_INT16: pb.WireType_UINT16, pb.WireType_INT32: pb.WireType_UINT32, pb.WireType_INT64: pb.WireType_UINT64}
+
+// BitsOf is the integer of a bit item to change that bit in: whole, and unsigned, so that its top bit is one like the
+// others.
+func BitsOf(it *pb.Item) *pb.Item {
+	w := proto.Clone(it).(*pb.Item)
+	w.BitIndex = -1
+	if u, ok := unsigned[w.GetWireType()]; ok && w.GetOptionsJson() == "" {
+		w.WireType = u
+	}
+	return w
+}
+
+// OnlyBit is a written value of BitsOf(it) with nothing set but the item's bit.
+func OnlyBit(it *pb.Item) (any, error) { return SetBit(uint64(0), int(it.GetBitIndex()), true) }
+
 func wholeItems(items []*pb.Item) []*pb.Item {
 	out := make([]*pb.Item, len(items))
 	for i, it := range items {

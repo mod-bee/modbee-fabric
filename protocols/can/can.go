@@ -526,6 +526,11 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 			st.Error = "the connection only listens to the bus (listenOnly)"
 			continue
 		}
+		if w.GetAlone() { // a frame carries all its values
+			err := drv.Shared(it.GetAddress())
+			st.Error, st.Cause = err.Error(), drv.CauseOf(err)
+			continue
+		}
 		ps, errs := c.points([]*pb.Item{it})
 		p := ps[0]
 		if errs[0] != nil {

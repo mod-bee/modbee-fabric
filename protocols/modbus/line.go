@@ -9,15 +9,16 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"math/bits"
 	"sync"
 	"time"
 
 	gomodbus "github.com/otfabric/go-modbus"
 	"github.com/otfabric/go-serial"
 
-	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
-
 	"github.com/mod-bee/modbee-fabric/protocols/serialtext"
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
+	"github.com/mod-bee/modbee-fabric/sdk/pb"
 )
 
 // A LINE is one go-modbus client that several gateway connections share: every Modbus RTU device on one serial port
@@ -164,9 +165,9 @@ func refused(err error) bool {
 	return false
 }
 
-// failed: an error that is not the device's own answer retires a shared line.
+// failed: an error that is neither the device's own answer nor a request called off retires a shared line.
 func (c *conn) failed(err error) error {
-	if err != nil && c.line.shared && !refused(err) {
+	if err != nil && c.line.shared && !refused(err) && !errors.Is(err, context.Canceled) {
 		c.line.retire()
 	}
 	if c.line.check != nil && !refused(err) {
@@ -230,16 +231,20 @@ func (c *conn) writeRegs(ctx context.Context, u uint8, first int, regs []uint16)
 }
 
 // writeBit sets or clears one bit of a holding register: with Mask Write Register (22), which the device applies on
-// its own, or by reading the register and writing it back.
-func (c *conn) writeBit(ctx context.Context, u uint8, first, bit int, on bool) error {
-	addr := uint16(first - 1)
-	if c.cfg.BitWrite == "mask" {
-		and, or := ^uint16(1<<bit), uint16(0)
-		if on {
-			or = 1 << bit
-		}
-		return c.failed(c.line.cl.MaskWriteRegister(ctx, u, addr, and, or))
+// its own, or, where the device has no such function or the connection says so, by reading the register and writing it
+// back, which `alone` does not allow.
+func (c *conn) writeBit(ctx context.Context, u uint8, first, bit int, on, alone bool) error {
+	if done, err := c.maskBit(ctx, u, first, uint16(1)<<bit, on); done || err != nil {
+		return err
 	}
+	if alone {
+		return drv.Shared(fmt.Sprintf("bit %d of holding-register:%d", bit, first))
+	}
+	done, err := c.bits.Take(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	cur, err := c.readRegs(ctx, u, HoldingReg, first, 1)
 	if err != nil {
 		return err
@@ -251,4 +256,138 @@ func (c *conn) writeBit(ctx context.Context, u uint8, first, bit int, on bool) e
 		reg &^= 1 << bit
 	}
 	return c.writeRegs(ctx, u, first, []uint16{reg})
+}
+
+// maskBit sets or clears the bits of mask in one holding register with Mask Write Register (22). Not done: the
+// connection writes registers whole, or this unit has answered that it has no such function; nothing was written then.
+func (c *conn) maskBit(ctx context.Context, u uint8, first int, mask uint16, on bool) (bool, error) {
+	if c.cfg.BitWrite == "read-modify-write" {
+		return false, nil
+	}
+	auto := c.cfg.BitWrite != "mask"
+	if auto && c.masks.without(u) {
+		return false, nil
+	}
+	or := uint16(0)
+	if on {
+		or = mask
+	}
+	err := c.line.cl.MaskWriteRegister(ctx, u, uint16(first-1), ^mask, or)
+	switch {
+	case auto && errors.Is(err, gomodbus.ErrIllegalFunction):
+		c.masks.set(u, masksNone)
+		return false, nil
+	case err == nil:
+		c.masks.set(u, masksWell)
+	case !refused(err) && !errors.Is(err, context.Canceled):
+		c.masks.silent(u)
+	}
+	return err == nil, c.failed(err)
+}
+
+// maskWrites is what the units on one line have shown of Mask Write Register (22). Some devices leave a function they do
+// not know unanswered: a unit that never answered it and was silent twice is taken to lack it. It outlives a connection,
+// as an unanswered request ends one.
+type maskWrites struct {
+	mu    sync.Mutex
+	units map[uint8]int
+}
+
+const (
+	masksWell   = -1 // it answered
+	silentLimit = 2
+	masksNone   = 100 // it said that it has no such function
+)
+
+var (
+	masksMu sync.Mutex
+	masksOf = map[string]*maskWrites{}
+)
+
+// masksOn is what is known of the units at url. A unit that said it has no such function is asked again on every new
+// connection: another device may stand there.
+func masksOn(url string) *maskWrites {
+	masksMu.Lock()
+	defer masksMu.Unlock()
+	m := masksOf[url]
+	if m == nil {
+		m = &maskWrites{units: map[uint8]int{}}
+		masksOf[url] = m
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for u, n := range m.units {
+		if n == masksNone {
+			delete(m.units, u)
+		}
+	}
+	return m
+}
+
+func (m *maskWrites) set(u uint8, n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.units[u] = n
+}
+
+func (m *maskWrites) silent(u uint8) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.units[u] >= 0 {
+		m.units[u]++
+	}
+}
+
+func (m *maskWrites) without(u uint8) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.units[u] >= silentLimit
+}
+
+// WriteBit writes one bit of an integer in holding registers, wherever the point's byte and word order put it.
+func (c *conn) WriteBit(ctx context.Context, it *pb.Item, on bool) (*pb.WriteStatus, bool, error) {
+	a, _, err := validate(it)
+	if err != nil || a.Table != HoldingReg || c.cfg.ReadOnly || drv.Count(it) > 1 {
+		return nil, false, nil // refused, or written, as any other point
+	}
+	u, err := c.unitOf(a)
+	if err != nil {
+		return nil, false, nil
+	}
+	at, mask, ok := c.bitAt(it)
+	if !ok {
+		return nil, false, nil
+	}
+	done, err := c.maskBit(ctx, u, a.Number+at, mask, on)
+	switch {
+	case err == nil:
+		return &pb.WriteStatus{ItemId: it.GetItemId(), Ok: true}, done, nil
+	case refused(err):
+		return &pb.WriteStatus{ItemId: it.GetItemId(), Error: err.Error()}, true, nil
+	}
+	return nil, true, err
+}
+
+// bitAt is the register of the point's integer that holds its bit, counted from its first, and the bit there: the only
+// one that is set when only that bit of the integer is.
+func (c *conn) bitAt(it *pb.Item) (int, uint16, bool) {
+	one, err := drv.OnlyBit(it)
+	if err != nil {
+		return 0, 0, false
+	}
+	regs, err := c.encode(drv.BitsOf(it), one)
+	if err != nil {
+		return 0, 0, false
+	}
+	at, mask := -1, uint16(0)
+	for i, r := range regs {
+		if r == 0 {
+			continue
+		}
+		if at >= 0 || bits.OnesCount16(r) != 1 {
+			return 0, 0, false // not a plain integer (BCD, sign and magnitude)
+		}
+		at, mask = i, r
+	}
+	return at, mask, at >= 0
 }

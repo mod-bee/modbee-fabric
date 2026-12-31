@@ -240,7 +240,8 @@ func TestWriteFunctions(t *testing.T) {
 		{nil, item(2, "holding-register:10", pb.WireType_UINT32), 7.0, []string{"u1 fc16 9+2"}},
 		{[]any{"registerWrite", "multiple"}, item(2, "holding-register:10", pb.WireType_UINT16), 7.0, []string{"u1 fc16 9+1"}},
 		{[]any{"registerWrite", "read-write"}, item(2, "holding-register:10", pb.WireType_UINT32), 7.0, []string{"u1 fc23 w9+2 r9+2"}},
-		{nil, bit, true, []string{"u1 fc3 19+1", "u1 fc6 19+1"}},
+		{nil, bit, true, []string{"u1 fc22 19 &ffef |0010"}},
+		{[]any{"bitWrite", "read-modify-write"}, bit, true, []string{"u1 fc3 19+1", "u1 fc6 19+1"}},
 		{[]any{"bitWrite", "mask"}, bit, false, []string{"u1 fc22 19 &ffef |0000"}},
 		{nil, item(4, "3.holding-register:1", pb.WireType_UINT16), 9.0, []string{"u3 fc6 0+1"}},
 	} {

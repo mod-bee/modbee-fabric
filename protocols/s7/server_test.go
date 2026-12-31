@@ -19,6 +19,21 @@ import (
 // timer and counter writes, the PDU it grants), with DB1, merkers, outputs, T0..T3 and C0..C1.
 func libraryServer(t testing.TB, pdu int) (*server.Server, drv.Conn) {
 	t.Helper()
+	srv, addr := startServer(t, pdu)
+	c, err := New().Dial(context.Background(), configOf(addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return srv, c
+}
+
+func configOf(a net.Addr) string {
+	return fmt.Sprintf(`{"host":"127.0.0.1","port":%d,"rack":0,"slot":2,"timeoutMs":2000}`, a.(*net.TCPAddr).Port)
+}
+
+func startServer(t testing.TB, pdu int) (*server.Server, net.Addr) {
+	t.Helper()
 	srv, err := server.New(server.Config{MaxPDUSize: pdu})
 	if err != nil {
 		t.Fatal(err)
@@ -41,12 +56,7 @@ func libraryServer(t testing.TB, pdu int) (*server.Server, drv.Conn) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(context.Background(), ln) }()
 	t.Cleanup(func() { _ = srv.Close(); <-done })
-	c, err := New().Dial(context.Background(), fmt.Sprintf(`{"host":"127.0.0.1","port":%d,"rack":0,"slot":2,"timeoutMs":2000}`, ln.Addr().(*net.TCPAddr).Port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return srv, c
+	return srv, ln.Addr()
 }
 
 func TestS7AgainstTheLibraryServer(t *testing.T) {

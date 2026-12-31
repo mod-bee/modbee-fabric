@@ -35,6 +35,8 @@ type device struct {
 	stall int
 	// slow: how long the device takes over each answer.
 	slow time.Duration
+	// noMask: it has no Mask Write Register; muteMask: nor does it answer one.
+	noMask, muteMask bool
 }
 
 func (d *device) note(u uint8, fc gomodbus.FunctionCode, f string, a ...any) error {
@@ -112,8 +114,14 @@ func (d *device) HandleMaskWrite(_ context.Context, r *gomodbus.MaskWriteRequest
 	if err := d.note(r.UnitID, r.FunctionCode, "%d &%04x |%04x", r.Addr, r.AndMask, r.OrMask); err != nil {
 		return err
 	}
+	if d.muteMask {
+		time.Sleep(time.Second)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.noMask || d.muteMask {
+		return gomodbus.ErrIllegalFunction
+	}
 	d.holding[r.Addr] = d.holding[r.Addr]&r.AndMask | r.OrMask&^r.AndMask
 	return nil
 }

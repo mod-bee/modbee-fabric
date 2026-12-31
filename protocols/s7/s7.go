@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -466,6 +467,41 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		}
 	}
 	return out, nil
+}
+
+// WriteBit writes one bit of an integer as the bit of the byte it lies in, which the controller changes alone.
+func (c *conn) WriteBit(ctx context.Context, it *pb.Item, on bool) (*pb.WriteStatus, bool, error) {
+	whole := drv.BitsOf(it)
+	one, err := drv.OnlyBit(it)
+	if err != nil || drv.Count(it) > 1 {
+		return nil, false, nil // refused as any other point
+	}
+	addr, data, bit, err := prepareWrite(&pb.WriteItem{Item: whole, Value: drv.ToValue(it.GetItemId(), one, 0)})
+	if err != nil || bit != nil {
+		return nil, false, nil
+	}
+	at := -1
+	for i, b := range data {
+		if b == 0 {
+			continue
+		}
+		if at >= 0 || bits.OnesCount8(b) != 1 {
+			return nil, false, nil // not a plain integer (a BCD counter, a time)
+		}
+		at = i
+	}
+	if at < 0 || addr.Area == model.AreaTimer || addr.Area == model.AreaCounter {
+		return nil, false, nil
+	}
+	err = c.cl.WriteBit(ctx, model.BitAddress{Area: addr.Area, DBNumber: addr.DBNumber, ByteOffset: addr.Start + at, BitOffset: bits.TrailingZeros8(data[at])}, on)
+	if err != nil && !refused(err) && c.linkDown(err) {
+		return nil, true, err
+	}
+	st := &pb.WriteStatus{ItemId: it.GetItemId(), Ok: err == nil}
+	if err != nil {
+		st.Error = err.Error()
+	}
+	return st, true, nil
 }
 
 type bitWrite struct {

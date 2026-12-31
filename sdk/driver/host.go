@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/mod-bee/modbee-fabric/sdk/pb"
+
+	"google.golang.org/protobuf/proto"
 )
 
 // Host serves driver.proto for a set of protocols (one protocol family per process, D24): package grpchost serves it
@@ -74,7 +76,9 @@ func (h *Host) Capabilities(context.Context, *pb.Empty) (*pb.DriverCatalog, erro
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		cat.Protocols = append(cat.Protocols, h.protocols[n].Info())
+		info := proto.Clone(h.protocols[n].Info()).(*pb.ProtocolInfo)
+		info.Operations = append(info.Operations, "alone")
+		cat.Protocols = append(cat.Protocols, info)
 	}
 	return cat, nil
 }
@@ -408,6 +412,20 @@ func (h *Host) Write(ctx context.Context, b *pb.WriteBatch) (*pb.WriteResult, er
 	return &pb.WriteResult{Items: res}, nil
 }
 
+// Settle answers once the writes and command steps under way on a connection have ended.
+func (h *Host) Settle(ctx context.Context, ref *pb.ConnectionRef) (*pb.Empty, error) {
+	l, err := h.link(ref.GetConnectionId())
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case <-l.underWay.ended():
+		return &pb.Empty{}, nil
+	case <-ctx.Done():
+		return nil, hostError(Unavailable, ctx.Err().Error())
+	}
+}
+
 func withTimeout(ctx context.Context, ms uint32) (context.Context, context.CancelFunc) {
 	if ms == 0 {
 		ms = 10000
@@ -438,6 +456,10 @@ type link struct {
 	st      pb.LinkState
 	reason  string
 	cause   error // what the reason says, for its message key
+
+	underWay underWay
+	// bits: one read-change-write of an integer at a time, so that two bits of one word do not undo each other.
+	bits Turn
 }
 
 func newLink(spec *pb.ConnectionSpec, p Protocol, g *dialGate) *link {
@@ -667,6 +689,15 @@ func (l *link) fail(err error) {
 	}
 }
 
+// failWrite: a write failed, and the connection with it, unless the write was called off: what that left of the
+// connection, the next request shows.
+func (l *link) failWrite(ctx context.Context, err error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	l.fail(err)
+}
+
 func (l *link) stop() {
 	l.once.Do(func() {
 		l.cancel()
@@ -781,11 +812,12 @@ func (l *link) write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 }
 
 func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteStatus, error) {
+	defer l.underWay.enter()()
 	c, _ := l.current()
 	if c == nil {
 		return nil, fmt.Errorf("%s is not connected", l.spec.GetConnectionId())
 	}
-	// Bits of integers are read, changed and written back one at a time; the rest go to the driver together.
+	// Bits of integers go one at a time; the rest go to the driver together.
 	out := make([]*pb.WriteStatus, len(items))
 	var plain []*pb.WriteItem
 	var at []int
@@ -796,7 +828,7 @@ func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) ([]*pb.Write
 		}
 		st, err := l.writeBit(ctx, c, w)
 		if err != nil {
-			l.fail(err)
+			l.failWrite(ctx, err)
 			return nil, err
 		}
 		out[i] = st
@@ -804,7 +836,7 @@ func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) ([]*pb.Write
 	if len(plain) > 0 {
 		res, err := c.Write(ctx, plain)
 		if err != nil {
-			l.fail(err)
+			l.failWrite(ctx, err)
 			return nil, err
 		}
 		for j, i := range at {
@@ -816,8 +848,9 @@ func (l *link) writeAll(ctx context.Context, items []*pb.WriteItem) ([]*pb.Write
 	return out, nil
 }
 
-// writeBit writes one bit of an integer: the integer is read, the bit changed, the integer written. A refusal is the
-// item's status; an error is the connection's.
+// writeBit writes one bit of an integer: in the device where the protocol can (BitWriter), else the integer is read, the
+// bit changed and the integer written, which an item written alone does not allow. A refusal is the item's status; an
+// error is the connection's.
 func (l *link) writeBit(ctx context.Context, c Conn, w *pb.WriteItem) (*pb.WriteStatus, error) {
 	it := w.GetItem()
 	refused := func(format string, a ...any) *pb.WriteStatus {
@@ -831,7 +864,22 @@ func (l *link) writeBit(ctx context.Context, c Conn, w *pb.WriteItem) (*pb.Write
 	if err != nil {
 		return refused("%v", err), nil
 	}
-	wh := whole(it)
+	if b, ok := c.(BitWriter); ok {
+		st, done, err := b.WriteBit(ctx, it, on)
+		if err != nil || done {
+			return st, err
+		}
+	}
+	if w.GetAlone() {
+		err := Shared(it.GetAddress())
+		return &pb.WriteStatus{ItemId: it.GetItemId(), Error: err.Error(), Cause: CauseOf(err)}, nil
+	}
+	done, err := l.bits.Take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	wh := BitsOf(it)
 	cur, err := c.Read(ctx, []*pb.Item{wh})
 	if err != nil {
 		return nil, err

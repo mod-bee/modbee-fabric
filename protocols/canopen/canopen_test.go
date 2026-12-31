@@ -429,6 +429,11 @@ func TestPositionedPdoPoints(t *testing.T) {
 		t.Fatalf("three INTEGER16 from byte 4 of a classical PDO: %v", st)
 	}
 
+	// A PDO carries all its values: one that may not take the others with it is not sent.
+	if st, _ := c.Write(context.Background(), []*pb.WriteItem{{Item: item(1, "RECEIVE_PDO_1:5:2:UNSIGNED8", pb.WireType_UINT8), Value: drv.ToValue(1, uint64(9), 0), Alone: true}}); st[0].GetCause().GetCode() != drv.CauseShared {
+		t.Fatalf("written alone: %v", st)
+	}
+
 	// A positioned write changes only its own bytes (bits) of the PDO.
 	for _, step := range []struct {
 		address string

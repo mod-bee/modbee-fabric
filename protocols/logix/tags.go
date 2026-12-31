@@ -216,7 +216,7 @@ func one(v ablogix.Value, i int, w pb.WireType) (any, error) {
 
 // writeTag writes a tag point: a bit with Read-Modify-Write (the controller changes only it), a structure from JSON
 // of its members, anything else as its CIP type.
-func (c *conn) writeTag(ctx context.Context, it *pb.Item, p point, v any) error {
+func (c *conn) writeTag(ctx context.Context, it *pb.Item, p point, v any, alone bool) error {
 	if p.wire == pb.WireType_BOOL && p.base != "" && p.bit < 0 {
 		if err := c.learnBoolArrays(ctx, []point{p}, []int{0}); err != nil {
 			return err
@@ -224,12 +224,12 @@ func (c *conn) writeTag(ctx context.Context, it *pb.Item, p point, v any) error 
 	}
 	switch {
 	case p.bit >= 0:
-		return c.writeBit(ctx, p.tag, p.bit, v)
+		return c.writeBit(ctx, p.tag, p.bit, v, alone)
 	case c.boolArray(p):
 		if p.count > 1 {
 			return refuse("the elements of a BOOL array are written one by one")
 		}
-		return c.writeBit(ctx, fmt.Sprintf("%s[%d]", p.base, p.index/32), p.index%32, v)
+		return c.writeBit(ctx, fmt.Sprintf("%s[%d]", p.base, p.index/32), p.index%32, v, alone)
 	case p.wire == pb.WireType_JSON:
 		return c.writeJSON(ctx, p, v)
 	}
@@ -240,8 +240,23 @@ func (c *conn) writeTag(ctx context.Context, it *pb.Item, p point, v any) error 
 	return c.tags.Write(ctx, p.tag, val)
 }
 
-// writeBit sets or clears bit n of the integer at path with Read-Modify-Write Tag, after learning its size.
-func (c *conn) writeBit(ctx context.Context, path string, n int, v any) error {
+// WriteBit writes one bit of an integer tag that a point names by its place in it.
+func (c *conn) WriteBit(ctx context.Context, it *pb.Item, on bool) (*pb.WriteStatus, bool, error) {
+	p, err := parse(it)
+	if err != nil || p.kind != kindTag || p.bit >= 0 || p.count > 1 {
+		return nil, false, nil // refused, or written, as any other point
+	}
+	err = c.writeBit(ctx, p.tag, int(it.GetBitIndex()), on, true)
+	if cause := drv.CauseOf(err); cause != nil && cause.GetCode() == drv.CauseShared {
+		return nil, false, nil // written whole, where that is allowed
+	}
+	st, err := statusOf(it, err)
+	return st, true, err
+}
+
+// writeBit sets or clears bit n of the integer at path with Read-Modify-Write Tag, after learning its size. `alone`: by
+// no other way.
+func (c *conn) writeBit(ctx context.Context, path string, n int, v any, alone bool) error {
 	on, err := drv.Truthy(v)
 	if err != nil {
 		return problem{err}
@@ -277,6 +292,14 @@ func (c *conn) writeBit(ctx context.Context, path string, n int, v any) error {
 		c.noRMW = true
 		c.mu.Unlock()
 	}
+	if alone {
+		return problem{drv.Shared(fmt.Sprintf("%s.%d", path, n))}
+	}
+	done, err := c.bits.Take(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	// a controller without Read_Modify_Write_Tag (service not supported): the integer read, its bit changed, and
 	// written back whole; a change the controller makes to its other bits in between is lost
 	cur, err := c.tags.Read(ctx, path, 1)

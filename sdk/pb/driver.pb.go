@@ -662,12 +662,13 @@ func (*Empty) Descriptor() ([]byte, []int) {
 }
 
 type ProtocolInfo struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Type             string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"` // the connection type id, e.g. "modbus-tcp" or "plugin:acme.dnp3/dnp3"
-	Label            string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
-	Operations       []string               `protobuf:"bytes,3,rep,name=operations,proto3" json:"operations,omitempty"`                                       // "read", "write", "subscribe", "browse", "test", "select" (Command's steps are its protocol's own)
-	ConfigSchemaJson string                 `protobuf:"bytes,4,opt,name=config_schema_json,json=configSchemaJson,proto3" json:"config_schema_json,omitempty"` // ConnectionConfigField[] (edge-contract), as JSON
-	TagAddressJson   string                 `protobuf:"bytes,5,opt,name=tag_address_json,json=tagAddressJson,proto3" json:"tag_address_json,omitempty"`       // TagAddressSpec (edge-contract), as JSON
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Type       string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"` // the connection type id, e.g. "modbus-tcp" or "plugin:acme.dnp3/dnp3"
+	Label      string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	Operations []string               `protobuf:"bytes,3,rep,name=operations,proto3" json:"operations,omitempty"` // "read", "write", "subscribe", "browse", "test", "select" (Command's steps are its protocol's own),
+	// "alone" (WriteItem.alone is heeded, and Settle answers)
+	ConfigSchemaJson string `protobuf:"bytes,4,opt,name=config_schema_json,json=configSchemaJson,proto3" json:"config_schema_json,omitempty"` // ConnectionConfigField[] (edge-contract), as JSON
+	TagAddressJson   string `protobuf:"bytes,5,opt,name=tag_address_json,json=tagAddressJson,proto3" json:"tag_address_json,omitempty"`       // TagAddressSpec (edge-contract), as JSON
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -2018,6 +2019,7 @@ type WriteItem struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Item          *Item                  `protobuf:"bytes,1,opt,name=item,proto3" json:"item,omitempty"`
 	Value         *Value                 `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
+	Alone         bool                   `protobuf:"varint,3,opt,name=alone,proto3" json:"alone,omitempty"` // nothing beside this point may be written: refused (cause driver "shared") where the
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2064,6 +2066,13 @@ func (x *WriteItem) GetValue() *Value {
 		return x.Value
 	}
 	return nil
+}
+
+func (x *WriteItem) GetAlone() bool {
+	if x != nil {
+		return x.Alone
+	}
+	return false
 }
 
 type WriteBatch struct {
@@ -3211,10 +3220,11 @@ const file_driver_proto_rawDesc = "" +
 	"timeout_ms\x18\x03 \x01(\rR\ttimeoutMs\"=\n" +
 	"\n" +
 	"ReadResult\x12/\n" +
-	"\x06values\x18\x01 \x03(\v2\x17.modbee.driver.v1.ValueR\x06values\"f\n" +
+	"\x06values\x18\x01 \x03(\v2\x17.modbee.driver.v1.ValueR\x06values\"|\n" +
 	"\tWriteItem\x12*\n" +
 	"\x04item\x18\x01 \x01(\v2\x16.modbee.driver.v1.ItemR\x04item\x12-\n" +
-	"\x05value\x18\x02 \x01(\v2\x17.modbee.driver.v1.ValueR\x05value\"\xdc\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x17.modbee.driver.v1.ValueR\x05value\x12\x14\n" +
+	"\x05alone\x18\x03 \x01(\bR\x05alone\"\xdc\x01\n" +
 	"\n" +
 	"WriteBatch\x12#\n" +
 	"\rconnection_id\x18\x01 \x01(\tR\fconnectionId\x121\n" +
@@ -3354,7 +3364,7 @@ const file_driver_proto_rawDesc = "" +
 	"\bFINISHED\x10\x03\x12\r\n" +
 	"\tCANCELLED\x10\x04\x12\n" +
 	"\n" +
-	"\x06FAILED\x10\x052\xd6\a\n" +
+	"\x06FAILED\x10\x052\x9a\b\n" +
 	"\n" +
 	"DriverHost\x12H\n" +
 	"\fCapabilities\x12\x17.modbee.driver.v1.Empty\x1a\x1f.modbee.driver.v1.DriverCatalog\x12F\n" +
@@ -3369,7 +3379,8 @@ const file_driver_proto_rawDesc = "" +
 	"\vDiagnostics\x12\x1d.modbee.driver.v1.DiagRequest\x1a\x1b.modbee.driver.v1.DiagEvent0\x01\x12?\n" +
 	"\x06Health\x12\x17.modbee.driver.v1.Empty\x1a\x1c.modbee.driver.v1.HostHealth\x12S\n" +
 	"\bDiscover\x12!.modbee.driver.v1.DiscoverRequest\x1a\".modbee.driver.v1.DiscoveredDevice0\x01\x12M\n" +
-	"\aCommand\x12 .modbee.driver.v1.CommandRequest\x1a\x1e.modbee.driver.v1.CommandEvent0\x01b\x06proto3"
+	"\aCommand\x12 .modbee.driver.v1.CommandRequest\x1a\x1e.modbee.driver.v1.CommandEvent0\x01\x12B\n" +
+	"\x06Settle\x12\x1f.modbee.driver.v1.ConnectionRef\x1a\x17.modbee.driver.v1.Emptyb\x06proto3"
 
 var (
 	file_driver_proto_rawDescOnce sync.Once
@@ -3492,21 +3503,23 @@ var file_driver_proto_depIdxs = []int32{
 	9,  // 51: modbee.driver.v1.DriverHost.Health:input_type -> modbee.driver.v1.Empty
 	7,  // 52: modbee.driver.v1.DriverHost.Discover:input_type -> modbee.driver.v1.DiscoverRequest
 	32, // 53: modbee.driver.v1.DriverHost.Command:input_type -> modbee.driver.v1.CommandRequest
-	11, // 54: modbee.driver.v1.DriverHost.Capabilities:output_type -> modbee.driver.v1.DriverCatalog
-	14, // 55: modbee.driver.v1.DriverHost.Test:output_type -> modbee.driver.v1.TestResult
-	17, // 56: modbee.driver.v1.DriverHost.Browse:output_type -> modbee.driver.v1.BrowseNode
-	21, // 57: modbee.driver.v1.DriverHost.ValidateAddress:output_type -> modbee.driver.v1.AddressResult
-	22, // 58: modbee.driver.v1.DriverHost.Open:output_type -> modbee.driver.v1.LinkEvent
-	9,  // 59: modbee.driver.v1.DriverHost.Close:output_type -> modbee.driver.v1.Empty
-	26, // 60: modbee.driver.v1.DriverHost.Read:output_type -> modbee.driver.v1.ReadResult
-	30, // 61: modbee.driver.v1.DriverHost.Write:output_type -> modbee.driver.v1.WriteResult
-	37, // 62: modbee.driver.v1.DriverHost.Subscribe:output_type -> modbee.driver.v1.ValueBatch
-	39, // 63: modbee.driver.v1.DriverHost.Diagnostics:output_type -> modbee.driver.v1.DiagEvent
-	40, // 64: modbee.driver.v1.DriverHost.Health:output_type -> modbee.driver.v1.HostHealth
-	8,  // 65: modbee.driver.v1.DriverHost.Discover:output_type -> modbee.driver.v1.DiscoveredDevice
-	33, // 66: modbee.driver.v1.DriverHost.Command:output_type -> modbee.driver.v1.CommandEvent
-	54, // [54:67] is the sub-list for method output_type
-	41, // [41:54] is the sub-list for method input_type
+	12, // 54: modbee.driver.v1.DriverHost.Settle:input_type -> modbee.driver.v1.ConnectionRef
+	11, // 55: modbee.driver.v1.DriverHost.Capabilities:output_type -> modbee.driver.v1.DriverCatalog
+	14, // 56: modbee.driver.v1.DriverHost.Test:output_type -> modbee.driver.v1.TestResult
+	17, // 57: modbee.driver.v1.DriverHost.Browse:output_type -> modbee.driver.v1.BrowseNode
+	21, // 58: modbee.driver.v1.DriverHost.ValidateAddress:output_type -> modbee.driver.v1.AddressResult
+	22, // 59: modbee.driver.v1.DriverHost.Open:output_type -> modbee.driver.v1.LinkEvent
+	9,  // 60: modbee.driver.v1.DriverHost.Close:output_type -> modbee.driver.v1.Empty
+	26, // 61: modbee.driver.v1.DriverHost.Read:output_type -> modbee.driver.v1.ReadResult
+	30, // 62: modbee.driver.v1.DriverHost.Write:output_type -> modbee.driver.v1.WriteResult
+	37, // 63: modbee.driver.v1.DriverHost.Subscribe:output_type -> modbee.driver.v1.ValueBatch
+	39, // 64: modbee.driver.v1.DriverHost.Diagnostics:output_type -> modbee.driver.v1.DiagEvent
+	40, // 65: modbee.driver.v1.DriverHost.Health:output_type -> modbee.driver.v1.HostHealth
+	8,  // 66: modbee.driver.v1.DriverHost.Discover:output_type -> modbee.driver.v1.DiscoveredDevice
+	33, // 67: modbee.driver.v1.DriverHost.Command:output_type -> modbee.driver.v1.CommandEvent
+	9,  // 68: modbee.driver.v1.DriverHost.Settle:output_type -> modbee.driver.v1.Empty
+	55, // [55:69] is the sub-list for method output_type
+	41, // [41:55] is the sub-list for method input_type
 	41, // [41:41] is the sub-list for extension type_name
 	41, // [41:41] is the sub-list for extension extendee
 	0,  // [0:41] is the sub-list for field type_name

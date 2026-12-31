@@ -45,6 +45,7 @@ const (
 	DriverHost_Health_FullMethodName          = "/modbee.driver.v1.DriverHost/Health"
 	DriverHost_Discover_FullMethodName        = "/modbee.driver.v1.DriverHost/Discover"
 	DriverHost_Command_FullMethodName         = "/modbee.driver.v1.DriverHost/Command"
+	DriverHost_Settle_FullMethodName          = "/modbee.driver.v1.DriverHost/Settle"
 )
 
 // DriverHostClient is the client API for DriverHost service.
@@ -78,6 +79,9 @@ type DriverHostClient interface {
 	// took, how it ended, for as long as the device tells it. A driver whose protocol has no selection answers a SELECT
 	// with `device_held` false: whoever selects keeps the selection itself.
 	Command(ctx context.Context, in *CommandRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CommandEvent], error)
+	// Answers once every write and command step of a connection that was under way when it was asked has ended in the
+	// driver, those their caller gave up included: nothing of them reaches the device afterwards.
+	Settle(ctx context.Context, in *ConnectionRef, opts ...grpc.CallOption) (*Empty, error)
 }
 
 type driverHostClient struct {
@@ -266,6 +270,16 @@ func (c *driverHostClient) Command(ctx context.Context, in *CommandRequest, opts
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type DriverHost_CommandClient = grpc.ServerStreamingClient[CommandEvent]
 
+func (c *driverHostClient) Settle(ctx context.Context, in *ConnectionRef, opts ...grpc.CallOption) (*Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Empty)
+	err := c.cc.Invoke(ctx, DriverHost_Settle_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DriverHostServer is the server API for DriverHost service.
 // All implementations must embed UnimplementedDriverHostServer
 // for forward compatibility.
@@ -297,6 +311,9 @@ type DriverHostServer interface {
 	// took, how it ended, for as long as the device tells it. A driver whose protocol has no selection answers a SELECT
 	// with `device_held` false: whoever selects keeps the selection itself.
 	Command(*CommandRequest, grpc.ServerStreamingServer[CommandEvent]) error
+	// Answers once every write and command step of a connection that was under way when it was asked has ended in the
+	// driver, those their caller gave up included: nothing of them reaches the device afterwards.
+	Settle(context.Context, *ConnectionRef) (*Empty, error)
 	mustEmbedUnimplementedDriverHostServer()
 }
 
@@ -345,6 +362,9 @@ func (UnimplementedDriverHostServer) Discover(*DiscoverRequest, grpc.ServerStrea
 }
 func (UnimplementedDriverHostServer) Command(*CommandRequest, grpc.ServerStreamingServer[CommandEvent]) error {
 	return status.Error(codes.Unimplemented, "method Command not implemented")
+}
+func (UnimplementedDriverHostServer) Settle(context.Context, *ConnectionRef) (*Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method Settle not implemented")
 }
 func (UnimplementedDriverHostServer) mustEmbedUnimplementedDriverHostServer() {}
 func (UnimplementedDriverHostServer) testEmbeddedByValue()                    {}
@@ -555,6 +575,24 @@ func _DriverHost_Command_Handler(srv interface{}, stream grpc.ServerStream) erro
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type DriverHost_CommandServer = grpc.ServerStreamingServer[CommandEvent]
 
+func _DriverHost_Settle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConnectionRef)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DriverHostServer).Settle(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DriverHost_Settle_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DriverHostServer).Settle(ctx, req.(*ConnectionRef))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DriverHost_ServiceDesc is the grpc.ServiceDesc for DriverHost service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -589,6 +627,10 @@ var DriverHost_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Health",
 			Handler:    _DriverHost_Health_Handler,
+		},
+		{
+			MethodName: "Settle",
+			Handler:    _DriverHost_Settle_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

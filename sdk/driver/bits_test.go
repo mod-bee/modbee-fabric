@@ -59,3 +59,13 @@ func TestTheHostReadsAndWritesABitOfAnIntegerForEveryDriver(t *testing.T) {
 		t.Fatal("a bit took \"maybe\"")
 	}
 }
+
+func TestABitIsWrittenAloneOrNotAtAll(t *testing.T) {
+	c := &regConn{regs: map[string]int64{"R1": 0b1001}}
+	l := &link{spec: &pb.ConnectionSpec{ConnectionId: "c"}, conn: c}
+	w := &pb.WriteItem{Item: &pb.Item{ItemId: 7, Address: "R1", WireType: pb.WireType_INT16, BitIndex: 1}, Value: &pb.Value{V: &pb.Value_B{B: true}}, Alone: true}
+	res, err := l.write(context.Background(), []*pb.WriteItem{w})
+	if err != nil || res[0].GetOk() || res[0].GetCause().GetCode() != CauseShared || c.regs["R1"] != 0b1001 {
+		t.Fatalf("%v %v, register %b", res, err, c.regs["R1"])
+	}
+}

@@ -33,6 +33,8 @@ const (
 	CauseMismatch = "mismatch"
 	// CauseNotSelected: the selection named is not held here (it ran out, was cancelled, or the link was lost since).
 	CauseNotSelected = "not-selected"
+	// CauseShared: the device takes the point only together with what lies beside it, which may not be written.
+	CauseShared = "shared"
 	// CauseRefused: refused in words only.
 	CauseRefused = "refused"
 )
@@ -50,6 +52,11 @@ func (e *CommandError) Unwrap() error { return e.Err }
 func Refusal(code, format string, a ...any) error {
 	err := fmt.Errorf(format, a...)
 	return &CommandError{Cause: &pb.CommandCause{Scheme: CauseDriver, Code: code, Text: err.Error()}, Err: err}
+}
+
+// Shared refuses to write a point the device takes only together with what lies beside it.
+func Shared(address string) error {
+	return Refusal(CauseShared, "%s is written only together with what lies beside it", address)
 }
 
 // CauseOf is why err refused a command: its CommandError's cause, or nil when it carries none.
@@ -146,11 +153,16 @@ func (l *link) step(ctx context.Context, req *pb.CommandRequest, send func(*pb.C
 	if c == nil {
 		return fmt.Errorf("%s is not connected", id)
 	}
+	leave := l.underWay.enter()
+	defer leave()
 	ctx = WithOptions(withConnection(ctx, id), req.GetOptions())
 	Trace(id, "", nil, fmt.Sprintf("%s %s", req.GetStep(), req.GetCommand().GetItem().GetAddress()))
 	told := send
 	send = func(e *pb.CommandEvent) error {
 		Trace(id, "", nil, fmt.Sprintf("%s %s: %s", req.GetStep(), req.GetCommand().GetItem().GetAddress(), said(e)))
+		if e.GetStage() == pb.CommandStage_ACCEPTED {
+			leave() // what follows is only heard
+		}
 		return told(e)
 	}
 	var err error
