@@ -1,0 +1,252 @@
+// SPDX-FileCopyrightText: 2026 MR Electrical & Automation Ltd (ModBee)
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package j1939
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/otfabric/go-canbus/candb"
+
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
+	"github.com/mod-bee/modbee-fabric/sdk/pb"
+
+	"github.com/mod-bee/modbee-fabric/protocols/can"
+	"github.com/mod-bee/modbee-fabric/protocols/j1939bus"
+)
+
+// browseListen is how long a browse from the top hears the network first: most groups come every second or sooner.
+const browseListen = 1500 * time.Millisecond
+
+// usual are the devices that usually have an address.
+var usual = map[uint8]string{0: "Engine", 1: "Second engine", 3: "Transmission", 11: "Brakes", 17: "Cruise control", 23: "Instrument cluster",
+	33: "Body controller", 39: "Management computer", 49: "Cab controller", 61: "Exhaust emission controller", 249: "Diagnostic tool"}
+
+// onRequest are the groups devices often send only when they are asked.
+var onRequest = []uint32{65253, 65260, 65259, 65242, pgnDM2, 65257}
+
+var errFull = errors.New("the browse's limit is reached")
+
+type browser struct {
+	c           *conn
+	send        func(*pb.BrowseNode) error
+	limit, sent int
+}
+
+func (b *browser) node(n *pb.BrowseNode, depth int) error {
+	if b.limit > 0 && b.sent >= b.limit {
+		return errFull
+	}
+	b.sent++
+	if err := b.send(n); err != nil {
+		return err
+	}
+	if n.HasChildren && depth > 1 {
+		return b.children(n.Address, depth-1)
+	}
+	return nil
+}
+
+// Browse lists the devices on the network, the groups each has sent, and the values in them.
+func (c *conn) Browse(ctx context.Context, req *pb.BrowseRequest, send func(*pb.BrowseNode) error) error {
+	if err := c.gone(); err != nil {
+		return err
+	}
+	b := &browser{c: c, send: send, limit: int(req.GetLimit())}
+	parent := strings.TrimSpace(req.GetFrom())
+	if parent == "" {
+		if !c.cfg.ListenOnly && c.cfg.RequestMs > 0 {
+			var ks []from
+			for _, pgn := range append([]uint32{j1939bus.PGNAddressClaim}, onRequest...) {
+				ks = append(ks, from{pgn, anybody})
+			}
+			c.ask(ctx, ks)
+		}
+		t := time.NewTimer(browseListen)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	if err := b.children(parent, max(int(req.GetDepth()), 1)); !errors.Is(err, errFull) {
+		return err
+	}
+	return nil
+}
+
+func (b *browser) children(parent string, depth int) error {
+	switch {
+	case parent == "":
+		for _, d := range b.c.node.Peers() {
+			name := fmt.Sprintf("Device %d", d.Address)
+			if u := usual[d.Address]; u != "" {
+				name = fmt.Sprintf("%s (%d)", u, d.Address)
+			}
+			n := &pb.BrowseNode{Address: fmt.Sprintf("@%d", d.Address), Name: name, HasChildren: true}
+			if d.Claimed {
+				i := d.Name.Identity()
+				drv.Described(n, drv.Say("manufacturer {manufacturer}, function {function}, identity number {number}",
+					"manufacturer", i.Manufacturer, "function", i.Function, "number", i.IdentityNumber))
+			}
+			if err := b.node(n, depth); err != nil {
+				return err
+			}
+		}
+		return b.node(drv.Described(&pb.BrowseNode{Address: "bus", Name: "Bus", HasChildren: true}, drv.Say("the bus's state, error counters and frame counters")), depth)
+	case parent == "bus":
+		for _, name := range busValues {
+			w := pb.WireType_UINT64
+			if name == "state" {
+				w = pb.WireType_STRING
+			}
+			if err := b.node(&pb.BrowseNode{Address: "bus:" + name, Name: name, Parent: parent, Readable: true, WireType: w}, depth); err != nil {
+				return err
+			}
+		}
+		return b.node(&pb.BrowseNode{Address: "devices", Name: "devices", Parent: parent, Readable: true, WireType: pb.WireType_STRING}, depth)
+	case strings.HasPrefix(parent, "@"):
+		at, err := strconv.Atoi(parent[1:])
+		if err != nil {
+			return fmt.Errorf("%q has nothing under it to browse", parent)
+		}
+		return b.device(parent, at, depth)
+	}
+	p, err := parse(parent)
+	if err != nil || p.at == anybody || p.kind != kindGroup && p.kind != kindFaults {
+		return fmt.Errorf("%q has nothing under it to browse", parent)
+	}
+	return b.group(parent, p, depth)
+}
+
+// device lists the groups a device has sent.
+func (b *browser) device(parent string, at, depth int) error {
+	c := b.c
+	c.mu.Lock()
+	var heard []uint32
+	size := map[uint32]int{}
+	for k, m := range c.last {
+		if k.at == at && !network(k.pgn) {
+			heard = append(heard, k.pgn)
+			size[k.pgn] = len(m.data)
+		}
+	}
+	c.mu.Unlock()
+	slices.Sort(heard)
+	name := &pb.BrowseNode{Address: "name" + parent, Name: "Name", Parent: parent, Readable: true, WireType: pb.WireType_STRING}
+	if err := b.node(drv.Described(name, drv.Say("what the device says it is")), depth); err != nil {
+		return err
+	}
+	for _, pgn := range heard {
+		n := &pb.BrowseNode{Parent: parent, Readable: true}
+		switch pgn {
+		case pgnDM1, pgnDM2:
+			n.Address, n.Name, n.WireType, n.HasChildren = "dm1"+parent, "Active faults", pb.WireType_STRING, true
+			if pgn == pgnDM2 {
+				n.Address, n.Name = "dm2"+parent, "Previous faults"
+			}
+		default:
+			n.Address, n.Name, n.WireType = fmt.Sprintf("pgn:%d%s", pgn, parent), fmt.Sprintf("Group %d", pgn), pb.WireType_BYTES
+			m := messageOf(c.db, pgn)
+			if ps := parameters[pgn]; len(ps) > 0 {
+				n.Name, n.HasChildren = fmt.Sprintf("%s (%d)", ps[0].group, pgn), true
+			}
+			if m != nil {
+				n.Name, n.HasChildren = fmt.Sprintf("%s (%d)", m.Name, pgn), len(m.Signals) > 0
+			}
+			drv.Described(n, drv.Say("a group of {bytes} bytes", "bytes", size[pgn]))
+			n.Writable = !c.cfg.ListenOnly && j1939bus.ToOne(pgn)
+		}
+		if err := b.node(n, depth); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// group lists the values in a group: those of the database, and the ones known by their number.
+func (b *browser) group(parent string, p *point, depth int) error {
+	c := b.c
+	at := fmt.Sprintf("@%d", p.at)
+	if p.kind == kindFaults {
+		base := strings.TrimSuffix(p.String(), at)
+		for _, v := range []struct {
+			what, name string
+			wire       pb.WireType
+		}{{"count", "Number of faults", pb.WireType_UINT64}, {"stop", "Stop lamp", pb.WireType_BOOL}, {"warning", "Warning lamp", pb.WireType_BOOL},
+			{"malfunction", "Malfunction lamp", pb.WireType_BOOL}, {"protect", "Protect lamp", pb.WireType_BOOL}} {
+			if err := b.node(&pb.BrowseNode{Address: base + ":" + v.what + at, Name: v.name, Parent: parent, Readable: true, WireType: v.wire}, depth); err != nil {
+				return err
+			}
+		}
+		what := "active"
+		if p.pgn == pgnDM2 {
+			what = "previous"
+		}
+		return b.node(drv.Described(&pb.BrowseNode{Address: "clear:" + what + at, Name: "Clear these faults", Parent: parent, Readable: true, Writable: !c.cfg.ListenOnly, WireType: pb.WireType_BOOL},
+			drv.Say("written true: the device is asked to clear them")), depth)
+	}
+	writable := !c.cfg.ListenOnly && j1939bus.ToOne(p.pgn)
+	c.mu.Lock()
+	last := c.last[from{p.pgn, p.at}]
+	c.mu.Unlock()
+	if m := messageOf(c.db, p.pgn); m != nil {
+		for _, s := range m.Signals {
+			n := &pb.BrowseNode{Address: m.Name + "." + s.Name + at, Name: s.Name, Parent: parent, Readable: true, Writable: writable, WireType: signalWire(s),
+				Unit: s.Unit, Description: can.DescribeSignal(s)}
+			if err := b.node(n, depth); err != nil {
+				return err
+			}
+		}
+	}
+	for _, v := range parameters[p.pgn] {
+		n := &pb.BrowseNode{Address: fmt.Sprintf("spn:%d%s", v.spn, at), Name: v.name, Parent: parent, Readable: true, Writable: writable && v.field == 0, WireType: v.wire(), Unit: v.unit}
+		if texts := states[v.spn]; texts != nil {
+			n.ValueTexts = &pb.ValueTexts{Mode: "value"}
+			for i, t := range texts {
+				if t != "" {
+					n.ValueTexts.Entries = append(n.ValueTexts.Entries, &pb.ValueText{Value: strconv.Itoa(i), Text: t})
+				}
+			}
+		}
+		if _, err := v.take(n.WireType, last.data); errors.Is(err, ErrNone) {
+			drv.Described(n, drv.Say("SPN {number}, the device has no value for it now", "number", v.spn))
+		} else {
+			drv.Described(n, drv.Say("SPN {number}", "number", v.spn))
+		}
+		if err := b.node(n, depth); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// signalWire: two bits are a switch that may also say that it has no value, unless the database gives its values names.
+func signalWire(s *candb.Signal) pb.WireType {
+	if s.Length == 2 && !s.Signed && s.Factor == 1 && s.Offset == 0 && len(s.Values) == 0 {
+		return pb.WireType_BOOL
+	}
+	return can.SignalWire(s)
+}
+
+// Discover finds the gateway's CAN interfaces.
+func (Protocol) Discover(ctx context.Context, req *pb.DiscoverRequest, send func(*pb.DiscoveredDevice) error) error {
+	return can.New().Discover(ctx, req, func(d *pb.DiscoveredDevice) error {
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(d.ConfigJson), &cfg); err != nil {
+			return err
+		}
+		delete(cfg, "frames")
+		b, _ := json.Marshal(cfg)
+		d.ConfigJson = string(b)
+		return send(d)
+	})
+}

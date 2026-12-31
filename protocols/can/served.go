@@ -169,3 +169,48 @@ func (s *Served) Take(data []byte) (any, error) {
 	}
 	return decode(s.p, data)
 }
+
+// Layout is how a value lies in a payload that is no frame's (a J1939 message): from which byte, as which wire type.
+type Layout struct {
+	Offset, Count, Bit int
+	Wire               pb.WireType
+	Big                bool
+}
+
+func (l Layout) point() point {
+	return point{offset: l.Offset, wire: l.Wire, count: max(l.Count, 1), bit: l.Bit, little: !l.Big}
+}
+
+// Decode takes the value out of a payload.
+func (l Layout) Decode(data []byte) (any, error) { return decode(l.point(), data) }
+
+// Encode lays a value over a payload of at most limit bytes.
+func (l Layout) Encode(base []byte, v any, limit int) ([]byte, error) {
+	return encode(l.point(), base, v, limit)
+}
+
+// Active says whether a payload carries a signal: each multiplexer switch above it selects it.
+func Active(m *candb.Message, s *candb.Signal, data []byte) bool { return active(m, s, data) }
+
+// Switch is a multiplexed message's own multiplexer switch, nil for one that is not multiplexed.
+func Switch(m *candb.Message) *candb.Signal { return topSwitch(m) }
+
+// SignalValue is a signal's value in a payload as a wire type reads it.
+func SignalValue(s *candb.Signal, w pb.WireType, data []byte) (any, error) {
+	return signalValue(point{wire: w}, s, data)
+}
+
+// LaySignal lays a signal's value over a payload of its message.
+func LaySignal(m *candb.Message, s *candb.Signal, base []byte, v any) ([]byte, error) {
+	raw, err := rawOf(s, v)
+	if err != nil {
+		return nil, err
+	}
+	return setSignal(m, s, base, raw)
+}
+
+// SignalWire is the wire type a signal reads as by itself.
+func SignalWire(s *candb.Signal) pb.WireType { return signalWire(s) }
+
+// DescribeSignal is a signal as a browse shows it.
+func DescribeSignal(s *candb.Signal) string { return describe(s) }

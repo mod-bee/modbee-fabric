@@ -1,0 +1,139 @@
+# Parameters of SAE J1939 that engines, generators and vehicles send, as their makers' manuals publish them.
+# group	pgn	spn	name	byte	bit	bits	scale	offset	unit
+EEC1	61444	899	Engine torque mode	1	1	4	1	0	
+EEC1	61444	512	Driver's demand engine torque	2	1	8	1	-125	%
+EEC1	61444	513	Actual engine torque	3	1	8	1	-125	%
+EEC1	61444	190	Engine speed	4	1	16	0.125	0	rpm
+EEC1	61444	1675	Engine starter mode	7	1	4	1	0	
+EEC1	61444	2432	Engine demand torque	8	1	8	1	-125	%
+EEC2	61443	558	Accelerator pedal low idle switch	1	1	2	1	0	
+EEC2	61443	91	Accelerator pedal position	2	1	8	0.4	0	%
+EEC2	61443	92	Engine load at current speed	3	1	8	1	0	%
+EEC2	61443	974	Remote accelerator pedal position	4	1	8	0.4	0	%
+EEC3	65247	514	Nominal friction torque	1	1	8	1	-125	%
+EEC3	65247	515	Engine's desired operating speed	2	1	16	0.125	0	rpm
+ET1	65262	110	Engine coolant temperature	1	1	8	1	-40	°C
+ET1	65262	174	Fuel temperature	2	1	8	1	-40	°C
+ET1	65262	175	Engine oil temperature	3	1	16	0.03125	-273	°C
+ET1	65262	176	Turbocharger oil temperature	5	1	16	0.03125	-273	°C
+ET1	65262	52	Intercooler temperature	7	1	8	1	-40	°C
+EFLP1	65263	94	Fuel delivery pressure	1	1	8	4	0	kPa
+EFLP1	65263	98	Engine oil level	3	1	8	0.4	0	%
+EFLP1	65263	100	Engine oil pressure	4	1	8	4	0	kPa
+EFLP1	65263	101	Crankcase pressure	5	1	16	0.0078125	-250	kPa
+EFLP1	65263	109	Coolant pressure	7	1	8	2	0	kPa
+EFLP1	65263	111	Coolant level	8	1	8	0.4	0	%
+EFLP2	65243	164	Injection control pressure	1	1	16	0.00390625	0	MPa
+EFLP2	65243	157	Fuel rail pressure	3	1	16	0.00390625	0	MPa
+IC1	65270	81	Particulate filter intake pressure	1	1	8	0.5	0	kPa
+IC1	65270	102	Boost pressure	2	1	8	2	0	kPa
+IC1	65270	105	Intake manifold temperature	3	1	8	1	-40	°C
+IC1	65270	106	Air inlet pressure	4	1	8	2	0	kPa
+IC1	65270	107	Air filter differential pressure	5	1	8	0.05	0	kPa
+IC1	65270	173	Exhaust gas temperature	6	1	16	0.03125	-273	°C
+IC1	65270	112	Coolant filter differential pressure	8	1	8	0.5	0	kPa
+AMB	65269	108	Barometric pressure	1	1	8	0.5	0	kPa
+AMB	65269	170	Cab interior temperature	2	1	16	0.03125	-273	°C
+AMB	65269	171	Ambient air temperature	4	1	16	0.03125	-273	°C
+AMB	65269	172	Air inlet temperature	6	1	8	1	-40	°C
+AMB	65269	79	Road surface temperature	7	1	16	0.03125	-273	°C
+VEP1	65271	114	Net battery current	1	1	8	1	-125	A
+VEP1	65271	115	Alternator current	2	1	8	1	0	A
+VEP1	65271	167	Charging system voltage	3	1	16	0.05	0	V
+VEP1	65271	168	Battery voltage	5	1	16	0.05	0	V
+VEP1	65271	158	Battery voltage at the key switch	7	1	16	0.05	0	V
+HOURS	65253	247	Engine hours	1	1	32	0.05	0	h
+HOURS	65253	249	Engine revolutions	5	1	32	1000	0	
+LFC	65257	182	Trip fuel	1	1	32	0.5	0	L
+LFC	65257	250	Fuel used in total	5	1	32	0.5	0	L
+LFE	65266	183	Fuel rate	1	1	16	0.05	0	L/h
+LFE	65266	184	Fuel economy now	3	1	16	0.001953125	0	km/L
+LFE	65266	185	Fuel economy on average	5	1	16	0.001953125	0	km/L
+LFE	65266	51	Throttle position	7	1	8	0.4	0	%
+DD	65276	80	Washer fluid level	1	1	8	0.4	0	%
+DD	65276	96	Fuel level	2	1	8	0.4	0	%
+DD	65276	95	Fuel filter differential pressure	3	1	8	2	0	kPa
+DD	65276	99	Oil filter differential pressure	4	1	8	0.5	0	kPa
+DD	65276	38	Fuel level of the second tank	7	1	8	0.4	0	%
+AT1T1	65110	1761	Exhaust fluid tank level	1	1	8	0.4	0	%
+AT1T1	65110	3031	Exhaust fluid tank temperature	2	1	8	1	-40	°C
+TC	65245	104	Turbocharger oil pressure	1	1	8	4	0	kPa
+TC	65245	103	Turbocharger speed	2	1	16	4	0	rpm
+ET	65031	2433	Exhaust temperature right	1	1	16	0.03125	-273	°C
+ET	65031	2434	Exhaust temperature left	3	1	16	0.03125	-273	°C
+FD	65213	975	Fan speed wanted	1	1	8	0.4	0	%
+FD	65213	1639	Fan speed	3	1	16	0.125	0	rpm
+PTO	65264	90	Power takeoff oil temperature	1	1	8	1	-40	°C
+PTO	65264	186	Power takeoff speed	2	1	16	0.125	0	rpm
+ETC1	61442	560	Driveline engaged	1	1	2	1	0	
+ETC1	61442	573	Torque converter lockup engaged	1	3	2	1	0	
+ETC1	61442	574	Shift in process	1	5	2	1	0	
+ETC1	61442	191	Transmission output shaft speed	2	1	16	0.125	0	rpm
+ETC1	61442	522	Clutch slip	4	1	8	0.4	0	%
+ETC1	61442	161	Transmission input shaft speed	6	1	16	0.125	0	rpm
+ETC2	61445	524	Gear selected	1	1	8	1	-125	
+ETC2	61445	526	Gear ratio	2	1	16	0.001	0	
+ETC2	61445	523	Gear now	4	1	8	1	-125	
+TRF1	65272	123	Clutch pressure	1	1	8	16	0	kPa
+TRF1	65272	124	Transmission oil level	2	1	8	0.4	0	%
+TRF1	65272	126	Transmission filter differential pressure	3	1	8	2	0	kPa
+TRF1	65272	127	Transmission oil pressure	4	1	8	16	0	kPa
+TRF1	65272	177	Transmission oil temperature	5	1	16	0.03125	-273	°C
+EBC1	61441	563	Anti-lock braking active	1	5	2	1	0	
+EBC1	61441	521	Brake pedal position	2	1	8	0.4	0	%
+CCVS	65265	70	Parking brake switch	1	3	2	1	0	
+CCVS	65265	84	Wheel-based vehicle speed	2	1	16	0.00390625	0	km/h
+CCVS	65265	595	Cruise control active	4	1	2	1	0	
+CCVS	65265	597	Brake switch	4	5	2	1	0	
+CCVS	65265	598	Clutch switch	4	7	2	1	0	
+CCVS	65265	86	Cruise control set speed	6	1	8	1	0	km/h
+CCVS	65265	976	Power takeoff state	7	1	5	1	0	
+VD	65248	244	Trip distance	1	1	32	0.125	0	km
+VD	65248	245	Total distance	5	1	32	0.125	0	km
+VDHR	65217	917	Total distance, high resolution	1	1	32	0.005	0	km
+VDHR	65217	918	Trip distance, high resolution	5	1	32	0.005	0	km
+TCO1	65132	1624	Tachograph vehicle speed	7	1	16	0.00390625	0	km/h
+VDS	65256	165	Compass bearing	1	1	16	0.0078125	0	°
+VDS	65256	517	Speed by navigation	3	1	16	0.00390625	0	km/h
+VDS	65256	583	Pitch	5	1	16	0.0078125	-200	°
+VDS	65256	580	Altitude	7	1	16	0.125	-2500	m
+VP	65267	584	Latitude	1	1	32	0.0000001	-210	°
+VP	65267	585	Longitude	5	1	32	0.0000001	-210	°
+TD	65254	959	Seconds	1	1	8	0.25	0	s
+TD	65254	960	Minutes	2	1	8	1	0	min
+TD	65254	961	Hours	3	1	8	1	0	h
+TD	65254	963	Month	4	1	8	1	0	
+TD	65254	962	Day	5	1	8	0.25	0	d
+TD	65254	964	Year	6	1	8	1	1985	
+GAAC	65030	2440	Generator average line-line voltage	1	1	16	1	0	V
+GAAC	65030	2444	Generator average line-neutral voltage	3	1	16	1	0	V
+GAAC	65030	2436	Generator average frequency	5	1	16	0.0078125	0	Hz
+GAAC	65030	2448	Generator average current	7	1	16	1	0	A
+GTACP	65029	2452	Generator total real power	1	1	32	1	-2000000000	W
+GTACP	65029	2460	Generator total apparent power	5	1	32	1	-2000000000	VA
+GTACR	65028	2456	Generator total reactive power	1	1	32	1	-2000000000	var
+GTACR	65028	2464	Generator overall power factor	5	1	16	0.00006103515625	-1	
+GTACR	65028	2518	Generator overall power factor lagging	7	1	2	1	0	
+GTACE	65018	2468	Generator total energy exported	1	1	32	1	0	kWh
+GTACE	65018	2469	Generator total energy imported	5	1	32	1	0	kWh
+GPAAC	65027	2441	Generator phase A line-line voltage	1	1	16	1	0	V
+GPAAC	65027	2445	Generator phase A line-neutral voltage	3	1	16	1	0	V
+GPAAC	65027	2437	Generator phase A frequency	5	1	16	0.0078125	0	Hz
+GPAAC	65027	2449	Generator phase A current	7	1	16	1	0	A
+GPBAC	65024	2442	Generator phase B line-line voltage	1	1	16	1	0	V
+GPBAC	65024	2446	Generator phase B line-neutral voltage	3	1	16	1	0	V
+GPBAC	65024	2438	Generator phase B frequency	5	1	16	0.0078125	0	Hz
+GPBAC	65024	2450	Generator phase B current	7	1	16	1	0	A
+GPCAC	65021	2443	Generator phase C line-line voltage	1	1	16	1	0	V
+GPCAC	65021	2447	Generator phase C line-neutral voltage	3	1	16	1	0	V
+GPCAC	65021	2439	Generator phase C frequency	5	1	16	0.0078125	0	Hz
+GPCAC	65021	2451	Generator phase C current	7	1	16	1	0	A
+GPAACP	65026	2453	Generator phase A real power	1	1	32	1	-2000000000	W
+GPBACP	65023	2454	Generator phase B real power	1	1	32	1	-2000000000	W
+GPCACP	65020	2455	Generator phase C real power	1	1	32	1	-2000000000	W
+EOI	64914	3543	Engine operating state	1	1	4	1	0	
+TSC1	0	695	Engine speed or torque control asked for	1	1	2	1	0	
+TSC1	0	696	Conditions of the speed control asked for	1	3	2	1	0	
+TSC1	0	897	Priority of the control asked for	1	5	2	1	0	
+TSC1	0	898	Engine speed asked for	2	1	16	0.125	0	rpm
+TSC1	0	518	Engine torque asked for	4	1	8	1	-125	%
