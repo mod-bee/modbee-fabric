@@ -223,7 +223,7 @@ func (c Config) options() ([]client.Option, error) {
 		timeout = time.Duration(c.TimeoutMs) * time.Millisecond
 	}
 	rack, slot := c.rackSlot()
-	opts := []client.Option{client.WithPort(port), client.WithRackSlot(rack, slot), client.WithTimeout(timeout), client.WithRequestTimeout(timeout)}
+	opts := []client.Option{client.WithDialer(drv.DialContext), client.WithPort(port), client.WithRackSlot(rack, slot), client.WithTimeout(timeout), client.WithRequestTimeout(timeout)}
 	ct, ok := connectionTypes[strings.ToUpper(strings.TrimSpace(c.ConnectionType))]
 	if !ok {
 		return nil, fmt.Errorf("%q is not a connection type (PG, OP or S7)", c.ConnectionType)

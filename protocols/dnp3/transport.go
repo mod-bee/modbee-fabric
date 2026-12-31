@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"io"
 	"net"
 	"os"
@@ -44,6 +45,7 @@ func (c *conn) options() ([]client.Option, error) {
 		lk.KeepAlive = time.Duration(cfg.KeepAliveS) * time.Second
 	}
 	opts := []client.Option{
+		client.WithDialer(drv.Dialer{}),
 		client.WithAddresses(link.Address(own), link.Address(outstation)), client.WithResponseTimeout(c.timeout()),
 		client.WithStartup(startup), client.WithLink(lk), client.WithAutoEventPoll(cfg.AutoEventPoll),
 		client.WithHandler(c), client.WithStateHandler(c.onState), client.WithMetrics(requests{c: c}),

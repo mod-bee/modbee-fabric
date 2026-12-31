@@ -116,8 +116,7 @@ func (l Line) String() string {
 // Open opens the line: the serial port with its settings, or a TCP connection to the serial server.
 func (l Line) Open(ctx context.Context) (io.ReadWriteCloser, error) {
 	if l.Transport == "tcp" {
-		var d net.Dialer
-		c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(strings.TrimSpace(l.Host), strconv.Itoa(l.Port)))
+		c, err := drv.DialContext(ctx, "tcp", net.JoinHostPort(strings.TrimSpace(l.Host), strconv.Itoa(l.Port)))
 		if err != nil {
 			return nil, fmt.Errorf("cannot reach the serial server: %w", err)
 		}

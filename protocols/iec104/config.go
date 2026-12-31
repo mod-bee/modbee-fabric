@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"net"
 	"strconv"
 	"strings"
@@ -121,6 +122,7 @@ func (c Config) options() ([]client.Option, asdu.Params, error) {
 	}
 	ap.Location = loc
 	opts := []client.Option{
+		client.WithDialer(drv.Dialer{}),
 		client.WithParams(c.params()), client.WithASDUParams(ap), client.WithRequestTimeout(c.Timeout()),
 		client.WithOriginator(uint8(c.Originator)),
 	}

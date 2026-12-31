@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	drv "github.com/mod-bee/modbee-fabric/sdk/driver"
 	"net"
 	"strconv"
 	"strings"
@@ -142,6 +143,7 @@ func (c Config) check() error {
 func (c Config) dialOptions(doc *sclDoc) (iec.DialOptions, error) {
 	o := iec.DialOptions{IEDName: c.iedName(), Cache: iec.CacheLazy}
 	o.MMS.MMS.MaxPDUSize = c.MaxPDUSize
+	o.Dialer = drv.DialContext
 	o.MMS.RequestTimeout = c.timeout()
 	if doc != nil && doc.ap != nil {
 		if err := iec.ApplySCLAddress(&o.MMS, *doc.ap); err != nil {

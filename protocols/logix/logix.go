@@ -175,6 +175,7 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 		// The I/O connection outlives a lost session: it registers a new one to reopen.
 		opts = append(opts, client.WithAutoReconnect())
 	}
+	opts = append(opts, client.WithDialer(drv.Dialer{}))
 	cl, err := client.Dial(ctx, fmt.Sprintf("%s:%d", strings.TrimSpace(c.Host), c.Port), opts...)
 	if err != nil {
 		return nil, err

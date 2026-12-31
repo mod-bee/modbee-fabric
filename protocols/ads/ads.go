@@ -172,7 +172,7 @@ func (p *Protocol) connect(ctx context.Context, t target) (*conn, error) {
 // dial opens the line to a controller: asks for its Net ID where it is not given, and adds the route where it is
 // missing and a user of the controller is given.
 func dial(ctx context.Context, t target, single bool) (*connect.Connection, error) {
-	opts := []client.Option{client.WithRequestTimeout(t.timeout), client.WithLimits(client.Limits{Handles: maxHandles})}
+	opts := []client.Option{client.WithDialer(drv.DialContext), client.WithRequestTimeout(t.timeout), client.WithLimits(client.Limits{Handles: maxHandles})}
 	if t.local != (ams.NetID{}) {
 		opts = append(opts, client.WithLocalAddr(ams.Addr{NetID: t.local, Port: 33000}))
 	}
