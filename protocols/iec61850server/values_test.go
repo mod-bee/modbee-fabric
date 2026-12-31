@@ -13,7 +13,7 @@ import (
 // An unsigned variable (a PLC's UINT, UDINT, WORD…) arrives as an unsigned Go integer: it is served, not refused.
 func TestEncodeUnsignedValues(t *testing.T) {
 	for _, v := range []any{uint8(7), uint16(7), uint32(7), uint64(7), int8(7), int16(7), int32(7)} {
-		got, err := encode("INT32", v)
+		got, err := encode("INT32", "int", v)
 		if err != nil {
 			t.Fatalf("%T: %v", v, err)
 		}
@@ -21,7 +21,7 @@ func TestEncodeUnsignedValues(t *testing.T) {
 			t.Fatalf("%T: %d", v, i)
 		}
 	}
-	got, err := encode("INT32U", uint64(4_000_000_000))
+	got, err := encode("INT32U", "int", uint64(4_000_000_000))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestEncodeRefusesOutOfRange(t *testing.T) {
 		{"INT32U", uint64(1 << 32)},
 		{"Enum", int64(1 << 31)},
 	} {
-		if _, err := encode(c.bType, c.v); err == nil {
+		if _, err := encode(c.bType, "int", c.v); err == nil {
 			t.Errorf("%s %v was taken", c.bType, c.v)
 		}
 	}
@@ -53,7 +53,7 @@ func TestEncodeRefusesOutOfRange(t *testing.T) {
 		bType string
 		v     any
 	}{{"INT32", int64(-1 << 31)}, {"INT32", int64(1<<31 - 1)}, {"INT16U", 65535}, {"INT8", -128}} {
-		if _, err := encode(c.bType, c.v); err != nil {
+		if _, err := encode(c.bType, "int", c.v); err != nil {
 			t.Errorf("%s %v: %v", c.bType, c.v, err)
 		}
 	}
@@ -72,7 +72,7 @@ func TestDoublePointControl(t *testing.T) {
 			t.Fatalf("%v into %s: %v %v", c.ctl, c.dataType, v, ok)
 		}
 		// and it reads back as the same position
-		back, err := encode("Dbpos", v)
+		back, err := encode("Dbpos", c.dataType, v)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,6 +86,25 @@ func TestDoublePointControl(t *testing.T) {
 	}
 	if _, ok := position(mms.NewBoolean(true), "BOOLEAN", "int"); ok {
 		t.Fatal("a single-point control was taken as a position")
+	}
+}
+
+// An on/off tag's live value is 1 or 0: as a position it is on (10) or off (01), not the code 1 or 0.
+func TestAnOnOffTagIsAPosition(t *testing.T) {
+	for _, c := range []struct {
+		dataType string
+		v        any
+		code     byte
+	}{{"bool", 1.0, 2}, {"bool", 0.0, 1}, {"bool", true, 2}, {"bool", false, 1}, {"int", 0.0, 0}, {"int", 1.0, 1}, {"int", 2.0, 2}, {"int", 3.0, 3}} {
+		for _, bType := range []string{"Dbpos", "Tcmd"} {
+			v, err := encode(bType, c.dataType, c.v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bits, _ := v.BitString(); bits[0]>>6 != c.code {
+				t.Errorf("%s of %s %v is code %d, not %d", bType, c.dataType, c.v, bits[0]>>6, c.code)
+			}
+		}
 	}
 }
 

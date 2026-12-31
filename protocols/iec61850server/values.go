@@ -57,8 +57,8 @@ func number(v any) (float64, bool) {
 	return 0, false
 }
 
-// encode is a tag's value as the data attribute's basic type.
-func encode(bType string, v any) (*mms.Value, error) {
+// encode is the value of a tag of this data type as the data attribute's basic type.
+func encode(bType, dataType string, v any) (*mms.Value, error) {
 	if v == nil {
 		return nil, fmt.Errorf("no value")
 	}
@@ -78,11 +78,12 @@ func encode(bType string, v any) (*mms.Value, error) {
 	case "BOOLEAN":
 		return mms.NewBoolean(n != 0), nil
 	case "Dbpos", "Tcmd":
-		// A bool is off (01) or on (10); a number is the position's code (0 intermediate, 1 off, 2 on, 3 bad).
+		// An on/off tag (its live value is 1 or 0) is off (01) or on (10); a number is the position's code (0 intermediate,
+		// 1 off, 2 on, 3 bad).
 		code := int(n)
-		if b, isBool := v.(bool); isBool {
+		if _, isBool := v.(bool); isBool || dataType == "bool" {
 			code = 1
-			if b {
+			if n != 0 {
 				code = 2
 			}
 		}
