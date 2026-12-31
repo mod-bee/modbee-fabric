@@ -417,6 +417,21 @@ func TestADoubleBitIsOnOrOffAtItsEndsOnly(t *testing.T) {
 	}
 }
 
+// Read as a number it is the code the device told, in every position, and as good as its flags say.
+func TestADoubleBitReadAsANumberIsItsCode(t *testing.T) {
+	cn := &conn{last: map[string]report{}, listeners: map[int]func(string, report){}}
+	for _, code := range []app.DoubleBit{app.DoubleBitIntermediate, app.DoubleBitOff, app.DoubleBitOn, app.DoubleBitIndeterminate} {
+		for _, flags := range []app.Flags{app.FlagOnline, 0} {
+			want := qualityOf(flags, false)
+			cn.keep([]client.Measurement{{Index: 0, GV: app.G3V2, Value: app.DoubleBitBinary{Value: code, Flags: flags}}})
+			v := value(&pb.Item{WireType: pb.WireType_UINT8}, cn.last["dbi:0"])
+			if u, ok := v.GetV().(*pb.Value_U); !ok || u.U != uint64(code) || v.GetQuality() != want {
+				t.Errorf("%v with flags %v read as %v, want %d, %v", code, flags, v, code, want)
+			}
+		}
+	}
+}
+
 func TestValuesOfEachType(t *testing.T) {
 	for _, c := range []struct {
 		in   any

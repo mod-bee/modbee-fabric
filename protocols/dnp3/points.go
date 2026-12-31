@@ -86,11 +86,9 @@ func (c *conn) keep(ms []client.Measurement) {
 		case app.Binary:
 			c.store(k, v.Value, qualityOf(v.Flags, false), v.Time)
 		case app.DoubleBitBinary:
-			q := qualityOf(v.Flags, false)
-			if v.Value == app.DoubleBitIntermediate || v.Value == app.DoubleBitIndeterminate {
-				q = drv.QualityBad // moving, or both contacts at once: neither open nor closed
-			}
-			c.store(k, uint8(v.Value), q, v.Time)
+			// Its code as the device told it, 0 moving and 3 both contacts at once among them: a number has them, a
+			// bool has not (coerce). Whether the code can be trusted is for the flags to say.
+			c.store(k, uint8(v.Value), qualityOf(v.Flags, false), v.Time)
 		case app.Counter:
 			c.store(k, v.Value, qualityOf(v.Flags, false), v.Time)
 		case app.Analog:
