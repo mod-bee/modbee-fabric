@@ -51,7 +51,7 @@ type Protocol struct{}
 func New() *Protocol { return &Protocol{} }
 
 func (Protocol) Info() *pb.ProtocolInfo {
-	return &pb.ProtocolInfo{Type: "uds", Label: "UDS", Operations: []string{"read", "write", "subscribe", "test", "browse", "discover"}}
+	return &pb.ProtocolInfo{Type: "uds", Label: "UDS and OBD-II", Operations: []string{"read", "write", "subscribe", "test", "browse", "discover"}}
 }
 
 func (Protocol) Validate(it *pb.Item) (string, error) {
@@ -75,8 +75,8 @@ type Config struct {
 	NoPadding bool `json:"noPadding"`
 	// Session is the diagnostic session it is kept in (0, 1: the one it is in by itself).
 	Session uint8 `json:"session"`
-	// SecurityLevel unlocks it first (0: not): the odd number its seed is asked with. SecurityMethod makes the key from
-	// the seed with SecurityKey, hexadecimal digits: fixed, xor or add.
+	// SecurityMethod unlocks it before it is asked (none: not) and makes the key from the seed with SecurityKey,
+	// hexadecimal digits: fixed, xor or add. SecurityLevel is the odd number its seed is asked with (1).
 	SecurityLevel  uint8  `json:"securityLevel"`
 	SecurityMethod string `json:"securityMethod"`
 	SecurityKey    string `json:"securityKey"`
@@ -103,6 +103,12 @@ func (c *Config) check() error {
 	var err error
 	if c.unit, err = ParseID(c.Unit); err != nil {
 		return err
+	}
+	switch {
+	case c.SecurityMethod == "none":
+		c.SecurityLevel = 0
+	case c.SecurityMethod != "" && c.SecurityLevel == 0:
+		c.SecurityLevel = 1
 	}
 	switch {
 	case c.Session > 0x7E:

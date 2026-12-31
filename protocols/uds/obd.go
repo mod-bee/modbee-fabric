@@ -154,6 +154,24 @@ func Values() []Value {
 	return out
 }
 
+// Identifiers are the data identifiers ISO 14229-1 gives a meaning, and Vehicle what the emissions diagnostics know of a
+// vehicle: each by its number and its name.
+func Identifiers() []Value {
+	out := make([]Value, len(identifiers))
+	for i, k := range identifiers {
+		out[i] = Value{Number: fmt.Sprintf("%04X", k.id), Name: k.name}
+	}
+	return out
+}
+
+func Vehicle() []Value {
+	out := make([]Value, len(about))
+	for i, k := range about {
+		out[i] = Value{Number: fmt.Sprintf("%02X", k.info), Name: k.name}
+	}
+	return out
+}
+
 func livesOf(pid byte) []*live {
 	var out []*live
 	for i := range lives {
