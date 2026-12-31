@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/mod-bee/modbee-fabric/protocols/ads"
 	"github.com/mod-bee/modbee-fabric/protocols/bacnet"
 	"github.com/mod-bee/modbee-fabric/protocols/canopen"
 	"github.com/mod-bee/modbee-fabric/protocols/dnp3"
@@ -44,7 +45,7 @@ func builtIn(dir string) []driver.Protocol {
 	opcuadrv.SetApplication("ModBee PLC", "urn:modbee:plc:client", "urn:modbee:plc")
 	return []driver.Protocol{
 		opcuadrv.New(pki), opcuadrv.NewPubSub(pki),
-		logix.New(), profinet.New(), bacnet.New(), canopen.New(), s7.New(), dnp3.New(), iec104.New(),
+		logix.New(), profinet.New(), bacnet.New(), canopen.New(), s7.New(), ads.New(), dnp3.New(), iec104.New(),
 		iec101.New(), iec103.New(), iec61850.New(), iec61850.NewGOOSE(), iec61850.NewSV(), knx.New(),
 		snmp.New(),
 	}

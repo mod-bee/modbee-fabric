@@ -20,7 +20,7 @@ import (
 )
 
 // The client roles: the PLC reads and writes other devices (an OPC UA server, a Logix PLC, PROFINET IO devices, BACnet
-// controllers, CANopen nodes, S7 CPUs, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs, KNX group addresses, SNMP
+// controllers, CANopen nodes, S7 CPUs, Beckhoff controllers, DNP3 outstations, IEC 104 stations, IEC 61850 IEDs, KNX group addresses, SNMP
 // agents and their traps) and reads the GOOSE messages and Sampled Values streams of IEC 61850 devices, through the
 // gateway's drivers. One role per protocol
 // node; each device under it is one connection, its points rows of the list "points": a program variable, the device's
@@ -36,6 +36,7 @@ func init() {
 		"bacnet-client":             "bacnet",
 		"canopen-master":            "canopen",
 		"s7-client":                 "s7",
+		"ads-client":                "ads",
 		"dnp3-master":               "dnp3",
 		"iec104-client":             "iec-104",
 		"iec61850-client":           "iec-61850",
