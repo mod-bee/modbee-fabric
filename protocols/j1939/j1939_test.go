@@ -452,6 +452,27 @@ func TestBrowsing(t *testing.T) {
 	})
 }
 
+// Each level a person opens is a browse of its own, on a connection that has heard nothing yet.
+func TestBrowsingADeviceByItself(t *testing.T) {
+	onNetwork(t, map[string]any{}, func(t *testing.T, c *conn, e *engine) {
+		e.has[65260] = []byte("1HGCM82633A004352*")
+		go func() {
+			time.Sleep(time.Second)
+			e.send(pgnDM1, AppendFaults([]byte{0, 0xFF}, nil)...)
+		}()
+		got := map[string]string{}
+		if err := c.Browse(t.Context(), &pb.BrowseRequest{From: "@0", Depth: 1}, func(n *pb.BrowseNode) error {
+			got[n.Address] = n.Name
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got["dm1@0"] != "Faults now" || got["pgn:65260@0"] != "Vehicle identification (VI)" {
+			t.Errorf("%v", got)
+		}
+	})
+}
+
 func TestSettings(t *testing.T) {
 	for want, settings := range map[string]string{
 		"CAN interface is not set": `{}`, "0 to 253, not 254": `{"interface":"can0","address":254}`, "manufacturer code is 0 to 2047": `{"interface":"can0","manufacturer":2048}`,

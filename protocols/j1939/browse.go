@@ -22,7 +22,7 @@ import (
 	"github.com/mod-bee/modbee-fabric/protocols/j1939bus"
 )
 
-// browseListen is how long a browse from the top hears the network first: most groups come every second or sooner.
+// browseListen is how long a browse hears the network first: most groups come every second or sooner.
 const browseListen = 1500 * time.Millisecond
 
 // usual are the devices that usually have an address.
@@ -61,26 +61,83 @@ func (c *conn) Browse(ctx context.Context, req *pb.BrowseRequest, send func(*pb.
 	}
 	b := &browser{c: c, send: send, limit: int(req.GetLimit())}
 	parent := strings.TrimSpace(req.GetFrom())
-	if parent == "" {
-		if !c.cfg.ListenOnly && c.cfg.RequestMs > 0 {
-			var ks []from
-			for _, pgn := range append([]uint32{j1939bus.PGNAddressClaim}, onRequest...) {
-				ks = append(ks, from{pgn, anybody})
-			}
-			c.ask(ctx, ks)
-		}
-		t := time.NewTimer(browseListen)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-		}
+	if err := c.hear(ctx, parent, int(req.GetDepth())); err != nil {
+		return err
 	}
 	if err := b.children(parent, max(int(req.GetDepth()), 1)); !errors.Is(err, errFull) {
 		return err
 	}
 	return nil
+}
+
+// hear waits for what the browse is about to list: each browse has a connection of its own, which has heard nothing yet.
+// A device is asked for the groups it does not send by itself, and has the timeout for them.
+func (c *conn) hear(ctx context.Context, parent string, depth int) error {
+	var ks []from
+	at, err := strconv.Atoi(strings.TrimPrefix(parent, "@"))
+	switch {
+	case parent == "bus":
+		return nil
+	case parent == "":
+		ks = append(ks, from{j1939bus.PGNAddressClaim, anybody})
+		if depth > 1 {
+			for _, pgn := range onRequest {
+				ks = append(ks, from{pgn, anybody})
+			}
+		}
+	case strings.HasPrefix(parent, "@") && err == nil:
+		for _, pgn := range onRequest {
+			ks = append(ks, from{pgn, at})
+		}
+	default:
+		if p, err := parse(parent); err == nil && p.kind == kindGroup {
+			ks = append(ks, from{p.pgn, p.at})
+		}
+	}
+	listen := time.NewTimer(browseListen)
+	defer listen.Stop()
+	asks := !c.cfg.ListenOnly && c.cfg.RequestMs > 0
+	if asks {
+		c.ask(ctx, ks)
+	}
+	if one := len(ks) == 1 && ks[0].pgn != j1939bus.PGNAddressClaim; one || len(ks) == 0 {
+		return c.until(ctx, listen.C, ks, false) // one that refuses to be asked for it may still send it
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-listen.C:
+	}
+	if !asks || parent == "" {
+		return nil
+	}
+	late := time.NewTimer(c.timeout)
+	defer late.Stop()
+	return c.until(ctx, late.C, ks, true)
+}
+
+// until waits for the groups to have come, or been refused when that is an answer, no longer than the clock.
+func (c *conn) until(ctx context.Context, clock <-chan time.Time, ks []from, refusals bool) error {
+	for {
+		c.mu.Lock()
+		arrived, open := c.arrived, false
+		for _, k := range ks {
+			_, came := c.last[k]
+			_, no := c.refused[k]
+			open = open || !came && !(refusals && no)
+		}
+		c.mu.Unlock()
+		if !open {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-clock:
+			return nil
+		case <-arrived:
+		}
+	}
 }
 
 func (b *browser) children(parent string, depth int) error {
