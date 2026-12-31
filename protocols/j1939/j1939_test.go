@@ -228,7 +228,8 @@ func TestReadingAnEngine(t *testing.T) {
 		// These it only sends when it is asked, the last in several frames.
 		same(t, read(t, c, item(0, "spn:247@0", pb.WireType_FLOAT64), item(0, "spn:237@0", pb.WireType_STRING), item(0, "spn:588@0", pb.WireType_STRING), item(0, "spn:233@0", pb.WireType_STRING)),
 			50000.0, "1HGCM82633A004352", "SN 77", bad)
-		// One it does not have is refused at once, and not asked for again straight away.
+		// One it does not have is refused: the first read waits whether it comes all the same, the next does not, nor asks again.
+		same(t, read(t, c, item(0, "spn:96@0", pb.WireType_FLOAT32)), bad)
 		from := time.Now()
 		same(t, read(t, c, item(0, "spn:96@0", pb.WireType_FLOAT32)), bad)
 		if time.Since(from) > time.Second {
@@ -239,6 +240,12 @@ func TestReadingAnEngine(t *testing.T) {
 		if n := e.asks[65276]; n != 1 {
 			t.Errorf("a refused group was asked for %d times", n)
 		}
+		// One it refuses to be asked for, and sends on its own every second.
+		go func() {
+			time.Sleep(900 * time.Millisecond)
+			_ = e.node.Send(t.Context(), j1939bus.Message{PGN: 65266, Priority: 6, Dst: j1939bus.Broadcast, Data: []byte{200, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}})
+		}()
+		same(t, read(t, c, item(0, "spn:183@0", pb.WireType_FLOAT64)), 10.0)
 		same(t, read(t, c, item(0, "devices", pb.WireType_STRING), item(0, "name@0", pb.WireType_STRING), item(0, "bus:address", pb.WireType_UINT8), item(0, "name@9", pb.WireType_STRING)),
 			"0", "000000000140004D: manufacturer 10, function 0, identity number 77", uint64(200), bad)
 	})
@@ -311,6 +318,17 @@ func TestWriting(t *testing.T) {
 		if m := e.last(65262); m == nil || m.Dst != j1939bus.Broadcast || m.Data[0] != 100 {
 			t.Fatalf("to everybody: %+v", m)
 		}
+		// One the device sends too is read from its next message after a write; when none comes, it is what it sent last.
+		e.send(61184, 1, 0, 0, 0, 0, 0, 0, 0)
+		same(t, read(t, c, item(0, "pgn:61184:1@0", pb.WireType_INT16)), int64(1))
+		write("", map[string]any{"pgn:61184:1@0": 7.0})
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			_ = e.node.Send(t.Context(), j1939bus.Message{PGN: 61184, Priority: 6, Dst: j1939bus.Broadcast, Data: []byte{7, 0, 0, 0, 0, 0, 0, 0}})
+		}()
+		same(t, read(t, c, item(0, "pgn:61184:1@0", pb.WireType_UINT8)), uint64(7))
+		write("", map[string]any{"pgn:61184:1@0": 9.0})
+		same(t, read(t, c, item(0, "pgn:61184:1@0", pb.WireType_UINT8)), uint64(7))
 		write("0 to 8031.875", map[string]any{"spn:898@0": 9000.0})
 		write("without the device's address", map[string]any{"spn:110@0": 60.0})
 		write("the network's own", map[string]any{"pgn:60928@0": 1.0})

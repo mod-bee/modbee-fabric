@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -181,7 +182,7 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 		}
 	}
 	cn := &conn{cfg: c, db: db, timeout: defaultTimeout, up: canlink.Transports.Up, last: map[from]message{}, muxed: map[from]map[uint64]message{}, sent: map[from][]byte{},
-		watched: map[from]bool{}, asked: map[from]time.Time{}, refused: map[from]refusal{}, arrived: make(chan struct{}), listeners: map[int]func(j1939bus.Message){},
+		watched: map[from]bool{}, asked: map[from]time.Time{}, written: map[from]time.Time{}, refused: map[from]refusal{}, arrived: make(chan struct{}), listeners: map[int]func(j1939bus.Message){},
 		failed: make(chan error, 1)}
 	if c.TimeoutMs > 0 {
 		cn.timeout = time.Duration(c.TimeoutMs) * time.Millisecond
@@ -211,8 +212,9 @@ func (Protocol) Dial(ctx context.Context, configJSON string) (drv.Conn, error) {
 }
 
 type refusal struct {
-	err error
-	at  time.Time
+	err   error
+	first time.Time
+	at    time.Time
 }
 
 type conn struct {
@@ -234,6 +236,7 @@ type conn struct {
 	watched   map[from]bool
 	asked     map[from]time.Time
 	refused   map[from]refusal
+	written   map[from]time.Time // when a group was written that its device has not sent since
 	arrived   chan struct{}
 	listeners map[int]func(j1939bus.Message)
 	next      int
@@ -320,7 +323,12 @@ func (c *conn) where() string {
 func (c *conn) take(m j1939bus.Message) {
 	if pgn, err := j1939bus.Refusal(m); pgn != 0 && err != nil {
 		c.mu.Lock()
-		c.refused[from{pgn, int(m.Src)}] = refusal{err, time.Now()}
+		k, now := from{pgn, int(m.Src)}, time.Now()
+		r := refusal{err: err, first: now, at: now}
+		if before, ok := c.refused[k]; ok {
+			r.first = before.first
+		}
+		c.refused[k] = r
 		c.mu.Unlock()
 	}
 	if m.At.IsZero() {
@@ -345,6 +353,7 @@ func (c *conn) take(m j1939bus.Message) {
 		}
 		c.last[k] = msg
 		delete(c.refused, k)
+		delete(c.written, k)
 		if sw != nil {
 			if c.muxed[k] == nil {
 				c.muxed[k] = map[uint64]message{}
@@ -388,11 +397,22 @@ func (c *conn) valueOf(it *pb.Item, p *point, m message) *pb.Value {
 	if err != nil {
 		return drv.Bad(it.GetItemId(), drv.QualityBad, m.at.UnixMilli())
 	}
-	v := drv.ToValue(it.GetItemId(), x, m.at.UnixMilli())
+	v := drv.ToValue(it.GetItemId(), whole(x, it.GetWireType()), m.at.UnixMilli())
 	if c.old(m.at) {
 		v.Quality = drv.QualityStale
 	}
 	return v
+}
+
+// whole is a whole number, signed when the point is read as a signed one.
+func whole(x any, w pb.WireType) any {
+	switch w {
+	case pb.WireType_INT8, pb.WireType_INT16, pb.WireType_INT32, pb.WireType_INT64:
+		if n, ok := x.(uint64); ok && n <= math.MaxInt64 {
+			return int64(n)
+		}
+	}
+	return x
 }
 
 func (c *conn) points(items []*pb.Item) ([]*point, []error) {
@@ -430,7 +450,7 @@ func (c *conn) missing(ps []*point, errs []error) []from {
 			continue
 		}
 		k := from{p.pgn, p.at}
-		if m, ok := c.last[k]; ok && now.Sub(m.at) < every || now.Sub(c.asked[k]) < every || now.Sub(c.refused[k].at) < refusedFor {
+		if m, ok := c.last[k]; ok && now.Sub(m.at) < every && c.written[k].IsZero() || now.Sub(c.asked[k]) < every || now.Sub(c.refused[k].at) < refusedFor {
 			continue
 		}
 		c.asked[k] = now
@@ -454,6 +474,7 @@ func (c *conn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) 
 		return nil, err
 	}
 	ps, errs := c.points(items)
+	began := time.Now()
 	c.ask(ctx, c.missing(ps, errs))
 	deadline := time.NewTimer(c.timeout)
 	defer deadline.Stop()
@@ -469,11 +490,20 @@ func (c *conn) Read(ctx context.Context, items []*pb.Item) ([]*pb.Value, error) 
 			case errs[i] != nil:
 				out[i] = drv.Bad(it.GetItemId(), drv.QualityBad, time.Now().UnixMilli())
 			case p.carried():
+				k := from{p.pgn, p.at}
 				if m, ok := c.messageFor(p); ok {
+					// What was written is read from the device's next message; when none comes, its last one is what it has.
+					if !c.written[k].IsZero() && waiting {
+						open = true
+						continue
+					}
+					delete(c.written, k)
 					out[i] = c.valueOf(it, p, m)
-				} else if b, ok := c.sent[from{p.pgn, p.at}]; ok {
+				} else if b, ok := c.sent[k]; ok {
 					out[i] = c.valueOf(it, p, message{data: b, at: time.Now()})
-				} else if waiting && time.Since(c.refused[from{p.pgn, p.at}].at) > refusedFor {
+				} else if r := c.refused[k]; waiting && (!r.first.Before(began) || time.Since(r.at) > refusedFor) {
+					// A device that refuses to be asked for a group may still send it on its own: the read that asked first
+					// waits for that.
 					open = true
 				} else {
 					out[i] = drv.Bad(it.GetItemId(), drv.QualityBad, time.Now().UnixMilli())
@@ -508,7 +538,7 @@ func (c *conn) own(it *pb.Item, p *point) *pb.Value {
 	switch p.kind {
 	case kindBus:
 		if x := c.status(p.what); x != nil {
-			return drv.ToValue(it.GetItemId(), x, now)
+			return drv.ToValue(it.GetItemId(), whole(x, it.GetWireType()), now)
 		}
 	case kindClear:
 		return drv.ToValue(it.GetItemId(), false, now)
@@ -733,15 +763,20 @@ func (c *conn) Write(ctx context.Context, items []*pb.WriteItem) ([]*pb.WriteSta
 		if k.at != anybody {
 			to = uint8(k.at)
 		}
+		c.mu.Lock()
+		c.written[k] = time.Now() // before it is sent: the device's answer may be quick
+		c.mu.Unlock()
 		err := c.node.Send(ctx, j1939bus.Message{PGN: k.pgn, Priority: g.priority, Dst: to, Data: g.data})
 		if gone := c.gone(); err != nil && gone != nil {
 			return nil, gone
 		}
+		c.mu.Lock()
 		if err == nil {
-			c.mu.Lock()
 			c.sent[k] = g.data
-			c.mu.Unlock()
+		} else {
+			delete(c.written, k)
 		}
+		c.mu.Unlock()
 		for _, i := range g.items {
 			if err != nil {
 				out[i].Error = err.Error()
