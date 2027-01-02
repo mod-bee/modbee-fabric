@@ -74,10 +74,15 @@ var siteAddr, personAddr = netip.MustParseAddr("100.64.7.1"), netip.MustParseAdd
 
 func pair(t *testing.T, nets []Network, ports []Port) (*Site, *Client) {
 	t.Helper()
+	return pairOf(t, nets, ports, nil)
+}
+
+func pairOf(t *testing.T, nets []Network, ports []Port, services []Service) (*Site, *Client) {
+	t.Helper()
 	a, b := joined(t)
 	sk, _ := NewKey()
 	ck, _ := NewKey()
-	s, err := NewSite(SiteConfig{Key: sk, PeerKey: ck.Public(), Server: a, Address: siteAddr, PeerAddress: personAddr, Networks: nets, Ports: ports, Logf: t.Logf})
+	s, err := NewSite(SiteConfig{Key: sk, PeerKey: ck.Public(), Server: a, Address: siteAddr, PeerAddress: personAddr, Networks: nets, Ports: ports, Services: services, Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +124,7 @@ func TestASessionReachesTheDevicesOwnPortsAndNothingElseOnIt(t *testing.T) {
 	if _, err := c.Dial(ctx, "tcp", at(siteAddr.String(), shut)); err == nil {
 		t.Fatal("a port of the device that is not offered was reached")
 	}
-	if _, ok := s.target(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), open)); ok {
+	if _, ok := s.target("tcp", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), open)); ok {
 		t.Fatal("the device's loopback is reached by its own address")
 	}
 }
@@ -308,15 +313,15 @@ func TestTheDeviceIsReachedAtItsOfferedPortsOnlyByAnyOfItsAddresses(t *testing.T
 		"192.168.1.6:22": true, "10.0.0.3:22": true, "192.168.7.255:22": true,
 		"192.168.1.255:47808": false, "192.168.1.0:47808": false, "172.16.0.1:22": false,
 	} {
-		if _, ok := s.target(netip.MustParseAddrPort(to)); ok != want {
+		if _, ok := s.target("tcp", netip.MustParseAddrPort(to)); ok != want {
 			t.Errorf("%s is let through: %v", to, ok)
 		}
 	}
-	if to, _ := s.target(netip.MustParseAddrPort("192.168.1.5:5020")); to != "127.0.0.1:5020" {
+	if to, _ := s.target("tcp", netip.MustParseAddrPort("192.168.1.5:5020")); to != "127.0.0.1:5020" {
 		t.Errorf("by its own network the device is reached at %s, where it does not know the session", to)
 	}
 	interfaceAddrs = func() ([]net.Addr, error) { return nil, net.ErrClosed }
-	if _, ok := s.target(netip.MustParseAddrPort("192.168.1.6:22")); ok {
+	if _, ok := s.target("tcp", netip.MustParseAddrPort("192.168.1.6:22")); ok {
 		t.Error("the device does not know its own addresses, and lets everything through")
 	}
 }

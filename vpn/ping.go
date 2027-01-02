@@ -36,7 +36,7 @@ func (s *Site) ping(pkt []byte) bool {
 	}
 	to := ip.DestinationAddress()
 	if to != s.addr {
-		if _, broadcast, err := ownAddress(to); err != nil || broadcast || !s.reaches(to) {
+		if _, broadcast, err := ownAddress(to); err != nil || broadcast || !s.reaches(to) || s.services != nil {
 			return true
 		}
 	}

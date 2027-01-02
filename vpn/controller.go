@@ -44,6 +44,8 @@ type Offer struct {
 	Networks []Network
 	// Ports of the device itself.
 	Ports []Port
+	// Services are what may be used of the machines on Networks; nil: everything.
+	Services []Service
 	// Device is what the device goes by: its MQTT login's topic prefix. One with a Guard needs it.
 	Device string
 	// Host is the address the device reaches its MQTT broker at: where a server given as ":port" is.
@@ -90,15 +92,16 @@ type siteEnd interface {
 }
 
 type session struct {
-	id, who string
-	nets    []string
-	ports   []Port
-	site    siteEnd
-	state   string
-	until   time.Time
-	opened  time.Time
-	heard   time.Time
-	met     bool // the other end was there once
+	id, who  string
+	nets     []string
+	ports    []Port
+	services []Service
+	site     siteEnd
+	state    string
+	until    time.Time
+	opened   time.Time
+	heard    time.Time
+	met      bool // the other end was there once
 	// received so far, and when it last became more. left: when somebody who did not sign asked for its end; zero: nobody,
 	// or the other end was heard after that.
 	received uint64
@@ -391,7 +394,7 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 		return nil, refuse(CodeBusy, "%d people are connected already, as many as this device takes.", c.max)
 	}
 	now := c.now()
-	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: ports, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), opened: now, heard: now, came: now, stays: o.Stays, stop: make(chan struct{})}
+	s := &session{id: o.Session, who: o.Who, nets: cidrs(nets), ports: ports, services: of.Services, state: StateConnecting, until: now.Add(time.Duration(o.Seconds) * time.Second), opened: now, heard: now, came: now, stays: o.Stays, stop: make(chan struct{})}
 	c.sessions[o.Session] = s
 	c.mu.Unlock()
 
@@ -403,7 +406,7 @@ func (c *Controller) openSession(o Open) (*Opened, error) {
 	key, err := NewKey()
 	var site siteEnd
 	if err == nil {
-		site, err = c.open(SiteConfig{Key: key, PeerKey: peer, Server: server, Address: addr, PeerAddress: peerAddr, Networks: nets, Ports: ports, Logf: c.logf})
+		site, err = c.open(SiteConfig{Key: key, PeerKey: peer, Server: server, Address: addr, PeerAddress: peerAddr, Networks: nets, Ports: ports, Services: of.Services, Logf: c.logf})
 	}
 	c.mu.Lock()
 	still := c.sessions[o.Session] == s
@@ -603,9 +606,10 @@ func cidrs(nets []Network) []string {
 	return out
 }
 
-// covers says whether an offer still holds for a session: switched on, with every network and port the session reaches.
+// covers says whether an offer still holds for a session: switched on, with every network and port the session reaches
+// and the services it was opened with.
 func (o Offer) covers(s *session) bool {
-	if _, err := narrow(o.Networks, s.nets); err != nil || !o.Allowed {
+	if _, err := narrow(o.Networks, s.nets); err != nil || !o.Allowed || (o.Services == nil) != (s.services == nil) || !slices.Equal(o.Services, s.services) {
 		return false
 	}
 	for _, p := range s.ports {

@@ -57,24 +57,28 @@ type SiteConfig struct {
 	Address, PeerAddress netip.Addr
 	Networks             []Network
 	Ports                []Port
-	Logf                 func(string, ...any)
+	// Services are what may be used of the machines on Networks; nil: everything, a ping included.
+	Services []Service
+	Logf     func(string, ...any)
 }
 
 // Site is a session at the device: open from NewSite until Close.
 type Site struct {
 	addr netip.Addr
 	// from is the address the session's connections to the device itself come from (not valid: any).
-	from   netip.Addr
-	nets   []netip.Prefix
-	ports  map[uint16]bool
-	net    *netTun
-	dev    *device.Device
-	ctx    context.Context
-	cancel context.CancelFunc
-	logf   func(string, ...any)
-	pings  chan struct{}
-	udps   atomic.Int64
-	open   atomic.Int64
+	from  netip.Addr
+	nets  []netip.Prefix
+	ports map[uint16]bool
+	// services of the machines on nets; nil: every one.
+	services []Service
+	net      *netTun
+	dev      *device.Device
+	ctx      context.Context
+	cancel   context.CancelFunc
+	logf     func(string, ...any)
+	pings    chan struct{}
+	udps     atomic.Int64
+	open     atomic.Int64
 }
 
 // NewSite opens a session at the device.
@@ -83,7 +87,7 @@ func NewSite(c SiteConfig) (*Site, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Site{addr: c.Address, from: LocalSource(c.PeerAddress), nets: nets, ports: map[uint16]bool{}, logf: c.Logf, pings: make(chan struct{}, pingsAtOnce)}
+	s := &Site{addr: c.Address, from: LocalSource(c.PeerAddress), nets: nets, services: c.Services, ports: map[uint16]bool{}, logf: c.Logf, pings: make(chan struct{}, pingsAtOnce)}
 	if s.logf == nil {
 		s.logf = func(string, ...any) {}
 	}
@@ -186,8 +190,8 @@ func (s *Site) reaches(a netip.Addr) bool {
 
 // target is where a connection to an address and port of the tunnel goes, or false: not let through. The device itself
 // is reached at its offered ports only, and the same way by whichever of its addresses, so that its programs know the
-// session (LocalSource); a network's own and broadcast addresses are nobody's.
-func (s *Site) target(a netip.AddrPort) (string, bool) {
+// session (LocalSource), a machine on its networks with its offered services only; a network's own and broadcast addresses are nobody's.
+func (s *Site) target(protocol string, a netip.AddrPort) (string, bool) {
 	device := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(a.Port())))
 	if a.Addr() == s.addr {
 		return device, s.ports[a.Port()]
@@ -202,7 +206,7 @@ func (s *Site) target(a netip.AddrPort) (string, bool) {
 	if own {
 		return device, s.ports[a.Port()]
 	}
-	return a.String(), true
+	return a.String(), serves(s.services, protocol, a.Port())
 }
 
 // LocalSource is the address a session's connections to the device itself come from, one for each person's address in
@@ -243,7 +247,7 @@ func slot(n *atomic.Int64, most int64) bool {
 // tcp joins a connection to the machine it is for. The machine is connected first: one that refuses is refused at the
 // person's end too, and one that does not answer looks as it would on site.
 func (s *Site) tcp(r *tcp.ForwarderRequest) {
-	to, ok := s.target(r.ID().Local)
+	to, ok := s.target("tcp", r.ID().Local)
 	if !ok || !slot(&s.open, tcpAtOnce) {
 		r.Complete(true)
 		return
@@ -311,7 +315,7 @@ func splice(ctx context.Context, a, b net.Conn) {
 
 // udp joins a flow of datagrams to the machine it is for, until neither side has sent for a while.
 func (s *Site) udp(r *udp.ForwarderRequest) bool {
-	to, ok := s.target(r.ID().Local)
+	to, ok := s.target("udp", r.ID().Local)
 	if !ok || !slot(&s.udps, udpAtOnce) {
 		return true
 	}
