@@ -27,7 +27,10 @@ type ClientConfig struct {
 	Networks             []Network
 	// AllowOverlap lets an Adapter take addresses this computer reaches another way now (see OverlapError).
 	AllowOverlap bool
-	Logf         func(string, ...any)
+	// At is where an Adapter shows the one network of Networks at this computer, when not at its own addresses: a
+	// network of the same size, in which each machine keeps its place (see moved).
+	At   netip.Prefix
+	Logf func(string, ...any)
 }
 
 func (c ClientConfig) allowed() ([]netip.Prefix, error) {

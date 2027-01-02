@@ -138,6 +138,9 @@ func newAdapter(c ClientConfig, pc computer) (*Adapter, error) {
 		_ = t.Close()
 		return nil, err
 	}
+	if c.At.IsValid() {
+		t = newMoved(t, c.At, nets[0])
+	}
 	if a.dev, err = startWireGuard(newFence(t, c.Address), c.Key, c.PeerKey, at.String(), append(nets, netip.PrefixFrom(c.PeerAddress, 32)), c.Logf); err != nil {
 		return nil, err
 	}
@@ -162,7 +165,7 @@ func newAdapter(c ClientConfig, pc computer) (*Adapter, error) {
 			a.Close()
 			if errors.Is(err, errExists) {
 				// Another session took these addresses.
-				return nil, &OverlapError{Network: whole(nets, n).String(), Own: n.String()}
+				return nil, &OverlapError{Network: whole(append(nets, c.At), n).String(), Own: n.String()}
 			}
 			return nil, fmt.Errorf("the route to %s: %w", n, err)
 		}
@@ -234,13 +237,25 @@ func plan(c ClientConfig, pc computer) (nets, routed []netip.Prefix, err error) 
 			return nil, nil, fmt.Errorf("the tunnel's own addresses are in %s", n)
 		}
 	}
+	lead := nets
+	if c.At.IsValid() {
+		if len(nets) != 1 || c.At.Bits() != nets[0].Bits() || c.At != c.At.Masked() || !c.At.Addr().Is4() || c.At.Contains(c.Address) || c.At.Contains(c.PeerAddress) {
+			return nil, nil, fmt.Errorf("%s cannot stand for the session's network: it takes one network of the same size", c.At)
+		}
+		for _, p := range never {
+			if p.Overlaps(c.At) {
+				return nil, nil, fmt.Errorf("nothing can be shown at %s", c.At)
+			}
+		}
+		lead = []netip.Prefix{c.At}
+	}
 	present, err := pc.routes()
 	if err != nil {
 		return nil, nil, fmt.Errorf("this computer's networks: %w", err)
 	}
 	left := leftBehind(present)
 	present = networksOf(slices.DeleteFunc(present, func(r route) bool { return slices.Contains(left, r) }))
-	for _, n := range widestOnly(nets) {
+	for _, n := range widestOnly(lead) {
 		same := false
 		for _, p := range present {
 			if !p.to.Overlaps(n) {
