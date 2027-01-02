@@ -52,7 +52,7 @@ func TestOneMachineIsShownWithTheServicesItIsOfferedWith(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go c.Show(ctx, l, at(machine, to), who)
+		go Show(ctx, l, at(machine, to), who, c.Dial)
 		return l.Addr().String()
 	}
 	refused := func(what, address string) {
@@ -82,7 +82,7 @@ func TestOneMachineIsShownWithTheServicesItIsOfferedWith(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go c.ShowPackets(ctx, p, at(machine, said), nil)
+	go ShowPackets(ctx, p, at(machine, said), nil, c.Dial)
 	// Two senders at a time: each gets its own answers.
 	var two [2]net.Conn
 	for i := range two {

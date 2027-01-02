@@ -34,22 +34,12 @@ func serves(all []Service, protocol string, port uint16) bool {
 // Who says whether a machine may use what is shown to it.
 type Who func(netip.Addr) bool
 
-// dialer is a Client's Dial.
-type dialer func(ctx context.Context, network, address string) (net.Conn, error)
+// Dialer connects to a machine at the other end: a Client's Dial, or what finds a Client first.
+type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 
 // Show hands every connection that comes to l on to address at the other end, until ctx ends or l is closed. A
 // connection the machine there does not take is broken off.
-func (c *Client) Show(ctx context.Context, l net.Listener, address string, who Who) {
-	show(ctx, l, address, who, c.Dial)
-}
-
-// ShowPackets does for the datagrams that come to p what Show does for connections: each sender has a flow of its own
-// until neither side has sent for a while.
-func (c *Client) ShowPackets(ctx context.Context, p net.PacketConn, address string, who Who) {
-	showPackets(ctx, p, address, who, c.Dial)
-}
-
-func show(ctx context.Context, l net.Listener, address string, who Who, dial dialer) {
+func Show(ctx context.Context, l net.Listener, address string, who Who, dial Dialer) {
 	defer context.AfterFunc(ctx, func() { _ = l.Close() })()
 	places := make(chan struct{}, tcpAtOnce)
 	for {
@@ -119,7 +109,9 @@ type sender struct {
 	late time.Time
 }
 
-func showPackets(ctx context.Context, p net.PacketConn, address string, who Who, dial dialer) {
+// ShowPackets does for the datagrams that come to p what Show does for connections: each sender has a flow of its own
+// until neither side has sent for a while.
+func ShowPackets(ctx context.Context, p net.PacketConn, address string, who Who, dial Dialer) {
 	defer context.AfterFunc(ctx, func() { _ = p.Close() })()
 	var mu sync.Mutex
 	flows := map[string]*sender{}
